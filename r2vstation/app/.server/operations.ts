@@ -3,6 +3,7 @@ import { mkdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import dayjs from 'dayjs';
+import sharp from 'sharp';
 import { z } from 'zod';
 
 import { listProjects, listSessions, projectFolders, projectSubfolders, type ProjectEntry, type SessionEntry } from '~/.server/catalog';
@@ -20,7 +21,12 @@ import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSc
 
 import type { Config } from '~/.server/config';
 
-export type SessionView = Session & { path: string; takes: (Take & { isRejected: boolean; path?: string; tilePath?: string })[] };
+export type SessionView = Omit<Session, 'takes'> & {
+    path: string;
+    referenceAvailability: { refId: string; isMissing: boolean; path?: string; error?: string }[];
+    takes: (Take & { isRejected: boolean; path?: string; tilePath?: string })[];
+    operationId?: string;
+};
 export type ReferenceView = { path: string; name: string; identity: Awaited<ReturnType<typeof identify>>; kind: 'image' | 'video' | 'audio'; description: string; duration?: number };
 export type BlockView = PromptBlock & { usageCount: number };
 const defaultComposition: Composition = {
@@ -325,7 +331,47 @@ export class Operations {
         const project = await this.findProject(projectID);
         await this.sync.scanProject(project.path);
         const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path));
-        return { project, sessions: sessions.map((entry) => this.sessionView(entry)) };
+        const views: SessionView[] = [];
+        // 参照の身元を調べた結果を loader と MCP に共通で返す
+        for (const entry of sessions) views.push(await this.sessionView(entry));
+        return { project, sessions: views };
+    }
+
+    /** セッションの現在の入力内容と展開後のプロンプトを返す。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @returns セッションと展開後のプロンプト、展開できない場合の理由
+     */
+    async readSession(projectID: string, sessionID: string) {
+        const session = (await this.openProject(projectID)).sessions.find((entry) => entry.id === sessionID);
+        if (!session) throw new Error('セッションが見つかりません。');
+        // 編集途中でも内容を取得できるよう、展開の失敗は理由を添えて返す
+        try { return { session, expandedPrompt: expandPrompt(session.draft, await this.listBlocks()), promptError: undefined }; }
+        catch (error) { return { session, expandedPrompt: undefined, promptError: error instanceof Error ? error.message : String(error) }; }
+    }
+
+    /** テイクのタイル画像を、縦横1600ピクセル以内に縮小して読み込む。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param takeIDs テイク ID (最大4件)
+     * @returns テイク ID と JPEG のバイト列
+     */
+    async readTakeTiles(projectID: string, sessionID: string, takeIDs: string[]) {
+        z.array(z.string().uuid()).min(1).max(4).parse(takeIDs);
+        const { session } = await this.readSession(projectID, sessionID);
+        const takes = this.selectTakes(session, takeIDs);
+        const images: { takeID: string; data: Buffer }[] = [];
+        // 画像を順に縮小し、展開する画像を1枚ずつにする
+        for (const take of takes) {
+            if (!take.tile) throw new Error(`テイク ${take.number} のタイル画像がありません。画面でタイルの生成完了を確認してください。`);
+            const filePath = await resolveInside(this.config.projectsRoot, path.join(session.path, take.tile.name));
+            const data = await this.media.read(filePath, async () => {
+                if (!sameFile(await identify(filePath), take.tile!.identity)) throw new Error('タイル画像が変わりました。セッションを読み直してください。');
+                return sharp(filePath).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
+            });
+            images.push({ takeID: take.id, data });
+        }
+        return images;
     }
 
     /** 利用者の操作で足りない標準フォルダを追加する。
@@ -415,6 +461,40 @@ export class Operations {
         return this.changeSession(projectID, sessionID, (session) => { session.draft = validDraft; });
     }
 
+    /** プロンプトだけを保存し、番号表記は現在の参照の並びへ結び付ける。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param prompt PromptDoc または @Image 1 / @Video 1 / @Audio 1 を含む全文
+     * @param references 省略時は現在の参照の並び
+     * @returns 更新したセッション
+     */
+    async savePromptDraft(projectID: string, sessionID: string, prompt: Composition['prompt'] | string, references?: Composition['references']): Promise<SessionView> {
+        return this.changeSession(projectID, sessionID, (session) => {
+            const draft = structuredClone(session.draft);
+            if (references) draft.references = compositionSchema.shape.references.parse(references);
+            // 番号は種類ごとに数え、保存後の並べ替えにも追随する refId に変換する
+            if (typeof prompt === 'string') {
+                const kinds = { Image: 'image', Video: 'video', Audio: 'audio' } as const;
+                const paragraphs = prompt.split('\n').map((line) => {
+                    const inlines: Extract<Composition['prompt']['segments'][number], { type: 'text' }>['paragraphs'][number] = [];
+                    let offset = 0;
+                    for (const match of line.matchAll(/@(Image|Video|Audio)\s+(\d+)\b/g)) {
+                        if (match.index! > offset) inlines.push({ type: 'text', text: line.slice(offset, match.index) });
+                        const kind = kinds[match[1] as keyof typeof kinds];
+                        const reference = draft.references.filter((item) => item.kind === kind)[Number(match[2]) - 1];
+                        if (!reference) throw new Error(`参照 ${match[0]} がありません。セッションの参照の並びを確認してください。`);
+                        inlines.push({ type: 'ref', refId: reference.refId });
+                        offset = match.index! + match[0].length;
+                    }
+                    if (offset < line.length) inlines.push({ type: 'text', text: line.slice(offset) });
+                    return inlines;
+                });
+                draft.prompt = { segments: [{ type: 'text', paragraphs }] };
+            } else draft.prompt = compositionSchema.shape.prompt.parse(prompt);
+            session.draft = compositionSchema.parse(draft);
+        });
+    }
+
     /** 投入する内容の版を記録する。同じ内容なら最後の版を返す。
      * @param projectID 作品 ID
      * @param sessionID セッション ID
@@ -440,11 +520,13 @@ export class Operations {
      */
     async rateTakes(projectID: string, sessionID: string, takeIDs: string[], ratings: Partial<Take['ratings']>): Promise<SessionView> {
         const valid = ratingChangeSchema.parse(ratings);
-        return this.changeSession(projectID, sessionID, (session) => {
+        const operationId = randomUUID();
+        const result = await this.changeSession(projectID, sessionID, (session) => {
             const takes = this.selectTakes(session, takeIDs);
-            this.captureUndo(session, takes, 'ratings');
+            this.captureUndo(session, takes, 'ratings', operationId, valid);
             for (const take of takes) take.ratings = { ...take.ratings, ...valid };
         });
+        return { ...result, operationId };
     }
 
     /** テイクのメモを保存する。
@@ -471,7 +553,8 @@ export class Operations {
      */
     async setRejected(projectID: string, sessionID: string, takeIDs: string[], isRejected: boolean): Promise<SessionView> {
         z.boolean().parse(isRejected);
-        return this.changeSession(projectID, sessionID, async (session, directory) => {
+        const operationId = randomUUID();
+        const result = await this.changeSession(projectID, sessionID, async (session, directory) => {
             const takes = this.selectTakes(session, takeIDs);
             const moves: { source: string; target: string }[] = [];
             for (const take of takes) {
@@ -483,26 +566,46 @@ export class Operations {
                 }
             }
             await this.moveFiles(moves);
-            this.captureUndo(session, takes, 'files');
+            this.captureUndo(session, takes, 'files', operationId);
             for (const take of takes) {
                 for (const file of [take.file, take.tile]) {
                     if (file) file.name = (isRejected ? 'Rejected/' : '') + path.basename(file.name);
                 }
             }
         });
+        return { ...result, operationId };
     }
 
-    /** 評価・採否を新しい順に取り消す。メモは現在の内容を保持する。
+    /** 指定した評価・採否を取り消す。省略時は直前の操作を対象にする。
      * @param projectID 作品 ID
      * @param sessionID セッション ID
+     * @param operationId 操作 ID
      * @returns 更新したセッション
      */
-    async undoTakeOperation(projectID: string, sessionID: string): Promise<SessionView> {
+    async undoTakeOperation(projectID: string, sessionID: string, operationId?: string): Promise<SessionView> {
+        z.string().uuid().optional().parse(operationId);
         return this.changeSession(projectID, sessionID, async (session, directory) => {
-            const undo = session.undo?.at(-1);
-            if (!undo) throw new Error('元に戻せる操作がありません。');
+            const index = operationId ? session.undo?.findIndex((entry) => entry.id === operationId) ?? -1 : (session.undo?.length ?? 0) - 1;
+            const undo = session.undo?.[index];
+            if (!undo) throw new Error('指定した操作は取り消し済みか、直近10操作の範囲外です。');
+            // 後から変更された値を保持し、その操作を取り消したときに戻す値を更新する
+            const snapshots = structuredClone(undo.takes);
+            for (const snapshot of snapshots) {
+                const later = session.undo!.slice(index + 1).flatMap((entry) => entry.takes).filter((entry) => entry.id === snapshot.id);
+                for (const key of ['video', 'audio'] as const) {
+                    const next = later.find((entry) => entry.ratings?.[key] !== undefined);
+                    if (next && snapshot.ratings?.[key] !== undefined) {
+                        next.ratings![key] = snapshot.ratings[key];
+                        delete snapshot.ratings[key];
+                    }
+                }
+                for (const key of ['file', 'tile'] as const) {
+                    const next = later.find((entry) => entry[key]);
+                    if (next && snapshot[key]) { next[key] = snapshot[key]; delete snapshot[key]; }
+                }
+            }
             const moves: { source: string; target: string }[] = [];
-            const entries = undo.takes.map((snapshot) => ({ snapshot, take: this.selectTakes(session, [snapshot.id])[0] }));
+            const entries = snapshots.map((snapshot) => ({ snapshot, take: this.selectTakes(session, [snapshot.id])[0] }));
             for (const { snapshot, take } of entries) {
                 for (const key of ['file', 'tile'] as const) {
                     const current = take[key];
@@ -514,12 +617,12 @@ export class Operations {
             }
             await this.moveFiles(moves);
             for (const { snapshot, take } of entries) {
-                if (snapshot.ratings) take.ratings = snapshot.ratings;
+                if (snapshot.ratings) take.ratings = { ...take.ratings, ...snapshot.ratings };
                 for (const key of ['file', 'tile'] as const) {
                     if (take[key] && snapshot[key] && sameFile(take[key]!.identity, snapshot[key]!.identity)) take[key]!.name = snapshot[key]!.name;
                 }
             }
-            session.undo!.pop();
+            session.undo!.splice(index, 1);
             if (session.undo!.length === 0) delete session.undo;
         });
     }
@@ -565,10 +668,12 @@ export class Operations {
      * @param session セッションの正本
      * @param takes 操作対象
      * @param kind 取り消す属性
+     * @param operationId 操作 ID
+     * @param ratings 変更対象の評価
      */
-    private captureUndo(session: Session, takes: Take[], kind: 'ratings' | 'files'): void {
-        session.undo = [...(session.undo ?? []), { takes: takes.map((take) => structuredClone(kind === 'ratings'
-            ? { id: take.id, ratings: take.ratings }
+    private captureUndo(session: Session, takes: Take[], kind: 'ratings' | 'files', operationId: string, ratings?: Partial<Take['ratings']>): void {
+        session.undo = [...(session.undo ?? []), { id: operationId, takes: takes.map((take) => structuredClone(kind === 'ratings'
+            ? { id: take.id, ratings: { ...(ratings?.video !== undefined ? { video: take.ratings.video } : {}), ...(ratings?.audio !== undefined ? { audio: take.ratings.audio } : {}) } }
             : { id: take.id, file: take.file, tile: take.tile })) }].slice(-10);
     }
 
@@ -775,8 +880,18 @@ export class Operations {
      * @param entry セッションとパス
      * @returns loader で返すセッション
      */
-    private sessionView(entry: SessionEntry): SessionView {
-        return { ...entry.data, path: this.relative(entry.path), takes: entry.data.takes.map((take) => ({
+    private async sessionView(entry: SessionEntry): Promise<SessionView> {
+        const referenceAvailability: SessionView['referenceAvailability'] = [];
+        // ファイルの改名・移動・内容の変更を、生成時と同じ身元の判定で調べる
+        for (const reference of entry.data.draft.references) {
+            try {
+                const located = await locateReference(this.config.projectsRoot, reference);
+                referenceAvailability.push({ refId: reference.refId, isMissing: false, path: located.reference.path });
+            } catch (error) {
+                referenceAvailability.push({ refId: reference.refId, isMissing: true, error: error instanceof Error ? error.message : String(error) });
+            }
+        }
+        return { ...entry.data, referenceAvailability, path: this.relative(entry.path), takes: entry.data.takes.map((take) => ({
             ...take, isRejected: take.file?.name.startsWith('Rejected/') ?? false,
             path: take.file ? this.relative(path.join(entry.path, take.file.name)) : undefined,
             tilePath: take.tile ? this.relative(path.join(entry.path, take.tile.name)) : undefined,

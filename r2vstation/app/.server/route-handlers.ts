@@ -180,6 +180,8 @@ export async function operationsAction({ context, params, request }: ActionFunct
                 result = await operations.renameSession(projectID, sessionID, z.string().parse(body.name)); message = 'セッションの名前を変更しました。'; break;
             case 'saveDraft':
                 result = await operations.saveDraft(projectID, sessionID, compositionSchema.parse(body.draft)); message = '編集内容を保存しました。'; break;
+            case 'savePromptDraft':
+                result = await operations.savePromptDraft(projectID, sessionID, z.union([z.string(), compositionSchema.shape.prompt]).parse(body.prompt), compositionSchema.shape.references.optional().parse(body.references)); message = 'プロンプトの下書きを保存しました。'; break;
             case 'recordVersion':
                 result = await operations.recordVersion(projectID, sessionID, compositionSchema.parse(body.composition)); message = '版を記録しました。'; break;
             case 'rateTakes':
@@ -189,7 +191,7 @@ export async function operationsAction({ context, params, request }: ActionFunct
             case 'setRejected':
                 result = await operations.setRejected(projectID, sessionID, z.array(z.string().uuid()).parse(body.takeIDs), z.boolean().parse(body.isRejected)); message = body.isRejected ? 'テイクを不採用にしました。' : 'テイクを採用に戻しました。'; break;
             case 'undoTakeOperation':
-                result = await operations.undoTakeOperation(projectID, sessionID); message = '直前の操作を元に戻しました。'; break;
+                result = await operations.undoTakeOperation(projectID, sessionID, z.string().uuid().optional().parse(body.operationId)); message = 'テイクの操作を元に戻しました。'; break;
             case 'saveReferenceDescription':
                 result = await operations.saveReferenceDescription(z.string().parse(body.path), z.string().parse(body.description)); message = '参照の説明を保存しました。'; break;
             case 'createBlock':

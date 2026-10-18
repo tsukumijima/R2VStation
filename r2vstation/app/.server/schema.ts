@@ -63,8 +63,8 @@ export const takeSchema = z.object({
 export const projectSchema = z.object({
     schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), createdAt: z.string(),
 });
-const undoSchema = z.object({ takes: z.array(z.object({
-    id: z.string().uuid(), ratings: ratingsSchema.optional(),
+const undoSchema = z.object({ id: z.string().uuid().optional(), takes: z.array(z.object({
+    id: z.string().uuid(), ratings: ratingsSchema.partial().optional(),
     file: fileSchema.optional(), tile: fileSchema.optional(),
 })) });
 export const sessionSchema = z.object({

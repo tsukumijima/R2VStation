@@ -91,6 +91,20 @@ module.exports = {
             },
         },
 
+        // SDK のワイルドカードの types 条件は .js.d.ts を指すため、実行用の export から型を解決する
+        {
+            files: ['app/.server/mcp/**/*.ts'],
+            settings: {
+                'import/resolver': {
+                    typescript: {
+                        project: path.resolve(__dirname, './tsconfig.json'),
+                        alwaysTryTypes: true,
+                        conditionNames: ['import', 'require', 'node', 'default'],
+                    },
+                },
+            },
+        },
+
         // Node
         {
             files: ['.eslintrc.cjs', 'server.js', 'server/**/*.ts', 'scripts/**/*.mjs'],
