@@ -234,7 +234,9 @@ export async function prepareReferences(config: Config, dataDirectory: string, r
         // 両エンジンで画像の変換条件を揃え、透過部分がある画像は PNG で保持する
         if (reference.kind === 'image') {
             const metadata = await sharp(filePath).metadata();
-            if (!metadata.width || !metadata.height || Math.min(metadata.width, metadata.height) < 300 || metadata.width / metadata.height < 0.4 || metadata.width / metadata.height > 2.5) throw new Error('参照画像は短辺300ピクセル以上、縦横比 0.4〜2.5 の画像を選んでください。');
+            if (!metadata.width || !metadata.height) throw new Error('参照画像の大きさを読み取れません。別の画像を選んでください。');
+            // 短辺と縦横比の条件は ModelArk の仕様で、fal の縦横比は見積もりの時点で確かめている
+            if (engineID === 'modelark' && (Math.min(metadata.width, metadata.height) < 300 || metadata.width / metadata.height < 0.4 || metadata.width / metadata.height > 2.5)) throw new Error('参照画像は短辺300ピクセル以上、縦横比 0.4〜2.5 の画像を選んでください。');
             const hasTransparency = metadata.hasAlpha && !(await sharp(filePath).stats()).isOpaque;
             const extension = hasTransparency ? '.png' : '.jpg';
             const destination = path.join(directory, reference.identity.fingerprint + '-2048-transparent-png-jpeg85-v1' + extension);
