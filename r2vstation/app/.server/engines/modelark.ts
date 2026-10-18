@@ -51,7 +51,7 @@ export class ModelArkAdapter implements EngineAdapter {
      */
     async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal): Promise<{ engineJobId: string }> {
         if (!take.engine) throw new Error('生成テイクのエンジン設定がありません。');
-        if (take.engine.model === 'h3') throw new Error('ModelArk では H3 を使えません。');
+        if (take.engine.model !== 'seedance-2.5' && take.engine.model !== 'seedance-2.0') throw new Error('ModelArk ではこのモデルを使えません。');
         const content: Record<string, unknown>[] = [{ type: 'text', text: take.sentPrompt ?? '' }];
         for (const reference of references) content.push({ type: `${reference.kind}_url`, [`${reference.kind}_url`]: { url: reference.url }, role: `reference_${reference.kind}` });
         // 本生成では下書きのタスクだけを指定し、変更できない入力項目を再送しない

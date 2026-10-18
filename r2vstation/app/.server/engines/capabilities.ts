@@ -3,18 +3,29 @@ import type { Composition, Take } from '~/.server/schema';
 export type EngineSettings = Composition['engine'];
 export const referenceLimits = { image: 9, video: 3, audio: 3, total: 15, videoTotalSec: 15, audioTotalSec: 15 };
 const ratios = ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'];
-const seedance = { ratios, durations: { min: 4, max: 15 }, supportsAudio: true, referenceLimits };
+const seedance = { ratios, durations: { min: 4, max: 15 }, supportsAudio: true, isAudioAlwaysOn: false, referenceLimits };
+// fal の公開 OpenAPI に合わせ、アプリ共通の上限より厳しい制限を使う
+// https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max/reference-to-video
+const fal = { engineLabel: 'fal.ai', isBillable: true, ratios, durations: { min: 1, max: 15 }, resolutions: ['480p', '768p', '1080p'], supportsAudio: true, isAudioAlwaysOn: true, supportsDraft: false, promptMaxChars: 50000 };
+const falReferences = { ...referenceLimits, total: 12 };
+const noReferences = { image: 0, video: 0, audio: 0, total: 0, videoTotalSec: 0, audioTotalSec: 0 };
 export const engineCapabilities = [
     // ModelArk の固定の文字数上限は未確認のため、null で表す
-    { ...seedance, engineId: 'modelark', model: 'seedance-2.5', resolutions: ['480p', '720p', '1080p'], supportsDraft: true, promptMaxChars: null },
-    { ...seedance, engineId: 'modelark', model: 'seedance-2.0', resolutions: ['480p', '720p', '1080p'], supportsDraft: false, promptMaxChars: null },
+    { ...seedance, engineId: 'modelark', engineLabel: 'ModelArk', isBillable: true, model: 'seedance-2.5', modelLabel: 'Seedance 2.5', resolutions: ['480p', '720p', '1080p'], supportsDraft: true, promptMaxChars: null },
+    { ...seedance, engineId: 'modelark', engineLabel: 'ModelArk', isBillable: true, model: 'seedance-2.0', modelLabel: 'Seedance 2.0', resolutions: ['480p', '720p', '1080p'], supportsDraft: false, promptMaxChars: null },
     // Runway の実画面で選べる解像度に合わせ、尺と参照数は全エンジンで 2.0 互換に保つ
-    { ...seedance, engineId: 'runway-unlimited', model: 'seedance-2.5', resolutions: ['480p', '720p'], ratios: ['Auto', ...ratios], supportsDraft: false, promptMaxChars: 3500 },
-    { ...seedance, engineId: 'runway-unlimited', model: 'seedance-2.0', resolutions: ['480p', '720p'], supportsDraft: false, promptMaxChars: 3500 },
-    { ...seedance, engineId: 'runway-credits', model: 'seedance-2.5', resolutions: ['480p', '720p', '1080p'], ratios: ['Auto', ...ratios], supportsDraft: false, promptMaxChars: 3500 },
-    { ...seedance, engineId: 'runway-credits', model: 'seedance-2.0', resolutions: ['480p', '720p', '1080p', '4K'], supportsDraft: false, promptMaxChars: 3500 },
-    { ...seedance, engineId: 'runway-credits', model: 'h3', resolutions: ['768p', '2K'], durations: { min: 5, max: 15 }, supportsAudio: false, supportsDraft: false, promptMaxChars: 3500 },
-] satisfies { engineId: EngineSettings['engineId']; model: EngineSettings['model']; resolutions: string[]; ratios: string[]; durations: { min: number; max: number }; supportsAudio: boolean; supportsDraft: boolean; promptMaxChars: number | null; referenceLimits: typeof referenceLimits }[];
+    { ...seedance, engineId: 'runway-unlimited', engineLabel: 'Runway Unlimited', isBillable: false, model: 'seedance-2.5', modelLabel: 'Seedance 2.5', resolutions: ['480p', '720p'], ratios: ['Auto', ...ratios], supportsDraft: false, promptMaxChars: 3500 },
+    { ...seedance, engineId: 'runway-unlimited', engineLabel: 'Runway Unlimited', isBillable: false, model: 'seedance-2.0', modelLabel: 'Seedance 2.0', resolutions: ['480p', '720p'], supportsDraft: false, promptMaxChars: 3500 },
+    { ...seedance, engineId: 'runway-credits', engineLabel: 'Runway クレジット', isBillable: true, model: 'seedance-2.5', modelLabel: 'Seedance 2.5', resolutions: ['480p', '720p', '1080p'], ratios: ['Auto', ...ratios], supportsDraft: false, promptMaxChars: 3500 },
+    { ...seedance, engineId: 'runway-credits', engineLabel: 'Runway クレジット', isBillable: true, model: 'seedance-2.0', modelLabel: 'Seedance 2.0', resolutions: ['480p', '720p', '1080p', '4K'], supportsDraft: false, promptMaxChars: 3500 },
+    { ...seedance, engineId: 'runway-credits', engineLabel: 'Runway クレジット', isBillable: true, model: 'h3', modelLabel: 'H3', resolutions: ['768p', '2K'], durations: { min: 5, max: 15 }, supportsAudio: false, supportsDraft: false, promptMaxChars: 3500 },
+    { ...fal, engineId: 'fal', model: 'minimax/h3/reference-to-video', modelLabel: 'H3 R2V', resolutions: ['480p', '768p', '2K', '4K'], ratios: ['Auto', ...ratios], durations: { min: 5, max: 15 }, referenceLimits: falReferences },
+    { ...fal, engineId: 'fal', model: 'minimax/h3-max/reference-to-video', modelLabel: 'H3 Max R2V', ratios: ['Auto', ...ratios], referenceLimits: falReferences },
+    { ...fal, engineId: 'fal', model: 'minimax/h3-max/text-to-video', modelLabel: 'H3 Max T2V', referenceLimits: noReferences },
+    { ...fal, engineId: 'fal', model: 'minimax/h3-max-turbo/text-to-video', modelLabel: 'H3 Max Turbo T2V', referenceLimits: noReferences },
+    // I2V では入力画像に合わせた縦横比で出力する
+    { ...fal, engineId: 'fal', model: 'minimax/h3-max-turbo/image-to-video', modelLabel: 'H3 Max Turbo I2V', ratios: ['Auto'], referenceLimits: { ...noReferences, image: 1, total: 1 } },
+] satisfies { engineId: EngineSettings['engineId']; engineLabel: string; isBillable: boolean; model: EngineSettings['model']; modelLabel: string; resolutions: string[]; ratios: string[]; durations: { min: number; max: number }; supportsAudio: boolean; isAudioAlwaysOn: boolean; supportsDraft: boolean; promptMaxChars: number | null; referenceLimits: typeof referenceLimits }[];
 
 /** エンジンとモデルの組に対応する能力を返す。
  * @param engine 選択した設定

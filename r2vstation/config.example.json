@@ -1,6 +1,7 @@
 {
     "projectsRoot": "~/Documents/R2VStation Projects",
     "modelark": { "apiKey": "", "baseUrl": "https://ark.ap-southeast.bytepluses.com/api/v3" },
+    "fal": { "apiKey": "", "baseUrl": "https://queue.fal.run" },
     "runway": { "userDataDir": "data/runway-profile", "unlimitedEnabled": false },
     "worker": { "url": "http://127.0.0.1:10601" },
     "budget": { "monthlyLimitJpy": null },

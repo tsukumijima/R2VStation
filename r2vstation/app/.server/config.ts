@@ -9,6 +9,9 @@ export const configSchema = z.object({
     modelark: z.object({
         apiKey: z.string().default(''), baseUrl: z.string().url().default('https://ark.ap-southeast.bytepluses.com/api/v3'),
     }).prefault({}),
+    fal: z.object({
+        apiKey: z.string().default(''), baseUrl: z.string().url().default('https://queue.fal.run'),
+    }).prefault({}),
     runway: z.object({ userDataDir: z.string().default('data/runway-profile'), unlimitedEnabled: z.boolean().default(false) }).prefault({}),
     worker: z.object({ url: z.string().url().default('http://127.0.0.1:10601') }).prefault({}),
     budget: z.object({

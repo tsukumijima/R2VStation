@@ -334,7 +334,8 @@ export class RunwayBrowser {
     private async prepareOnPage(page: Page, take: Take, signal: AbortSignal, setStep: SetStep, project?: GenerationProject): Promise<RunwayJob> {
         setStep('settings');
         const engine = take.engine;
-        if (!engine || engine.engineId === 'modelark') throw new Error('Runway のエンジンを選んでください。');
+        if (!engine || !engine.engineId.startsWith('runway-')) throw new Error('Runway のエンジンを選んでください。');
+        if (engine.model !== 'seedance-2.5' && engine.model !== 'seedance-2.0' && engine.model !== 'h3') throw new Error('Runway ではこのモデルを使えません。');
         const ability = capabilities(engine);
         if (engine.draft || take.draftOf) throw new Error('Runway では下書きモードを使えません。通常の生成を選んでください。');
         if (engine.generateAudio && !ability.supportsAudio) throw new Error('この Runway のモデルでは音声付きの生成を選べません。音声の設定をオフにしてください。');

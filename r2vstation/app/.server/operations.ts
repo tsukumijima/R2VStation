@@ -8,6 +8,7 @@ import { z } from 'zod';
 
 import { listProjects, listSessions, projectFolders, projectSubfolders, type ProjectEntry, type SessionEntry } from '~/.server/catalog';
 import { capabilities, engineCapabilities } from '~/.server/engines/capabilities';
+import { FalAdapter } from '~/.server/engines/fal';
 import { ModelArkAdapter } from '~/.server/engines/modelark';
 import { estimateCost, readExchangeRate } from '~/.server/engines/pricing';
 import { countPromptCharacters, expandPrompt } from '~/.server/engines/prompt';
@@ -48,7 +49,7 @@ export class Operations {
     constructor(readonly config: Config, readonly sync: FileSync, readonly dataDirectory = path.resolve('data')) {
         this.media = new MediaAccess(config.projectsRoot);
         this.materials = new Materials(config, sync, this.media, dataDirectory);
-        this.adapters = [new ModelArkAdapter(config.modelark)];
+        this.adapters = [new ModelArkAdapter(config.modelark), new FalAdapter(config.fal)];
     }
 
     /** 環境ごとの列幅と直前の操作先を読み出す。
@@ -89,7 +90,7 @@ export class Operations {
         return entries;
     }
 
-    /** 今月の実績と、既に承認した未完了分の見積もりを集計する。
+    /** 今月の実績と、承認した投入のうち請求額が未確定の分を集計する。
      * @param excludedTakeID 承認し直す予約の ID
      * @returns 今月の利用額と上限
      */
@@ -102,7 +103,9 @@ export class Operations {
             if (dayjs(chargedAt).isSame(dayjs(), 'month')) actualJpy += take.cost.actualJpy ?? 0;
             // 月をまたいだ未完了分も、今後発生する支出として含める
             const isUnconfirmedPoll = take.status === 'failed' && take.job?.error?.step === 'poll';
-            if ((['queued', 'submitting', 'generating'].includes(take.status) || isUnconfirmedPoll) && take.cost.actualJpy === undefined) committedJpy += take.cost.estimatedJpy;
+            // fal のキュー応答は請求額を返さないため、完了分も当月は見積もり額を予算に残す
+            const isUnsettledFal = take.engine?.engineId === 'fal' && take.job?.completedAt && dayjs(chargedAt).isSame(dayjs(), 'month');
+            if ((['queued', 'submitting', 'generating'].includes(take.status) || isUnconfirmedPoll || isUnsettledFal) && take.cost.actualJpy === undefined) committedJpy += take.cost.estimatedJpy;
         }
         return { actualJpy, committedJpy, monthlyLimitJpy: this.config.budget.monthlyLimitJpy };
     }
@@ -133,14 +136,17 @@ export class Operations {
         const ability = this.generationCapabilities().find((item) => item.engineId === input.engine.engineId && item.model === input.engine.model)!;
         if (!ability.resolutions.includes(input.engine.resolution) || !ability.ratios.includes(input.engine.ratio) || !Number.isInteger(input.engine.duration) || input.engine.duration < ability.durations.min || input.engine.duration > ability.durations.max) throw new Error('解像度・縦横比・尺を選び直してください。');
         if (input.engine.draft && !ability.supportsDraft) throw new Error('このモデルは下書きの生成に対応していません。');
+        // H3 系には音声を無効にする設定がないため、音声ありの設定を承認前に確認する
+        if (ability.isAudioAlwaysOn && !input.engine.generateAudio) throw new Error(`${ability.modelLabel} は音声付きで生成します。音声の設定をオンにしてください。`);
         // 下書きは API の固定解像度を記録し、指定値と実際の結果を揃える
         if (input.engine.draft) input.engine.resolution = '480p';
         const counts = { image: 0, video: 0, audio: 0 };
         let videoSeconds = sourceDraft?.cost?.referenceVideoSeconds ?? 0;
         let audioSeconds = 0;
+        let falReferenceTokens = 0;
         const referenceIDs = new Set<string>();
         // Runway の次の投入では同じファイル ID の最新版を固定し、承認後のアップロードはその指紋を照合する
-        const referenceSearch: ReferenceSearch = { paths: new Map(), canRefreshContent: input.engine.engineId !== 'modelark' };
+        const referenceSearch: ReferenceSearch = { paths: new Map(), canRefreshContent: input.engine.engineId.startsWith('runway-') };
         for (const reference of input.references) {
             if (referenceIDs.has(reference.refId)) throw new Error('参照の識別子が重複しています。参照を選び直してください。');
             referenceIDs.add(reference.refId);
@@ -149,23 +155,42 @@ export class Operations {
             if (sourceDraft) continue;
             const located = await locateReference(this.config.projectsRoot, reference, referenceSearch);
             Object.assign(reference, located.reference);
+            // H3 Max R2V は出力とは別に参照も課金されるため、公開された縦横比別の表で概算する
+            // https://fal.ai/models/minimax/h3-max/reference-to-video#pricing
+            if (input.engine.model === 'minimax/h3-max/reference-to-video' && reference.kind === 'image') {
+                const metadata = await sharp(located.filePath).metadata();
+                if (!metadata.width || !metadata.height) throw new Error('参照画像の大きさを読み取れません。別の画像を選んでください。');
+                const aspect = Math.max(metadata.width, metadata.height) / Math.min(metadata.width, metadata.height);
+                if (aspect > 2.5) throw new Error('H3 Max の参照画像は縦横比 2:5〜5:2 にしてください。');
+                falReferenceTokens += aspect <= 1 ? 1024 : aspect <= 4 / 3 ? 1376 : aspect <= 16 / 9 ? 1824 : 2560;
+            }
             if (reference.kind !== 'image') {
                 const duration = await this.media.read(located.filePath, () => referenceDuration(located.filePath, path.join(this.dataDirectory, 'cache/durations')));
                 if (duration < 2 || duration > 15) throw new Error('参照動画・音声は1件2〜15秒にしてください。');
                 if (reference.kind === 'video') videoSeconds += duration;
                 else audioSeconds += duration;
+                if (input.engine.model === 'minimax/h3-max/reference-to-video') {
+                    // 動画の公式例は16:9・24fpsで、同じ尺でも縦横比やフレーム数により実績は変わる
+                    const table = [[2, 4680, 12096], [5, 12480, 32256], [10, 26130, 67536], [15, 39780, 102816]];
+                    const seconds = Math.min(duration, input.engine.duration);
+                    const row = table.find(([limit]) => seconds <= limit)!;
+                    falReferenceTokens += reference.kind === 'audio' ? duration * 80 : row[input.engine.resolution === '480p' ? 1 : 2];
+                }
             }
         }
-        if (counts.image > 9 || counts.video > 3 || counts.audio > 3 || input.references.length > 15 || videoSeconds > 15 || audioSeconds > 15) throw new Error('参照は画像9枚・動画3本・音声3本・合計15件まで、動画と音声はそれぞれ合計15秒までです。');
-        if (counts.audio > 0 && counts.image + counts.video === 0) throw new Error('音声の参照には画像か動画も追加してください。');
+        const limits = ability.referenceLimits;
+        if (counts.image > limits.image || counts.video > limits.video || counts.audio > limits.audio || input.references.length > limits.total || videoSeconds > limits.videoTotalSec || audioSeconds > limits.audioTotalSec) throw new Error(`参照は画像${limits.image}枚・動画${limits.video}本・音声${limits.audio}本・合計${limits.total}件まで、動画と音声はそれぞれ合計${limits.videoTotalSec}秒・${limits.audioTotalSec}秒までです。`);
+        if (input.engine.model === 'minimax/h3-max-turbo/image-to-video' && counts.image !== 1) throw new Error('I2V は参照画像を1枚選んでください。');
+        if (input.engine.engineId !== 'fal' && counts.audio > 0 && counts.image + counts.video === 0) throw new Error('音声の参照には画像か動画も追加してください。');
         const format = this.adapters.find((adapter) => adapter.id === input.engine.engineId)?.formatReference;
         const blocks = sourceDraft ? session.versions.find((item) => item.version === sourceDraft!.version)?.blocks ?? [] :
             (await this.listBlocks()).filter((block) => input.prompt.segments.some((segment) => segment.type === 'block' && segment.blockId === block.id)).map((block) => blockSchema.parse(block));
         const sentPrompt = sourceDraft?.sentPrompt ?? expandPrompt(input, blocks, format);
         const characterCount = countPromptCharacters(sentPrompt);
+        if (input.engine.engineId === 'fal' && characterCount === 0) throw new Error('プロンプトを入力してください。');
         if (ability.promptMaxChars !== null && characterCount > ability.promptMaxChars) throw new Error(`プロンプトは展開後${ability.promptMaxChars}文字以内にしてください。現在は${characterCount}文字です。`);
         const fx = await readExchangeRate(this.dataDirectory, this.config.budget.defaultUsdJpy);
-        return { composition: input, blocks, sentPrompt, characterCount, capabilities: ability, cost: estimateCost(input.engine, videoSeconds, counts.image, fx) };
+        return { composition: input, blocks, sentPrompt, characterCount, capabilities: ability, cost: estimateCost(input.engine, videoSeconds, counts.image, fx, falReferenceTokens) };
     }
 
     /** 人が画面で金額を確認した生成を待ち行列へ登録する。
@@ -199,7 +224,7 @@ export class Operations {
         const quote = await this.estimateGeneration(projectID, sessionID, options.composition, options.draftTakeID);
         if (!quote.capabilities.isConnected) throw new Error(quote.capabilities.unavailableReason);
         return serialize(path.join(this.config.projectsRoot, '.generation-budget'), async () => {
-            if (!isReserved) await this.checkGenerationBudget(quote.cost.estimatedJpy, options.approvedEstimateJpy, quote.composition.engine.engineId !== 'runway-unlimited');
+            if (!isReserved) await this.checkGenerationBudget(quote.cost.estimatedJpy, options.approvedEstimateJpy, quote.capabilities.isBillable);
             const id = randomUUID();
             const updated = await this.changeSession(projectID, sessionID, (session) => {
                 const last = session.versions.at(-1);
@@ -211,7 +236,7 @@ export class Operations {
                     id, version: session.versions.at(-1)!.version, number: Math.max(0, ...session.takes.map((take) => take.number)) + 1,
                     status: isReserved ? 'reserved' : 'queued', origin: 'generated', engine: quote.composition.engine,
                     sentPrompt: quote.sentPrompt, sentReferences: quote.composition.references, cost: quote.cost,
-                    approval: !isReserved && quote.composition.engine.engineId !== 'runway-unlimited' ? { approvedAt: now, estimateJpy: quote.cost.estimatedJpy, via: 'ui' } : undefined,
+                    approval: !isReserved && quote.capabilities.isBillable ? { approvedAt: now, estimateJpy: quote.cost.estimatedJpy, via: 'ui' } : undefined,
                     queueKey: now + ':' + id, draftOf: options.draftTakeID,
                     ratings: { video: null, audio: null }, memo: '', createdAt: now,
                 });
@@ -245,7 +270,7 @@ export class Operations {
             if (!entry || entry.take.status !== 'reserved' || !entry.take.cost) throw new Error('承認待ちの予約を選んでください。');
             const ability = this.generationCapabilities().find((item) => item.engineId === entry.take.engine?.engineId && item.model === entry.take.engine?.model);
             if (!ability?.isConnected) throw new Error(ability?.unavailableReason ?? 'エンジンが接続されていません。');
-            await this.checkGenerationBudget(entry.take.cost.estimatedJpy, approvedEstimateJpy, entry.take.engine?.engineId !== 'runway-unlimited', takeID);
+            await this.checkGenerationBudget(entry.take.cost.estimatedJpy, approvedEstimateJpy, ability.isBillable, takeID);
             return this.changeSession(projectID, sessionID, (session) => {
                 const take = this.selectTakes(session, [takeID])[0];
                 if (take.status !== 'reserved') throw new Error('この予約は既に処理されています。');

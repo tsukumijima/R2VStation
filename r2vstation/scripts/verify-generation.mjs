@@ -265,17 +265,12 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
     assert.equal(resumeEvents.filter((item) => item.type === 'created' && item.taskID === resumed.take.job.engineJobId).length, 1);
     results.push({ check: 'restart', resumedJobs: 1, duplicateSubmissions: 0, elapsedMs: resumed.elapsed, ...await inspectOutput(sessionPath, resumed.take) }); console.log(JSON.stringify(results.at(-1)));
 
-    // 未接続の Runway は生成と予約を受け付けず、正本に処理待ちのテイクを残さない
-    const unlimited = { ...composition, engine: { ...composition.engine, engineId: 'runway-unlimited' } };
+    // 起動処理は Runway のアダプタも登録する。ここでは能力の取得だけにとどめ、実サービスへ投入しない
     const beforeRunway = JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).takes.length;
-    for (const intent of ['generate', 'reserveGeneration']) {
-        const refused = await requestData(route, { intent, composition: unlimited }, 400);
-        assert.match(JSON.stringify(refused), /Runway の自動操作はまだつながっていない/);
-    }
     const runwayAbility = (await requestData(route)).generation.capabilities.find(item => item.engineId === 'runway-unlimited');
-    assert.equal(runwayAbility.isConnected, false); assert.match(runwayAbility.unavailableReason, /Runway/);
+    assert.equal(runwayAbility.isConnected, true); assert.equal(runwayAbility.unavailableReason, undefined);
     assert.equal(JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).takes.length, beforeRunway);
-    results.push({ check: 'unconnected-runway', refused: 2, extraTakes: 0 }); console.log(JSON.stringify(results.at(-1)));
+    results.push({ check: 'registered-runway', isConnected: true, extraTakes: 0 }); console.log(JSON.stringify(results.at(-1)));
 
     const failedComposition = { ...composition, prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: '[mock-fail]' }]] }] } };
     const failedQuote = await requestData(route, { intent: 'estimateGeneration', composition: failedComposition });

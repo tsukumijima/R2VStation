@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 import express from 'express';
+import mime from 'mime-types';
 import sharp from 'sharp';
 import { z } from 'zod';
 
@@ -193,15 +194,16 @@ export class ReferenceDelivery {
     }
 }
 
-/** 元の参照を変更せず、画像と音声を data URI 、動画を公開 URL にする。
+/** 元の参照を変更せず、送信先が受け付ける data URI または公開 URL にする。
  * @param config ファイルとトンネルの設定
  * @param dataDirectory 派生画像と音声の保存先
  * @param references 固定した参照の並び
  * @param delivery この投入が所有する動画の配信口
  * @param signal 終了通知
+ * @param engineID 参照の送信先
  * @returns API に送る参照
  */
-export async function prepareReferences(config: Config, dataDirectory: string, references: Composition['references'], delivery: ReferenceDelivery, signal: AbortSignal): Promise<PreparedReference[]> {
+export async function prepareReferences(config: Config, dataDirectory: string, references: Composition['references'], delivery: ReferenceDelivery, signal: AbortSignal, engineID: 'modelark' | 'fal' = 'modelark'): Promise<PreparedReference[]> {
     const directory = path.join(dataDirectory, 'cache/modelark');
     await mkdir(directory, { recursive: true });
     const prepared: PreparedReference[] = [];
@@ -209,6 +211,16 @@ export async function prepareReferences(config: Config, dataDirectory: string, r
     // 種類ごとの番号は元の並びを保ち、変換で順序を変えない
     for (const reference of references) {
         const { filePath } = await locateReference(config.projectsRoot, reference);
+        // fal は画像・動画・音声の URL 入力すべてで data URI を受け付けるため、元ファイルを直接送る
+        // https://fal.ai/models/minimax/h3-max/reference-to-video/api#files
+        if (engineID === 'fal') {
+            const contentType = mime.lookup(filePath);
+            if (!contentType) throw new Error('参照ファイルの形式を判別できません。別の形式で保存してください。');
+            const bytes = await readFile(filePath);
+            signal.throwIfAborted();
+            prepared.push({ kind: reference.kind, url: `data:${contentType};base64,${bytes.toString('base64')}` });
+            continue;
+        }
         if (reference.kind === 'video') {
             const { stdout } = await execute('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height,avg_frame_rate', '-of', 'json', filePath], { windowsHide: true, signal });
             const info = videoSchema.parse(JSON.parse(stdout));

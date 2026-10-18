@@ -5,7 +5,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { TransientPollError } from '~/.server/engines/adapter';
-import { selectNextTakes } from '~/.server/engines/capabilities';
+import { capabilities, selectNextTakes } from '~/.server/engines/capabilities';
 import { SubmissionUnknownError } from '~/.server/engines/modelark';
 import { modelarkTokenPrice } from '~/.server/engines/pricing';
 import { prepareReferences, ReferenceDelivery } from '~/.server/engines/references';
@@ -197,7 +197,7 @@ export class GenerationRunner {
                 const session = await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
                     if (target.status !== 'queued') return;
-                    if (target.engine?.engineId !== 'runway-unlimited' && !target.approval) throw new Error('課金のある投入の承認が記録されていません。');
+                    if (target.engine && capabilities(target.engine).isBillable && !target.approval) throw new Error('課金のある投入の承認が記録されていません。');
                     target.status = 'submitting';
                 });
                 take = session.takes.find((item) => item.id === take.id)!;
@@ -205,11 +205,12 @@ export class GenerationRunner {
                 const draftTaskID = take.draftOf ? session.takes.find((item) => item.id === take.draftOf)?.job?.engineJobId : undefined;
                 if (take.draftOf && !draftTaskID) throw new Error('本生成の元の下書きタスクが見つかりません。');
                 step = 'references';
-                // Runway はブラウザから元ファイルをアップロードし、ModelArk 用の変換とトンネルを起動しない
-                const references = draftTaskID || adapter.id !== 'modelark' ? [] : await prepareReferences(this.operations.config, this.dataDirectory, take.sentReferences ?? [], delivery, signal);
+                // API 経由では送信先に合わせて参照を用意し、Runway はブラウザから元ファイルをアップロードする
+                const references = !draftTaskID && (adapter.id === 'modelark' || adapter.id === 'fal') ?
+                    await prepareReferences(this.operations.config, this.dataDirectory, take.sentReferences ?? [], delivery, signal, adapter.id) : [];
                 signal.throwIfAborted();
                 step = 'submit';
-                const project = adapter.id === 'modelark' ? undefined : (await this.operations.listProjects()).projects.find((item) => item.id === entry.projectID);
+                const project = adapter.id.startsWith('runway-') ? (await this.operations.listProjects()).projects.find((item) => item.id === entry.projectID) : undefined;
                 const result = await adapter.submit(take, references, draftTaskID, signal, project ? { ...project, sessionID: entry.sessionID } : undefined);
                 const updated = await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
@@ -249,7 +250,9 @@ export class GenerationRunner {
                 await this.operations.changeSession(entry.projectID, entry.sessionID, async (data, directory) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
                     if (!target.engine) throw new Error('生成テイクのエンジン設定がありません。');
-                    const modelName = target.engine.model === 'h3' ? 'H3' : target.engine.model === 'seedance-2.5' ? 'Seedance2.5' : 'Seedance2.0';
+                    const modelName = target.engine.model.startsWith('minimax/') ?
+                        (target.engine.model.startsWith('minimax/h3-max-turbo/') ? 'H3MaxTurbo' : target.engine.model.startsWith('minimax/h3-max/') ? 'H3Max' : 'H3') :
+                        target.engine.model === 'h3' ? 'H3' : target.engine.model === 'seedance-2.5' ? 'Seedance2.5' : 'Seedance2.0';
                     const name = `Take${String(target.number).padStart(2, '0')}_${modelName}${target.engine.draft ? '_draft' : ''}`;
                     const destination = await resolveInside(this.operations.config.projectsRoot, path.relative(this.operations.config.projectsRoot, path.join(directory, name + '.mp4')));
                     // 手作業の同名ファイルを上書きせず、衝突は取り込み工程の失敗として残す

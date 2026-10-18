@@ -7,8 +7,8 @@ export const identitySchema = z.object({
     ino: z.string(), dev: z.string(), size: z.number().nonnegative(), fingerprint: z.string(),
 });
 export const engineSchema = z.object({
-    engineId: z.enum(['modelark', 'runway-unlimited', 'runway-credits']),
-    model: z.enum(['seedance-2.5', 'seedance-2.0', 'h3']),
+    engineId: z.enum(['modelark', 'runway-unlimited', 'runway-credits', 'fal']),
+    model: z.enum(['seedance-2.5', 'seedance-2.0', 'h3', 'minimax/h3/reference-to-video', 'minimax/h3-max/reference-to-video', 'minimax/h3-max/text-to-video', 'minimax/h3-max-turbo/text-to-video', 'minimax/h3-max-turbo/image-to-video']),
     resolution: z.string(), ratio: z.string(), duration: z.number(),
     generateAudio: z.boolean(), draft: z.boolean(),
 });

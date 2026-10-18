@@ -195,7 +195,7 @@ try {
         try { await assert.rejects(() => f.operations.approveReservation(f.project.id, f.session.id, entry.take.id, 175), /Runway の自動操作はまだつながっていない/); }
         catch (error) { failures.push(`approve: ${error}`); }
         for (const ability of f.operations.generationCapabilities()) {
-            if (ability.engineId === 'modelark') assert.equal(ability.isConnected, true);
+            if (ability.engineId === 'modelark' || ability.engineId === 'fal') assert.equal(ability.isConnected, true);
             else { if (ability.isConnected !== false) failures.push(`${ability.engineId} still connected`); assert.match(ability.unavailableReason ?? '', /Runway/); }
         }
         assert.deepEqual(failures, []);
