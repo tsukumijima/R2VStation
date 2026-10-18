@@ -9,6 +9,7 @@ import { selectNextTakes } from '~/.server/engines/capabilities';
 import { SubmissionUnknownError } from '~/.server/engines/modelark';
 import { modelarkTokenPrice } from '~/.server/engines/pricing';
 import { prepareReferences, ReferenceDelivery } from '~/.server/engines/references';
+import { RunwayError } from '~/.server/engines/runway';
 import { identify, resolveInside, sameFile } from '~/.server/fs';
 import { assertAbsent } from '~/.server/sync';
 import { TileGenerator } from '~/.server/tiles';
@@ -40,9 +41,31 @@ export class GenerationRunner {
         for (const entry of await this.operations.listGenerationTakes()) {
             // 受付結果を保存できなかった投入は自動再送せず、二重課金を避ける
             if (entry.take.status === 'submitting' && !entry.take.job?.engineJobId) {
+                const adapter = this.operations.adapters.find((item) => item.id === entry.take.engine?.engineId);
+                let recoveryError: RunwayError | undefined;
+                // Runway は投入前に記録したセッションだけを照合し、生成ボタンを再度押さない
+                try {
+                    const recovered = await adapter?.recoverSubmission?.(entry.take.id, this.abort.signal);
+                    if (recovered) {
+                        await this.operations.changeSession(entry.projectID, entry.sessionID, (session) => {
+                            const take = session.takes.find((item) => item.id === entry.take.id)!;
+                            take.status = 'generating';
+                            take.job = { ...take.job, engineJobId: recovered.engineJobId };
+                            delete take.job.error;
+                        });
+                        continue;
+                    }
+                } catch (error) {
+                    console.error('Submission recovery failed', error);
+                    if (error instanceof RunwayError) recoveryError = error;
+                }
                 await this.operations.changeSession(entry.projectID, entry.sessionID, (session) => {
                     const take = session.takes.find((item) => item.id === entry.take.id)!;
-                    take.job = { ...take.job, error: { step: 'submit-unknown', message: '投入の途中でサーバーが終了し、受付結果を確認できません。エンジン側の履歴を確認してください。' } };
+                    take.job = { ...take.job, error: {
+                        step: 'submit-unknown',
+                        message: recoveryError?.message ?? '投入の途中でサーバーが終了し、受付結果を確認できません。エンジン側の履歴を確認してください。',
+                        screenshot: recoveryError?.screenshot,
+                    } };
                 });
             }
         }
@@ -77,10 +100,27 @@ export class GenerationRunner {
             this.running.set(entry.take.id, job);
             void job.finally(() => this.running.delete(entry.take.id));
         }
-        const running = entries.filter(({ take }) => ['submitting', 'generating'].includes(take.status) && take.job?.error?.step !== 'submit-unknown');
+        // 受付不明の投入も枠を使っている可能性があるため、次の投入の判定には含める
+        const active = entries.filter(({ take }) => ['submitting', 'generating'].includes(take.status));
+        const running = active.filter(({ take }) => take.job?.error?.step !== 'submit-unknown');
         const queued = entries.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? ''));
-        const selected = selectNextTakes(queued.map(({ take }) => take), running.map(({ take }) => take));
-        const candidates = [...running, ...queued.filter(({ take }) => selected.includes(take))];
+        const selected = selectNextTakes(queued.map(({ take }) => take), active.map(({ take }) => take));
+        // 作品ごとの読み書きに時間差があっても、2.5 の受付前に 2.0 の画面操作を始めない
+        const isStartingUnlimited25 = active.some(({ take }) => take.engine?.engineId === 'runway-unlimited' && take.engine.model === 'seedance-2.5' && take.status === 'submitting') ||
+            selected.some((take) => take.engine?.engineId === 'runway-unlimited' && take.engine.model === 'seedance-2.5');
+        // 同じ Runway セッションでは受付を確定してから次を投入し、受付不明の間も後続を待たせる
+        const submittingSessions = new Set(active.filter(({ take }) => take.status === 'submitting' && take.engine?.engineId.startsWith('runway-'))
+            .map((entry) => `${entry.projectID}/${entry.sessionID}`));
+        const candidates = [...running, ...queued.filter((entry) => {
+            const { take } = entry;
+            if (!selected.includes(take) || (isStartingUnlimited25 && take.engine?.engineId === 'runway-unlimited' && take.engine.model === 'seedance-2.0')) return false;
+            if (take.engine?.engineId.startsWith('runway-')) {
+                const sessionKey = `${entry.projectID}/${entry.sessionID}`;
+                if (submittingSessions.has(sessionKey)) return false;
+                submittingSessions.add(sessionKey);
+            }
+            return true;
+        })];
         for (const entry of candidates) {
             if (this.abort.signal.aborted || this.running.has(entry.take.id)) continue;
             if (Date.now() < (this.pollRetryAt.get(entry.take.id) ?? 0)) continue;
@@ -165,10 +205,12 @@ export class GenerationRunner {
                 const draftTaskID = take.draftOf ? session.takes.find((item) => item.id === take.draftOf)?.job?.engineJobId : undefined;
                 if (take.draftOf && !draftTaskID) throw new Error('本生成の元の下書きタスクが見つかりません。');
                 step = 'references';
-                const references = draftTaskID ? [] : await prepareReferences(this.operations.config, this.dataDirectory, take.sentReferences ?? [], delivery, signal);
+                // Runway はブラウザから元ファイルをアップロードし、ModelArk 用の変換とトンネルを起動しない
+                const references = draftTaskID || adapter.id !== 'modelark' ? [] : await prepareReferences(this.operations.config, this.dataDirectory, take.sentReferences ?? [], delivery, signal);
                 signal.throwIfAborted();
                 step = 'submit';
-                const result = await adapter.submit(take, references, draftTaskID, signal);
+                const project = adapter.id === 'modelark' ? undefined : (await this.operations.listProjects()).projects.find((item) => item.id === entry.projectID);
+                const result = await adapter.submit(take, references, draftTaskID, signal, project ? { ...project, sessionID: entry.sessionID } : undefined);
                 const updated = await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
                     target.status = 'generating';
@@ -226,12 +268,16 @@ export class GenerationRunner {
             if (!signal.aborted) {
                 await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
-                    const isUnknownSubmission = error instanceof SubmissionUnknownError;
+                    const isUnknownSubmission = error instanceof SubmissionUnknownError || (error instanceof RunwayError && error.isSubmissionUnknown);
                     const isTransientPoll = step === 'poll' && error instanceof TransientPollError;
                     // 一時的な状態確認の失敗だけを再試行し、恒久的な失敗は理由と予算計上を保持して止める
                     if (isTransientPoll) this.pollRetryAt.set(take.id, Date.now() + 30000);
                     target.status = isUnknownSubmission ? 'submitting' : isTransientPoll ? 'generating' : 'failed';
-                    target.job = { ...target.job, error: { step: isUnknownSubmission ? 'submit-unknown' : step, message: error instanceof Error ? error.message : String(error) } };
+                    target.job = { ...target.job, error: {
+                        step: isUnknownSubmission ? 'submit-unknown' : error instanceof RunwayError ? error.step : step,
+                        message: error instanceof Error ? error.message : String(error),
+                        screenshot: error instanceof RunwayError ? error.screenshot : undefined,
+                    } };
                 });
             }
         } finally {

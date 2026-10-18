@@ -104,6 +104,7 @@ export async function approvalsLoader({ context }: LoaderFunctionArgs) {
     return {
         reserved: entries.filter(({ take }) => take.status === 'reserved'),
         queued: entries.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? '')),
+        capabilities: operations.generationCapabilities(),
         monthlyUsage: await operations.monthlyUsage(),
         ...await operations.navigation(), uiState: await operations.readUIState(),
     };

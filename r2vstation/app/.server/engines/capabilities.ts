@@ -8,11 +8,12 @@ export const engineCapabilities = [
     // ModelArk の固定の文字数上限は未確認のため、null で表す
     { ...seedance, engineId: 'modelark', model: 'seedance-2.5', resolutions: ['480p', '720p', '1080p'], supportsDraft: true, promptMaxChars: null },
     { ...seedance, engineId: 'modelark', model: 'seedance-2.0', resolutions: ['480p', '720p', '1080p'], supportsDraft: false, promptMaxChars: null },
-    { ...seedance, engineId: 'runway-unlimited', model: 'seedance-2.5', resolutions: ['480p', '720p', '1080p'], supportsDraft: true, promptMaxChars: 3500 },
+    // Runway の実画面で選べる解像度に合わせ、尺と参照数は全エンジンで 2.0 互換に保つ
+    { ...seedance, engineId: 'runway-unlimited', model: 'seedance-2.5', resolutions: ['480p', '720p'], ratios: ['Auto', ...ratios], supportsDraft: false, promptMaxChars: 3500 },
     { ...seedance, engineId: 'runway-unlimited', model: 'seedance-2.0', resolutions: ['480p', '720p'], supportsDraft: false, promptMaxChars: 3500 },
-    { ...seedance, engineId: 'runway-credits', model: 'seedance-2.5', resolutions: ['480p', '720p', '1080p'], supportsDraft: true, promptMaxChars: 3500 },
-    { ...seedance, engineId: 'runway-credits', model: 'seedance-2.0', resolutions: ['480p', '720p', '1080p'], supportsDraft: false, promptMaxChars: 3500 },
-    { ...seedance, engineId: 'runway-credits', model: 'h3', resolutions: ['768p', '2K'], durations: { min: 5, max: 15 }, supportsDraft: false, promptMaxChars: 3500 },
+    { ...seedance, engineId: 'runway-credits', model: 'seedance-2.5', resolutions: ['480p', '720p', '1080p'], ratios: ['Auto', ...ratios], supportsDraft: false, promptMaxChars: 3500 },
+    { ...seedance, engineId: 'runway-credits', model: 'seedance-2.0', resolutions: ['480p', '720p', '1080p', '4K'], supportsDraft: false, promptMaxChars: 3500 },
+    { ...seedance, engineId: 'runway-credits', model: 'h3', resolutions: ['768p', '2K'], durations: { min: 5, max: 15 }, supportsAudio: false, supportsDraft: false, promptMaxChars: 3500 },
 ] satisfies { engineId: EngineSettings['engineId']; model: EngineSettings['model']; resolutions: string[]; ratios: string[]; durations: { min: number; max: number }; supportsAudio: boolean; supportsDraft: boolean; promptMaxChars: number | null; referenceLimits: typeof referenceLimits }[];
 
 /** エンジンとモデルの組に対応する能力を返す。

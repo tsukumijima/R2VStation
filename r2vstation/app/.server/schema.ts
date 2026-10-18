@@ -75,6 +75,7 @@ export const sessionSchema = z.object({
     draft: compositionSchema,
     versions: z.array(z.object({ version: z.number().int().positive(), createdAt: z.string(), composition: compositionSchema, blocks: z.array(blockSchema).optional() })),
     takes: z.array(takeSchema),
+    runway: z.object({ sessionUrl: z.string().url(), pendingTakeID: z.string().uuid().optional() }).optional(),
     identityRepair: z.object({ previousID: z.string().uuid(), repairedAt: z.string(), reason: z.string() }).optional(),
     // 取り消す前の値だけを残し、現在の採否はファイルの置き場所から求める
     undo: z.preprocess((value) => value && !Array.isArray(value) ? [value] : value, z.array(undoSchema).max(10).optional()),

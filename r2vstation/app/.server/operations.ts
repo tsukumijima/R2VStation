@@ -139,7 +139,8 @@ export class Operations {
         let videoSeconds = sourceDraft?.cost?.referenceVideoSeconds ?? 0;
         let audioSeconds = 0;
         const referenceIDs = new Set<string>();
-        const referenceSearch: ReferenceSearch = { paths: new Map() };
+        // Runway の次の投入では同じファイル ID の最新版を固定し、承認後のアップロードはその指紋を照合する
+        const referenceSearch: ReferenceSearch = { paths: new Map(), canRefreshContent: input.engine.engineId !== 'modelark' };
         for (const reference of input.references) {
             if (referenceIDs.has(reference.refId)) throw new Error('参照の識別子が重複しています。参照を選び直してください。');
             referenceIDs.add(reference.refId);
@@ -918,7 +919,7 @@ export class Operations {
         // ファイルの改名・移動・内容の変更を、生成時と同じ身元の判定で調べる
         for (const reference of entry.data.draft.references) {
             try {
-                const located = await locateReference(this.config.projectsRoot, reference, referenceSearch);
+                const located = await locateReference(this.config.projectsRoot, reference, { ...referenceSearch, canRefreshContent: entry.data.draft.engine.engineId !== 'modelark' });
                 referenceAvailability.push({ refId: reference.refId, isMissing: false, path: located.reference.path });
             } catch (error) {
                 referenceAvailability.push({ refId: reference.refId, isMissing: true, error: error instanceof Error ? error.message : String(error) });

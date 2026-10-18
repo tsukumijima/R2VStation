@@ -87,7 +87,7 @@ export function estimateCost(engine: EngineSettings, videoSeconds: number, image
             const output = { '480p': 20, '720p': 30, '1080p': 68 }[resolution]!;
             credits = engine.duration * output + videoSeconds * output / 2;
         } else if (engine.model === 'seedance-2.0') {
-            credits = engine.duration * (resolution === '1080p' ? 40 : 36);
+            credits = engine.duration * (resolution === '4K' ? 150 : resolution === '1080p' ? 40 : 36);
             if (videoSeconds > 0) notes.push('Seedance 2.0 の参照動画の追加料金は未公表です。');
         } else credits = engine.duration * (resolution === '2K' ? 15 : 10) + imageCount * 2 + videoSeconds * 13;
         usd = credits * 0.01;

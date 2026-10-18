@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { readConfig } from '~/.server/config';
+import { RunwayAdapter, RunwayBrowser } from '~/.server/engines/runway';
 import { GenerationRunner } from '~/.server/generation';
 import { Operations } from '~/.server/operations';
 import { FileSync } from '~/.server/sync';
@@ -18,8 +19,10 @@ export async function startServices(appRoot: string) {
     try { await sync.start(); }
     catch (error) { await sync.close(); throw error; }
     const operations = new Operations(config, sync, dataDirectory);
+    const runway = new RunwayBrowser(config, dataDirectory, operations);
+    operations.adapters.push(new RunwayAdapter('runway-unlimited', runway), new RunwayAdapter('runway-credits', runway));
     const generation = new GenerationRunner(operations, dataDirectory);
     try { await generation.start(); }
-    catch (error) { await generation.close(); await sync.close(); throw error; }
-    return { config, sync, operations, generation, cacheDirectory: path.join(dataDirectory, 'cache/thumbnails') };
+    catch (error) { await runway.close(); await generation.close(); await sync.close(); throw error; }
+    return { config, sync, operations, generation, runway, cacheDirectory: path.join(dataDirectory, 'cache/thumbnails') };
 }

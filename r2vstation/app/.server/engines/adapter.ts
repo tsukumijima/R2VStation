@@ -4,6 +4,7 @@ import type { formatReference } from '~/.server/engines/prompt';
 import type { Composition, Take } from '~/.server/schema';
 
 export type PreparedReference = { kind: Composition['references'][number]['kind']; url: string };
+export type GenerationProject = { id: string; name: string; path: string; sessionID: string };
 export type PollResult = {
     status: 'queued' | 'running' | 'succeeded' | 'failed' | 'unknown';
     videoUrl?: string; tokens?: number; error?: string;
@@ -17,7 +18,8 @@ export interface EngineAdapter {
     capabilities: typeof capabilities;
     formatReference: typeof formatReference;
     estimate: typeof estimateCost;
-    submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal): Promise<{ engineJobId: string }>;
+    submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, project?: GenerationProject): Promise<{ engineJobId: string }>;
     poll(engineJobId: string, signal: AbortSignal): Promise<PollResult>;
     download(url: string, destination: string, signal: AbortSignal): Promise<void>;
+    recoverSubmission?(takeID: string, signal: AbortSignal): Promise<{ engineJobId: string } | undefined>;
 }

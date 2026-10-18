@@ -22,27 +22,29 @@ const videoSchema = z.object({ streams: z.array(z.object({
     codec_type: z.string(), codec_name: z.string().optional(), width: z.number().optional(), height: z.number().optional(), avg_frame_rate: z.string().optional(),
 })) });
 type ReferenceCandidate = { filePath: string; size: number; ino?: string; dev?: string; identity?: Promise<FileIdentity> };
-export type ReferenceSearch = { paths: Map<string, Promise<ReferenceCandidate[]>> };
+export type ReferenceSearch = { paths: Map<string, Promise<ReferenceCandidate[]>>; canRefreshContent?: boolean };
 
 /** 記録された身元から参照の現在地を探し、元ファイルの差し替えを検出する。
  * @param root 作品のルート
  * @param reference 記録された参照
- * @param search 同じ loader 内で共有する候補と身元の索引
+ * @param search 同じ loader 内で共有する索引と、同じファイル ID の内容更新を許可する指定
  * @returns 現在の参照と絶対パス
  */
 export async function locateReference(root: string, reference: Composition['references'][number], search: ReferenceSearch = { paths: new Map() }) {
     const originalPath = await resolveInside(root, reference.path);
     const copies: { reference: typeof reference; filePath: string }[] = [];
-    /** サイズが一致する素材だけを読み、同じ要求内では指紋の計算を再利用する。
+    /** サイズで候補を絞り、内容の更新を許可した場合は同じファイル ID の最新版も読む。
      * @param candidate ファイルの候補
      * @returns 身元が一致した現在地
      */
     const match = async (candidate: ReferenceCandidate) => {
         const { filePath } = candidate;
         try {
-            if (candidate.size !== reference.identity.size) return;
+            const canRefreshContent = search.canRefreshContent && (candidate.ino === undefined ||
+                (candidate.ino === reference.identity.ino && candidate.dev === reference.identity.dev));
+            if (!canRefreshContent && candidate.size !== reference.identity.size) return;
             const identity = await (candidate.identity ??= identify(filePath));
-            if (identity.fingerprint === reference.identity.fingerprint) {
+            if (identity.fingerprint === reference.identity.fingerprint || (search.canRefreshContent && sameFile(identity, reference.identity))) {
                 const located = { reference: { ...reference, identity, path: path.relative(root, filePath).split(path.sep).join('/') }, filePath };
                 if (sameFile(identity, reference.identity)) return located;
                 copies.push(located);

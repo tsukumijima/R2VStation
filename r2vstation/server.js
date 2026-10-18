@@ -62,6 +62,7 @@ const server = app.listen(PORT, '0.0.0.0', () => {
 // 自分のプロセスが終了するときに監視を解放する
 for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, async () => {
+        await backgroundServices.runway.close();
         await backgroundServices.generation.close();
         await backgroundServices.sync.close();
         server.close();
