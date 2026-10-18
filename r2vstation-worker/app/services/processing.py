@@ -31,6 +31,7 @@ class VideoStream(BaseModel):
     """
 
     avg_frame_rate: Annotated[str, Field(description='平均フレームレートの分数表記')]
+    r_frame_rate: Annotated[str, Field(description='公称フレームレートの分数表記')]
 
 
 class VideoProbe(BaseModel):
@@ -63,13 +64,13 @@ class MaterialProcessor:
 
     def probe_fps(self, source: Path) -> float:
         """
-        元動画の平均フレームレートを取得する。
+        元動画のフレームレートを平均値、公称値の順で取得する。
 
         Args:
             source (Path): 入力動画
 
         Returns:
-            float: 平均フレームレート
+            float: 出力フレームレート (取得できない場合は 30fps)
         """
 
         result = self.processes.run(
@@ -80,15 +81,24 @@ class MaterialProcessor:
                 '-select_streams',
                 'v:0',
                 '-show_entries',
-                'stream=avg_frame_rate',
+                'stream=avg_frame_rate,r_frame_rate',
                 '-of',
                 'json',
                 str(source),
             ]
         )
         probe = VideoProbe.model_validate_json(result)
-        fps = float(Fraction(probe.streams[0].avg_frame_rate))
-        return fps if fps > 0 else 30.0
+        # 平均フレームレートを優先し、未定義なら公称値を使う
+        for rate in [probe.streams[0].avg_frame_rate, probe.streams[0].r_frame_rate]:
+            # `0/0` などで変換に失敗した場合は、次の候補へ進む
+            try:
+                fps = float(Fraction(rate))
+            except (ValueError, ZeroDivisionError):
+                continue
+            # 正の値だけを出力フレームレートとして採用する
+            if fps > 0:
+                return fps
+        return 30.0
 
     def run_sam(self, source: Path, frames: Path, output: Path, options: SAMOptions, fps: float) -> Path:
         """
@@ -148,12 +158,12 @@ class MaterialProcessor:
         )
         return output / 'alpha'
 
-    def run_matanyone(self, source: Path, mask: Path, output: Path, options: MatAnyoneOptions) -> Path:
+    def run_matanyone(self, frames: Path, mask: Path, output: Path, options: MatAnyoneOptions) -> Path:
         """
         MatAnyone2 の推論スクリプトで初期マスクを動画全体へ伝播させる。
 
         Args:
-            source (Path): 入力動画
+            frames (Path): 入力動画から展開した連番フレームのディレクトリ
             mask (Path): 初期マスク
             output (Path): 推論結果の保存先
             options (MatAnyoneOptions): 初期化と解像度の設定
@@ -174,7 +184,7 @@ class MaterialProcessor:
                 '-u',
                 str(MATANYONE2_FOLDER / 'inference_matanyone2.py'),
                 '-i',
-                str(source),
+                str(frames),
                 '-m',
                 str(mask),
                 '-o',
@@ -284,7 +294,8 @@ class MaterialProcessor:
                 mask_image.save(mask)
                 extras.append(mask)
                 self.progress(0.16, desc='Running MatAnyone2')
-                alpha = self.run_matanyone(source, mask, folder / 'matanyone2', options)
+                # MatAnyone2 が認識する動画形式に依存せず、展開済みの連番フレームを渡す
+                alpha = self.run_matanyone(frames, mask, folder / 'matanyone2', options)
             else:
                 alpha = self.run_sam(source, frames, folder / 'masks', options, fps)
                 extras.append(folder / 'masks' / 'processing.json')

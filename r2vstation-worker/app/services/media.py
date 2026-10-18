@@ -330,8 +330,11 @@ class MediaProcessor:
             command.extend(['-i', str(audio_source), '-map', '0:v:0', '-map', '1:a:0?', '-c:a', 'aac', '-shortest'])
         else:
             command.append('-an')
+        # yuv420p の寸法を偶数にそろえ、奇数の場合は右端と下端に最大1ピクセルの余白を足す
         command.extend(
             [
+                '-vf',
+                'pad=ceil(iw/2)*2:ceil(ih/2)*2',
                 '-c:v',
                 'libx264',
                 '-crf',
