@@ -16,6 +16,7 @@ import {
     toBlockItem,
     toCatalogItem,
     toCostEstimate,
+    restoreVersionComposition,
     toEngineOptions,
     toMonthlyBudget,
     toReferenceItem,
@@ -32,7 +33,7 @@ import { useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
 import { useSaveUIState } from '~/hooks/useUIState';
 import { adoptStoredUploadDestination, describeUploadDestination, rememberUploadDestination } from '~/stores/uploadDestination';
-import { expandPromptDoc, formatJpy, getReferenceLimitProblems } from '~/utils/PromptDoc';
+import { expandPromptDoc, formatJpy, getReferenceLimitProblems, isSameIdentity } from '~/utils/PromptDoc';
 import { stableStringify } from '~/utils/stableStringify';
 import { createUUID } from '~/utils/uuid';
 
@@ -92,7 +93,8 @@ function takeName(number: number): string {
 export function SessionScreen() {
     const data = useLoaderData() as SessionScreenData;
     const navigate = useNavigate();
-    const mobileTab = useSignal<MobileTab>(data.session !== undefined ? 'editor' : 'sessions');
+    // スマホはテイクの URL ならテイクの面で、セッションの URL なら編集の面で開く
+    const mobileTab = useSignal<MobileTab>(data.take !== undefined ? 'takes' : data.session !== undefined ? 'editor' : 'sessions');
     const operation = useOperation();
     const saveUIState = useSaveUIState();
     useRevalidateOnChanges();
@@ -368,12 +370,15 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
     const sessionTakes = session.takes as TakeView[];
     const navigate = useNavigate();
     const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
-    const draftOperation = useOperation();
-    const takeOperation = useOperation();
-    const blockOperation = useOperation();
-    const generationOperation = useOperation();
-    const finalizeEstimateOperation = useOperation();
-    const referenceOperation = useOperation();
+    // このセッションへの操作は、送り先をこのセッションの route に固定する
+    // 送り先を省くと、別のセッションへ移った直後の保存 (画面を離れるときの下書き・メモ) が移動先へ届き、移動先を上書きするため
+    const editingSessionPath = `/projects/${project.id}/sessions/${session.id}`;
+    const draftOperation = useOperation(editingSessionPath);
+    const takeOperation = useOperation(editingSessionPath);
+    const blockOperation = useOperation(editingSessionPath);
+    const generationOperation = useOperation(editingSessionPath);
+    const finalizeEstimateOperation = useOperation(editingSessionPath);
+    const referenceOperation = useOperation(editingSessionPath);
     const libraryOperation = useOperation('/library');
     const editorHandleRef = useRef<PromptEditorHandle | null>(null);
 
@@ -487,11 +492,11 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
     // ***** 参照 *****
 
     const catalog = data.references as ReferenceView[];
-    // 説明文は loader の参照の一覧から引くので、読み直すたびに作り直す
-    const references = draft.value.references.map(reference => toReferenceItem(reference, catalog));
+    // 説明文と現在地は loader から引くので、読み直すたびに作り直す (現在地は記録したパスではなく身元で求める)
+    const references = draft.value.references.map(reference => toReferenceItem(reference, catalog, session.referenceAvailability));
     const generation = data.generation;
     const engines = generation !== undefined ? toEngineOptions(generation.capabilities) : [];
-    const { engine: engineOption, model } = findCapability(engines, draft.value.engine as EngineSettings);
+    const { model } = findCapability(engines, draft.value.engine as EngineSettings);
     const characters = [...new Set(catalog
         .map(reference => /^Library\/Characters\/([^/]+)\//.exec(reference.path)?.[1])
         .filter((name): name is string => name !== undefined))];
@@ -502,8 +507,10 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
      * @param added 足す参照 (作品の置き場からのパスと身元と種類)
      */
     const addReferences = (added: Omit<DraftReference, 'refId'>[]) => {
-        const existing = new Set(draft.value.references.map(reference => reference.path));
-        const fresh = added.filter(reference => existing.has(reference.path) === false).map(reference => ({ ...reference, refId: createUUID() }));
+        // 同じファイルを二重に足さない (改名された参照もあるので、パスではなく身元で比べる)
+        const fresh = added
+            .filter(reference => draft.value.references.some(existing => isSameIdentity(existing.identity, reference.identity)) === false)
+            .map(reference => ({ ...reference, refId: createUUID() }));
         updateDraft({ ...draft.value, references: [...draft.value.references, ...fresh] });
     };
 
@@ -578,11 +585,14 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
     // 見積もりは保存済みの下書きで loader が作るので、手元の変更が保存されて読み直されるまでは「計算中」にする
     const isDraftSaved = stableStringify(draft.value) === stableStringify(session.draft);
     const quote = isDraftSaved === true ? generation?.estimate ?? null : null;
+    // 空のプロンプトでは生成しても意味のある結果にならず、課金だけが起きるので押せなくする
+    const isPromptEmpty = expandPromptDoc(draft.value.prompt as PromptDoc, references, blocks).trim() === '';
     const blockedReasons = [
+        ...(isPromptEmpty === true ? ['プロンプトを書くと生成できます'] : []),
         ...limitProblems,
         ...(isOverPromptLimit === true ? [`プロンプトが ${promptLength - (model.promptMaxChars ?? 0)} 文字多すぎます`] : []),
         // 手元で分かる問題がないときだけ、サーバーが見積もれなかった理由 (参照のファイルが見つからないなど) を出す
-        ...(limitProblems.length === 0 && isOverPromptLimit === false && isDraftSaved === true && generation?.estimateError !== undefined ? [generation.estimateError] : []),
+        ...(isPromptEmpty === false && limitProblems.length === 0 && isOverPromptLimit === false && isDraftSaved === true && generation?.estimateError !== undefined ? [generation.estimateError] : []),
     ];
 
     /**
@@ -671,8 +681,10 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
                     onMobileTabChange('editor');
                 }}
                 onEditDescription={async (refId, description) => {
-                    const reference = draft.value.references.find(item => item.refId === refId);
-                    if (reference === undefined) {
+                    // 説明文は身元で引き当てた現在のファイルに付ける (旧パスに置かれた別のファイルに付けない)
+                    const reference = references.find(item => item.refId === refId);
+                    if (reference === undefined || reference.isMissing === true) {
+                        void showSnackbar('error', 'この参照のファイルが見つからないため、説明文を保存できません。参照を選び直してください。');
                         return;
                     }
                     const result = await referenceOperation.run({ intent: 'saveReferenceDescription', path: reference.path, description }, sessionPath);
@@ -684,14 +696,15 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
                     const previous = draft.value;
                     const removed = previous.references.find(reference => reference.refId === refId);
                     updateDraft({ ...previous, references: previous.references.filter(reference => reference.refId !== refId) });
-                    void showSnackbar('success', `${removed?.path.split('/').pop() ?? '参照'} を参照から外しました。ファイルは残っています。`, {
+                    const removedName = references.find(item => item.refId === removed?.refId)?.name ?? '参照';
+                    void showSnackbar('success', `${removedName} を参照から外しました。ファイルは残っています。`, {
                         timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
                         action: { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: () => updateDraft({ ...draft.value, references: previous.references }) },
                     });
                 }}
                 onOpenInMaterials={(refId) => {
-                    const reference = draft.value.references.find(item => item.refId === refId);
-                    navigate(`${projectPath}/materials${reference !== undefined ? `?path=${encodeURIComponent(reference.path)}` : ''}`);
+                    const reference = references.find(item => item.refId === refId);
+                    navigate(`${projectPath}/materials${reference !== undefined && reference.isMissing === false ? `?path=${encodeURIComponent(reference.path)}` : ''}`);
                 }}
             />
             <PromptEditor
@@ -738,11 +751,12 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
             <ReferencePickerModal
                 isOpen={isPickerOpen.value}
                 references={catalog.map(toCatalogItem)}
-                selectedPaths={new Set(draft.value.references.map(reference => reference.path))}
+                // 選んだ状態は、身元で引き当てた現在地で示す
+                selectedPaths={new Set(references.filter(item => item.isMissing === false).map(item => item.path))}
                 onToggle={(reference: ReferenceItem) => {
-                    const exists = draft.value.references.some(item => item.path === reference.path);
+                    const exists = draft.value.references.some(item => isSameIdentity(item.identity, reference.identity));
                     if (exists === true) {
-                        updateDraft({ ...draft.value, references: draft.value.references.filter(item => item.path !== reference.path) });
+                        updateDraft({ ...draft.value, references: draft.value.references.filter(item => isSameIdentity(item.identity, reference.identity) === false) });
                     } else {
                         addReferences([{ path: reference.path, identity: reference.identity, kind: reference.kind }]);
                     }
@@ -798,7 +812,8 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
             finalizeOptions={canFinalize === true && finalizeQuote !== null ? [{
                 resolution: finalizeQuote.composition.engine.resolution,
                 estimateJpy: finalizeQuote.cost.estimatedJpy,
-                isBillable: engineOption.isBillable,
+                // 課金は本生成で実際に投入するエンジン (下書きのテイクのエンジン) で決める。編集中のエンジンの設定では決めない
+                isBillable: finalizeQuote.composition.engine.engineId !== 'runway-unlimited',
             }] : []}
             onFinalize={async (takeId) => {
                 if (finalizeQuote === null) {
@@ -820,8 +835,15 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
                     return;
                 }
                 const previous = draft.value;
-                updateDraft(version.composition, 0);
-                void showSnackbar('success', `プロンプトと参照と設定を v${version.version} に戻しました。`, {
+                const restored = restoreVersionComposition(version, data.blocks);
+                updateDraft(restored.composition, 0);
+                // 定型文ブロックが当時と同じ中身で戻ったかどうかを、そのまま伝える
+                const blockNote = restored.inlinedNames.length > 0
+                    ? `定型文 (${restored.inlinedNames.join('・')}) は元が変わっているので、当時の中身を普通の文として入れました。`
+                    : restored.usesBlocks === true && restored.hasSnapshots === false
+                        ? '定型文ブロックは当時の中身の記録がないため、いまの中身で戻っています。'
+                        : '';
+                void showSnackbar('success', `プロンプトと参照と設定を v${version.version} に戻しました。${blockNote}`, {
                     timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
                     action: { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: () => updateDraft(previous, 0) },
                 });

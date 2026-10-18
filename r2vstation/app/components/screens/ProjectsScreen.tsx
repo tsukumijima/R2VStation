@@ -143,7 +143,10 @@ export function ProjectsScreen() {
                     <ul className="mt-4 flex flex-col gap-2">
                         {projects.length === 0 && (
                             <li className="rounded-lg border border-app px-4 py-6 text-center text-sm leading-[1.6] text-app-placeholder">
-                                まだ作品がありません。上で名前を付けて作るか、下の既存のフォルダを作品として開けます。
+                                {/* 作品として開けるフォルダがあるときだけ、そちらの道も案内する */}
+                                {data.candidates.length > 0
+                                    ? 'まだ作品がありません。上で名前を付けて作るか、下の既存のフォルダを作品として開けます。'
+                                    : 'まだ作品がありません。上で名前を付けて作ると、7つの標準フォルダを用意して開きます。'}
                             </li>
                         )}
                         {projects.map(project => (

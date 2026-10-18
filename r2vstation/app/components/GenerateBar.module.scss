@@ -18,12 +18,25 @@
         line-height: 1.5;
     }
 
-    // 設定の並び。狭い画面では横にスクロールする
+    // 設定の並び。狭い画面では折り返して、すべての項目を見せる
     &__settings {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 2px;
-        overflow-x: auto;
+    }
+
+    &__draft-resolution {
+        display: inline-flex;
+        align-items: center;
+        flex-shrink: 0;
+        gap: 4px;
+        height: 32px;
+        padding: 0 8px;
+        border-radius: 8px;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        white-space: nowrap;
     }
 
     // 狭い画面では、見積もりと生成ボタンを次の行へ送る (エンジンとモデルの名前を潰さない)

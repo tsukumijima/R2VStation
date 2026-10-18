@@ -2,6 +2,7 @@ import { Button, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal, useSignalEffect } from '@preact/signals-react';
 import { Extension, Node, mergeAttributes } from '@tiptap/core';
+import { Fragment, Slice } from '@tiptap/pm/model';
 import { PluginKey } from '@tiptap/pm/state';
 import { NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react';
 import { Suggestion } from '@tiptap/suggestion';
@@ -15,7 +16,7 @@ import styles from './PromptEditor.module.scss';
 
 import type { ReadonlySignal, Signal } from '@preact/signals-react';
 import type { JSONContent, NodeViewProps } from '@tiptap/core';
-import type { Fragment, Node as ProseMirrorNode } from '@tiptap/pm/model';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import type { SuggestionKeyDownProps, SuggestionProps } from '@tiptap/suggestion';
 import type {
     BlockInline,
@@ -327,6 +328,49 @@ export function fragmentToPlainText(fragment: Fragment, context: PromptEditorCon
 }
 
 
+/**
+ * 貼り付ける内容のうち、いまの参照欄で引き当てられないチップを「@ファイル名」の文字に置き換える
+ *
+ * 引き当てられないチップは本文に保存できず、保存のときに黙って消えてしまうため、貼った時点で見える文字にする。
+ * 別のセッションから貼ったチップでも、参照欄に同じファイル (身元) があればチップのまま入る。
+ *
+ * @param slice 貼り付ける内容
+ * @param context エディタの共有状態
+ * @returns 置き換えた内容と、置き換えたファイル名
+ */
+export function replaceUnresolvedChips(slice: Slice, context: PromptEditorContext): { slice: Slice; replacedNames: string[] } {
+    const replacedNames: string[] = [];
+    /**
+     * 範囲の中のノードを順に写し、引き当てられないチップを文字に置き換える
+     *
+     * @param fragment 写す範囲
+     * @returns 置き換えた範囲
+     */
+    const mapFragment = (fragment: Fragment): Fragment => {
+        const nodes: ProseMirrorNode[] = [];
+        fragment.forEach((node) => {
+            // チップ以外は中身だけを写し直す
+            if (node.type.name !== 'referenceChip') {
+                nodes.push(node.isLeaf === true ? node : node.copy(mapFragment(node.content)));
+                return;
+            }
+            const attributes = node.attrs as ReferenceChipAttributes;
+            const reference = resolveChipReference(attributes, context.references.value);
+            if (reference !== null) {
+                // 別のセッションの refId は、このセッションの参照の refId に付け替える
+                nodes.push(node.type.create({ ...attributes, refId: reference.refId }));
+                return;
+            }
+            const name = attributes.path !== null ? basename(attributes.path) : '参照';
+            replacedNames.push(name);
+            nodes.push(node.type.schema.text(`@${name}`));
+        });
+        return Fragment.fromArray(nodes);
+    };
+    return { slice: new Slice(mapFragment(slice.content), slice.openStart, slice.openEnd), replacedNames };
+}
+
+
 // ***** 参照チップ *****
 
 /**
@@ -557,6 +601,14 @@ function PromptBlockView({ node, extension, editor, getPos, deleteNode }: NodeVi
         if (block === undefined || typeof getPos !== 'function') {
             return;
         }
+        // 参照欄にない参照を含むままインライン化すると、そのチップは本文に保存できずに消えるので、参照を足すまで止める
+        const missingPaths = [...new Set(block.content.paragraphs.flat()
+            .filter((inline): inline is Extract<BlockInline, { type: 'ref' }> => inline.type === 'ref' && findReferenceByIdentity(inline.identity, references) === null)
+            .map(inline => basename(inline.path)))];
+        if (missingPaths.length > 0) {
+            context.notify('warning', `「${block.name}」には参照欄にない参照 (${missingPaths.join('・')}) があります。参照欄に追加してからインライン化してください。`);
+            return;
+        }
         const position = getPos();
         editor.chain().focus().insertContentAt(
             { from: position, to: position + node.nodeSize },
@@ -693,6 +745,8 @@ export const ReferenceSuggestion = Extension.create<{ context: PromptEditorConte
                 char: '@',
                 // 「Image 1」のように空白を含む名前でも絞り込めるようにする
                 allowSpaces: true,
+                // 日本語は語の間に空白を置かないので、どの文字の直後で @ を打っても候補を出す (既定は空白の直後だけ)
+                allowedPrefixes: null,
                 items: ({ query }) => {
                     const normalized = query.toLowerCase().replace(/\s+/g, '');
                     return context.references.value.filter((reference) => {

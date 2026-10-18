@@ -696,7 +696,8 @@ function TakeActions({
         }
     }, [memo]);
 
-    const finalizeOption = finalizeOptions.find(option => option.resolution === finalizeResolution.value) ?? null;
+    // 選んだ解像度がまだ反映されていない描画でも、先頭の選択肢を使う (金額と課金の判定を空にしない)
+    const finalizeOption = finalizeOptions.find(option => option.resolution === finalizeResolution.value) ?? finalizeOptions[0] ?? null;
     const isCompleted = take.status === 'completed';
     const countSuffix = selectionCount > 1 ? ` (${selectionCount} 件)` : '';
     const buttonSize = layout === 'mobile' ? 'md' : 'sm';
@@ -761,11 +762,12 @@ function TakeActions({
                         <TwoStepButton
                             size={buttonSize}
                             className="rounded-l-none"
-                            isTwoStep={finalizeOption?.isBillable ?? false}
+                            // 判定できないときは課金ありとして2段階にする
+                            isTwoStep={finalizeOption?.isBillable ?? true}
                             label="このテイクを本生成"
                             armedLabel={`約 ¥${formatJpy(finalizeOption?.estimateJpy ?? 0)} で本生成`}
                             icon="solar:rocket-2-linear"
-                            onConfirm={() => onFinalize(finalizeResolution.value)}
+                            onConfirm={() => onFinalize(finalizeOption?.resolution ?? finalizeResolution.value)}
                         />
                     </div>
                 )}

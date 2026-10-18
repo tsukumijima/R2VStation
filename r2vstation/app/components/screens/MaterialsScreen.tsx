@@ -458,7 +458,7 @@ export function MaterialsScreen() {
                     この作品の処理
                     <span className={styles['material-controls__count']}>{jobs.length}</span>
                 </h2>
-                {jobs.length === 0 && <p className={styles['material-controls__description']}>まだ処理はありません。保存も破棄もしていない結果は、ここに24時間残ります。</p>}
+                {jobs.length === 0 && <p className={styles['material-controls__description']}>まだ処理はありません。保存も破棄もしていない結果は、保存か破棄をするまでここに残ります。</p>}
                 <ul className="flex flex-col gap-1">
                     {jobs.map(job => (
                         <li key={job.id}>

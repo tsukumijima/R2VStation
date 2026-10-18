@@ -5,7 +5,7 @@ import { Button, Chip, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import dayjs from 'dayjs';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 import { formatJpy } from '~/utils/PromptDoc';
 
@@ -48,9 +48,16 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
     const queue = useSignal(items.filter(item => item.status === 'queued'));
     const runningIds = useSignal<ReadonlySet<string>>(new Set());
 
+    // 親が描き直すたびに一覧は作り直されるので、待ち行列の中身と順番が変わったときだけ写し直す
+    // (並べ替えの直後に、サーバーの返事より前の古い順番へ戻さないため)
+    const queueKey = JSON.stringify(items.filter(item => item.status === 'queued'));
+    const itemsRef = useRef(items);
     useEffect(() => {
-        queue.value = items.filter(item => item.status === 'queued');
-    }, [items, queue]);
+        itemsRef.current = items;
+    }, [items]);
+    useEffect(() => {
+        queue.value = itemsRef.current.filter(item => item.status === 'queued');
+    }, [queueKey, queue]);
 
     const sensors = useSensors(
         useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),

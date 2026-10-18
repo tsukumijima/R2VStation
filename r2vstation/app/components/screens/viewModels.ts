@@ -1,7 +1,9 @@
-import { basename } from '~/utils/PromptDoc';
+import { basename, isSameIdentity } from '~/utils/PromptDoc';
+import { stableStringify } from '~/utils/stableStringify';
 
 import type {
     ApprovalItem,
+    BlockInline,
     CostEstimate,
     EngineId,
     EngineOption,
@@ -28,6 +30,7 @@ export type DraftReference = SessionView['draft']['references'][number];
 export type ReferenceView = ProjectLoaderData['references'][number];
 export type BlockView = ProjectLoaderData['blocks'][number];
 export type GenerationData = SessionLoaderData['generation'];
+export type ReferenceAvailability = SessionView['referenceAvailability'][number];
 export type GenerationEstimate = NonNullable<GenerationData['estimate']>;
 type EstimateCost = GenerationEstimate['cost'];
 
@@ -143,22 +146,29 @@ export function mediaUrl(api: 'files' | 'thumbnails', path: string): string {
  * @param catalog 作品と Library の参照の一覧 (説明文を引くため)
  * @returns 参照欄の1件
  */
-export function toReferenceItem(reference: DraftReference, catalog: readonly ReferenceView[]): ReferenceItem {
-    const found = catalog.find(entry => entry.path === reference.path);
-    // 音声は縮小画像を作れないので、アイコンで出す
-    const thumbnailUrl = reference.kind === 'audio' ? null : mediaUrl('thumbnails', reference.path);
+export function toReferenceItem(reference: DraftReference, catalog: readonly ReferenceView[], availability: readonly ReferenceAvailability[]): ReferenceItem {
+    // 参照はパスではなくファイルの身元で引き当てる (改名の後に旧パスへ別のファイルが置かれても、送るファイルと同じものを出すため)
+    // 保存済みの参照はサーバーが身元から求めた現在地を使い、保存前の参照は作品と Library の一覧から身元で探す
+    const located = availability.find(entry => entry.refId === reference.refId);
+    const byIdentity = catalog.find(entry => isSameIdentity(entry.identity, reference.identity));
+    const currentPath = located !== undefined
+        ? (located.isMissing === false ? located.path ?? null : null)
+        : byIdentity?.path ?? null;
+    const found = currentPath !== null ? catalog.find(entry => entry.path === currentPath) : undefined;
+    const isMissing = currentPath === null;
+    // 音声は縮小画像を作れないので、アイコンで出す。見つからない参照は縮小画像を取りに行かない
+    const thumbnailUrl = reference.kind === 'audio' || currentPath === null ? null : mediaUrl('thumbnails', currentPath);
     return {
         refId: reference.refId,
         kind: reference.kind,
         identity: reference.identity,
-        path: reference.path,
-        name: basename(reference.path),
+        path: currentPath ?? reference.path,
+        name: basename(currentPath ?? reference.path),
         thumbnailUrl,
         previewUrl: thumbnailUrl,
         durationSec: found?.duration ?? null,
         description: found?.description ?? '',
-        // 作品と Library のファイルの一覧にない参照は、消されたか動かされたもの
-        isMissing: found === undefined,
+        isMissing,
     };
 }
 
@@ -283,4 +293,72 @@ export function toApprovalItem(take: TakeView | (Omit<TakeView, 'isRejected'> & 
         via: take.status === 'reserved' ? 'mcp' : take.approval?.via ?? 'ui',
         createdAt: take.createdAt,
     };
+}
+
+
+// ***** 版の復元 *****
+
+/** 版に記録された定型文ブロックの写し (生成した当時の中身) */
+interface BlockSnapshot {
+    blockId: string;
+    name: string;
+    content: { paragraphs: BlockInline[][] };
+}
+
+/**
+ * 版に記録された定型文ブロックの写しを読む
+ *
+ * 写しの記録を始める前に作った版には写しがないので、そのときは null を返す。
+ *
+ * @param version 版
+ * @returns ブロックの識別子から写しへの対応 (写しがない版は null)
+ */
+function readBlockSnapshots(version: SessionView['versions'][number]): Map<string, BlockSnapshot> | null {
+    if (version.blocks === undefined) {
+        return null;
+    }
+    return new Map(version.blocks.map(block => [block.id, { blockId: block.id, name: block.name, content: block.content as BlockSnapshot['content'] }]));
+}
+
+/**
+ * テイクを送ったときの版の内容を、いまの下書きとして戻せる形にする
+ *
+ * 定型文ブロックは元が後から編集されていることがあるので、版に当時の写しがあれば写しの中身で戻す。
+ * 当時の中身がいまの元と同じブロックは、ブロックのまま戻す (以後も元と連動する)。
+ * 中身が変わっているブロックは、当時の中身を普通の文に戻して入れる (元とは連動しなくなる)。
+ *
+ * @param version 戻す版
+ * @param currentBlocks いまの定型文ブロック
+ * @returns 戻す下書きと、普通の文に戻したブロックの名前と、写しがあったか
+ */
+export function restoreVersionComposition(version: SessionView['versions'][number], currentBlocks: readonly BlockView[]) {
+    const composition = structuredClone(version.composition);
+    const snapshots = readBlockSnapshots(version);
+    const inlinedNames: string[] = [];
+    const usesBlocks = composition.prompt.segments.some(segment => segment.type === 'block');
+    if (snapshots === null) {
+        return { composition, inlinedNames, hasSnapshots: false, usesBlocks };
+    }
+    const segments: typeof composition.prompt.segments = [];
+    for (const segment of composition.prompt.segments) {
+        const snapshot = segment.type === 'block' ? snapshots.get(segment.blockId) : undefined;
+        const current = segment.type === 'block' ? currentBlocks.find(block => block.id === segment.blockId) : undefined;
+        // 写しがないブロックと、いまも当時と同じ中身のブロックはそのまま残す
+        if (segment.type !== 'block' || snapshot === undefined || (current !== undefined && stableStringify(current.content) === stableStringify(snapshot.content))) {
+            segments.push(segment);
+            continue;
+        }
+        inlinedNames.push(snapshot.name !== '' ? snapshot.name : current?.name ?? '定型文ブロック');
+        // ブロックの参照 (身元) は、版の参照欄の refId に付け替える。版の参照欄にないものはファイル名の文字にする
+        const paragraphs = snapshot.content.paragraphs.map(paragraph => paragraph.map((inline) => {
+            if (inline.type === 'text') {
+                return inline;
+            }
+            const reference = composition.references.find(item => isSameIdentity(item.identity, inline.identity));
+            return reference !== undefined ? { type: 'ref' as const, refId: reference.refId } : { type: 'text' as const, text: `@${basename(inline.path)}` };
+        }));
+        segments.push({ type: 'text', paragraphs });
+    }
+    composition.prompt = { segments };
+    return { composition, inlinedNames, hasSnapshots: true, usesBlocks };
 }

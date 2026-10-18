@@ -20,6 +20,7 @@ import {
     contentToPromptDoc,
     fragmentToPlainText,
     promptDocToContent,
+    replaceUnresolvedChips,
 } from '~/components/PromptEditorExtensions';
 import { computeReferenceLabels, expandPromptDoc, findReferenceByIdentity } from '~/utils/PromptDoc';
 
@@ -144,6 +145,14 @@ export function PromptEditor({
             attributes: { class: styles['prompt-editor__content'], spellcheck: 'false' },
             // 外のアプリへは、そのときの番号の文字列で貼られるようにする
             clipboardTextSerializer: slice => fragmentToPlainText(slice.content, context),
+            // 参照欄で引き当てられないチップは、黙って消えないように貼った時点で文字にして知らせる
+            transformPasted: (slice) => {
+                const { slice: resolved, replacedNames } = replaceUnresolvedChips(slice, context);
+                if (replacedNames.length > 0) {
+                    context.notify('warning', `参照欄にない参照 (${[...new Set(replacedNames)].join('・')}) は文字に置き換えて貼りました。参照欄に追加してから貼り直すと、チップのまま入ります。`);
+                }
+                return resolved;
+            },
         },
         onUpdate: ({ editor: currentEditor }) => {
             const next = contentToPromptDoc(currentEditor.state.doc, referencesSignal.value);

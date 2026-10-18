@@ -44,16 +44,17 @@ export async function showSnackbar(level: SnackbarLevel, text: string, options?:
     const { timeout, action } = resolveShowOptions(options);
     // crypto.randomUUID() は https か localhost でしか使えず、別のマシンから http で開いたときに落ちるので nanoid で作る
     const snackbarID = nanoid();
-    let isShowing = false;
-    let isHiding = false;
+    // 表示の状態は閉じる処理 (別の関数) からも書き換えるので、1つの入れ物にまとめる
+    const state = { isShowing: false, isHiding: false };
 
     // 手動操作とタイムアウトが同じ表示状態を参照し、終了アニメーションを一度だけ進める
     const hide = async () => {
-        if (isShowing === false || isHiding === true) {
+        // 表示の前 (出る直前の短い待ち) に置き換えられたときも閉じる
+        if (state.isHiding === true) {
             return;
         }
-        isShowing = false;
-        isHiding = true;
+        state.isShowing = false;
+        state.isHiding = true;
         // 表示を閉じる状態を先に配信し、各 Snackbar の退場を同じタイミングで開始する
         snackbarsSignal.value = snackbarsSignal.value.map(
             snackbarItem => snackbarItem.id === snackbarID ? { ...snackbarItem, showing: false } : snackbarItem,
@@ -79,12 +80,24 @@ export async function showSnackbar(level: SnackbarLevel, text: string, options?:
         hide,
     };
 
+    // 同じ種類 (エラーかそれ以外か) の表示中のスナックバーは、新しいものに置き換える
+    // 縦に積むと互いに重なり、画面の上端の操作 (テイクの見出しなど) を隠すため
+    for (const shown of snackbarsSignal.value) {
+        if ((shown.level === 'error') === (level === 'error') && shown.destroying === false) {
+            void shown.hide();
+        }
+    }
+
     // 新しいスナックバーを追加
     snackbarsSignal.value = [...snackbarsSignal.value, snackbar];
 
     // 少し待ってからすぐに表示する
     await Utils.sleep(0.05);  // 少し待たないと表示時の CSS アニメーションが発生しない
-    isShowing = true;
+    // 出る前に新しいスナックバーに置き換えられていれば、出さずに終える
+    if (state.isHiding === true) {
+        return;
+    }
+    state.isShowing = true;
     // 状態を更新（このスナックバーのみを更新）
     snackbarsSignal.value = snackbarsSignal.value.map(
         snackbarItem => snackbarItem.id === snackbar.id ? { ...snackbarItem, showing: true } : snackbarItem,
@@ -92,7 +105,7 @@ export async function showSnackbar(level: SnackbarLevel, text: string, options?:
 
     // タイムアウト後も表示中の場合だけ終了処理へ進める
     await Utils.sleep(timeout);
-    if (isShowing === true) {
+    if (state.isShowing === true) {
         await hide();
     }
 }

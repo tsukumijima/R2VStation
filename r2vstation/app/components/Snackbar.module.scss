@@ -2,7 +2,8 @@
     display: flex;
     flex-direction: column;  // 上端から下へ積み、下端の生成バーと評価の操作を隠さない
     position: fixed;
-    top: 0;
+    // 各画面の上端の見出し (テイクのプレイヤー/タイルの切り替えなど、高さ 48px まで) の下に出し、見出しの操作を隠さない
+    top: 44px;
     left: 0;
     right: 0;
     pointer-events: none;

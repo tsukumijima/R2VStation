@@ -115,14 +115,26 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                     <span>{reasons.map(reason => reason.replace(/。$/, '')).join('。')}。</span>
                 </div>
             )}
-            <div className={`${styles['generate-bar__settings']} scrollbar-none`}>
-                <SettingDropdown
-                    ariaLabel="解像度"
-                    icon="solar:high-quality-linear"
-                    value={value.resolution}
-                    options={model.resolutions.map(resolution => ({ key: resolution, label: resolution }))}
-                    onSelect={resolution => update({ resolution })}
-                />
+            <div className={styles['generate-bar__settings']}>
+                {/* Draft のときは選んだ解像度ではなく 480p の下書きを作るので、そのことを解像度の欄に出す */}
+                {value.draft === true ? (
+                    <Tooltip content="Draft のときは 480p の下書きを作ります。良いテイクは、テイクの「本生成」で 1080p にします。" placement="top">
+                        <span className={styles['generate-bar__draft-resolution']} tabIndex={0}>
+                            <Icon icon="solar:high-quality-linear" width="18" />
+                            480p 下書き
+                            <Icon icon="solar:arrow-right-linear" width="14" className="text-app-placeholder" />
+                            本生成 1080p
+                        </span>
+                    </Tooltip>
+                ) : (
+                    <SettingDropdown
+                        ariaLabel="解像度"
+                        icon="solar:high-quality-linear"
+                        value={value.resolution}
+                        options={model.resolutions.map(resolution => ({ key: resolution, label: resolution }))}
+                        onSelect={resolution => update({ resolution })}
+                    />
+                )}
                 <SettingDropdown
                     ariaLabel="縦横比"
                     icon="solar:crop-linear"

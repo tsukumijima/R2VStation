@@ -81,11 +81,13 @@ export function MaterialBrowser({ entries, rootLabels, selectedPath, onSelect }:
     const listRef = useRef<HTMLUListElement | null>(null);
 
     // 外から素材を選んだとき (素材ツールで開く・アップロード直後) は、そのフォルダを開く
+    // 親が読み直すたびに素材の一覧は作り直されるので、選んだ素材が替わったときだけ動かす (別のフォルダを見ている利用者を戻さない)
+    const selectedFolder = selectedEntry?.folder ?? null;
     useEffect(() => {
-        if (selectedEntry !== null) {
-            currentFolder.value = selectedEntry.folder;
+        if (selectedFolder !== null) {
+            currentFolder.value = selectedFolder;
         }
-    }, [selectedEntry, currentFolder]);
+    }, [selectedPath, selectedFolder, currentFolder]);
 
     // 選んだフォルダが消えたとき (エクスプローラーで動かされたなど) は、素材のある最初のフォルダへ移る
     useEffect(() => {

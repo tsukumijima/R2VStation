@@ -1,7 +1,7 @@
 import { Button, ButtonGroup, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 import {
     LIBRARY_REFERENCE_KINDS,
@@ -50,16 +50,23 @@ export function UploadModal({ files, canUseProject, characters, onUpload, onReme
     const destination = useSignal<UploadDestination>(lastUploadDestination.value);
     const isUploading = useSignal(false);
 
-    // 開くたびに直前の選択から始める (ライブラリだけの画面では作品の選択を使わない)
+    // キャラクター名の一覧は親が描き直すたびに作り直されるので、最新の値だけを手元に持つ
+    const charactersRef = useRef(characters);
+    useEffect(() => {
+        charactersRef.current = characters;
+    }, [characters]);
+
+    // 開いたとき (ファイルが渡されたとき) だけ直前の選択から始める (ライブラリだけの画面では作品の選択を使わない)
+    // 開いている間に親が読み直されても、利用者が選んだ保存先を戻さない
     useEffect(() => {
         if (files.length === 0) {
             return;
         }
         const last = lastUploadDestination.peek();
         destination.value = canUseProject === false && last.scope === 'project'
-            ? { scope: 'library', character: characters[0] ?? '', kind: 'Sheet' }
+            ? { scope: 'library', character: charactersRef.current[0] ?? '', kind: 'Sheet' }
             : last;
-    }, [files, canUseProject, characters, destination]);
+    }, [files, canUseProject, destination]);
 
     const current = destination.value;
     const canSubmit = current.scope === 'project' || current.character.trim() !== '';
@@ -81,7 +88,9 @@ export function UploadModal({ files, canUseProject, characters, onUpload, onReme
         }
     };
 
-    const fileSummary = files.length === 1 ? files[0].name : `${files[0]?.name ?? ''} ほか ${files.length - 1} 件`;
+    // まとめて選んだファイルは、何を保存するかが分かるように名前を並べる (多いときは先頭の5件と残りの件数)
+    const shownFiles = files.slice(0, 5);
+    const restCount = files.length - shownFiles.length;
 
     return (
         <Modal isOpen={files.length > 0} onOpenChange={isOpen => isOpen === false && isUploading.value === false && onClose()} size="lg">
@@ -91,7 +100,13 @@ export function UploadModal({ files, canUseProject, characters, onUpload, onReme
                     保存先を選んでアップロード
                 </ModalHeader>
                 <ModalBody>
-                    <p className="truncate text-sm text-app-light">{fileSummary}</p>
+                    <div className="text-sm text-app-light">
+                        {files.length > 1 && <p className="font-bold">{files.length} 件のファイルを同じ保存先に保存します</p>}
+                        <ul className={files.length > 1 ? 'mt-1' : undefined}>
+                            {shownFiles.map((file, index) => <li key={`${file.name}-${index}`} className="truncate">{file.name}</li>)}
+                            {restCount > 0 && <li className="text-app-placeholder">ほか {restCount} 件</li>}
+                        </ul>
+                    </div>
                     {canUseProject === true && (
                         <ButtonGroup size="sm" variant="flat" className="self-start">
                             <Button
