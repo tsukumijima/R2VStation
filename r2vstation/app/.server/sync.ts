@@ -5,7 +5,7 @@ import path from 'node:path';
 import { watch, type FSWatcher } from 'chokidar';
 
 import { listProjects, listSessions, type SessionEntry } from '~/.server/catalog';
-import { identify, readJSON, resolveInside, sameFile, serialize, videoExtensions, walk, writeJSON } from '~/.server/fs';
+import { identify, readJSON, recycle, resolveInside, sameFile, serialize, videoExtensions, walk, writeJSON } from '~/.server/fs';
 import { folderSchema, sessionSchema, type FileIdentity, type Folder, type Take } from '~/.server/schema';
 
 type LocatedFile = { path: string; identity: FileIdentity; session: SessionEntry };
@@ -175,6 +175,19 @@ export class FileSync {
             for (const { session, take } of records) {
                 const file = matched.get(take);
                 if (!file) {
+                    // 動画の削除が確定したら、身元が一致するタイルもごみ箱へ送る
+                    if (!take.file!.isIdentityPending && take.tile && !take.tile.isIdentityPending) {
+                        const tilePath = await resolveInside(this.root, path.relative(this.root, path.join(session.path, take.tile.name)));
+                        try {
+                            if (sameFile(take.tile.identity, await identify(tilePath))) {
+                                await recycle([tilePath]);
+                                delete take.tile;
+                            }
+                        } catch (error) {
+                            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+                            delete take.tile;
+                        }
+                    }
                     if (take.status === 'completed') take.status = 'deleted';
                     continue;
                 }
@@ -241,6 +254,8 @@ export class FileSync {
                 });
             }
             for (const session of sessions) {
+                // アプリが付けた日時の接頭辞を除き、フォルダの改名と複製を表示名へ反映する
+                session.data.name = path.basename(session.path).replace(/^\d{8}-\d{4}_/, '');
                 if (original.get(session.path) === JSON.stringify(session.data)) continue;
                 await serialize(path.join(session.path, 'Session.json'), () => writeJSON(path.join(session.path, 'Session.json'), sessionSchema, session.data));
                 this.notify();
