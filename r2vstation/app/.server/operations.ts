@@ -10,9 +10,9 @@ import { listProjects, listSessions, projectFolders, projectSubfolders, type Pro
 import { capabilities, engineCapabilities } from '~/.server/engines/capabilities';
 import { FalAdapter } from '~/.server/engines/fal';
 import { ModelArkAdapter } from '~/.server/engines/modelark';
-import { estimateCost, readExchangeRate } from '~/.server/engines/pricing';
+import { estimateCost, falVideoReferenceTokens, readExchangeRate } from '~/.server/engines/pricing';
 import { countPromptCharacters, expandPrompt } from '~/.server/engines/prompt';
-import { locateReference, referenceDuration, type ReferenceSearch } from '~/.server/engines/references';
+import { locateReference, referenceDuration, referenceMediaInfo, type ReferenceSearch } from '~/.server/engines/references';
 import { audioExtensions, identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON } from '~/.server/fs';
 import { Materials } from '~/.server/materials';
 import { MediaAccess } from '~/.server/media';
@@ -165,16 +165,17 @@ export class Operations {
                 falReferenceTokens += aspect <= 1 ? 1024 : aspect <= 4 / 3 ? 1376 : aspect <= 16 / 9 ? 1824 : 2560;
             }
             if (reference.kind !== 'image') {
-                const duration = await this.media.read(located.filePath, () => referenceDuration(located.filePath, path.join(this.dataDirectory, 'cache/durations')));
+                const media = await this.media.read(located.filePath, () => referenceMediaInfo(located.filePath, path.join(this.dataDirectory, 'cache/durations')));
+                const duration = media.duration;
                 if (duration < 2 || duration > 15) throw new Error('参照動画・音声は1件2〜15秒にしてください。');
                 if (reference.kind === 'video') videoSeconds += duration;
                 else audioSeconds += duration;
                 if (input.engine.model === 'minimax/h3-max/reference-to-video') {
-                    // 動画の公式例は16:9・24fpsで、同じ尺でも縦横比やフレーム数により実績は変わる
-                    const table = [[2, 4680, 12096], [5, 12480, 32256], [10, 26130, 67536], [15, 39780, 102816]];
-                    const seconds = Math.min(duration, input.engine.duration);
-                    const row = table.find(([limit]) => seconds <= limit)!;
-                    falReferenceTokens += reference.kind === 'audio' ? duration * 80 : row[input.engine.resolution === '480p' ? 1 : 2];
+                    // 動画は出力の尺までの実フレーム数を数え、16:9の公式例から補間する
+                    if (reference.kind === 'video') {
+                        if (!media.frameRate) throw new Error('参照動画のフレームレートを読み取れません。別の動画を選んでください。');
+                        falReferenceTokens += falVideoReferenceTokens(Math.min(duration, input.engine.duration) * media.frameRate, input.engine.resolution);
+                    } else falReferenceTokens += duration * 80;
                 }
             }
         }

@@ -19,7 +19,10 @@ import type { PreparedReference } from '~/.server/engines/adapter';
 import type { Composition, FileIdentity } from '~/.server/schema';
 
 const execute = promisify(execFile);
-const durationSchema = z.object({ format: z.object({ duration: z.coerce.number().positive() }) });
+const durationSchema = z.object({
+    format: z.object({ duration: z.coerce.number().positive() }),
+    streams: z.array(z.object({ avg_frame_rate: z.string().optional() })),
+});
 const videoSchema = z.object({ streams: z.array(z.object({
     codec_type: z.string(), codec_name: z.string().optional(), width: z.number().optional(), height: z.number().optional(), avg_frame_rate: z.string().optional(),
 })) });
@@ -90,22 +93,35 @@ export async function locateReference(root: string, reference: Composition['refe
     throw new Error(`参照「${path.basename(reference.path)}」が見つからないか、内容が変わっています。参照を選び直してください。`);
 }
 
+/** 入力動画・音声の尺と、動画の実フレームレートを同じキャッシュから取得する。
+ * @param filePath メディアの絶対パス
+ * @param cacheDirectory 指紋をキーにしたメディア情報のキャッシュ先
+ * @returns 秒数とフレームレート (音声では未定義)
+ */
+export async function referenceMediaInfo(filePath: string, cacheDirectory: string): Promise<{ duration: number; frameRate?: number }> {
+    const identity = await identify(filePath);
+    // 尺だけのキャッシュと区別し、フレームレートも記録された情報を共有する
+    const cachePath = path.join(cacheDirectory, identity.fingerprint + '-media.json');
+    const info = await serialize(cachePath, async () => {
+        try { return await readJSON(cachePath, durationSchema); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        const { stdout } = await execute('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'format=duration:stream=avg_frame_rate', '-of', 'json', filePath], { windowsHide: true });
+        const result = durationSchema.parse(JSON.parse(stdout));
+        await writeJSON(cachePath, durationSchema, result);
+        return result;
+    });
+    const [frames, seconds] = (info.streams[0]?.avg_frame_rate ?? '0/1').split('/').map(Number);
+    const frameRate = frames / seconds;
+    return { duration: info.format.duration, frameRate: Number.isFinite(frameRate) && frameRate > 0 ? frameRate : undefined };
+}
+
 /** 入力動画・音声の実際の尺を取得する。
  * @param filePath メディアの絶対パス
- * @param cacheDirectory 指紋をキーにした尺のキャッシュ先
+ * @param cacheDirectory メディア情報のキャッシュ先
  * @returns 秒数
  */
 export async function referenceDuration(filePath: string, cacheDirectory: string): Promise<number> {
-    const identity = await identify(filePath);
-    const cachePath = path.join(cacheDirectory, identity.fingerprint + '.json');
-    return serialize(cachePath, async () => {
-        try { return (await readJSON(cachePath, durationSchema)).format.duration; }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-        const { stdout } = await execute('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', filePath], { windowsHide: true });
-        const result = durationSchema.parse(JSON.parse(stdout));
-        await writeJSON(cachePath, durationSchema, result);
-        return result.format.duration;
-    });
+    return (await referenceMediaInfo(filePath, cacheDirectory)).duration;
 }
 
 /** 投入に登録した動画だけを、専用の配信口と quick tunnel で公開する。 */
@@ -214,8 +230,33 @@ export async function prepareReferences(config: Config, dataDirectory: string, r
     let falDataUriBytes = 0;
     // 種類ごとの番号は元の並びを保ち、変換で順序を変えない
     for (const reference of references) {
-        const { filePath } = await locateReference(config.projectsRoot, reference);
-        // fal は画像・動画・音声の URL 入力すべてで data URI を受け付けるため、元ファイルを直接送る
+        let { filePath } = await locateReference(config.projectsRoot, reference);
+        // 両エンジンで画像の変換条件を揃え、透過部分がある画像は PNG で保持する
+        if (reference.kind === 'image') {
+            const metadata = await sharp(filePath).metadata();
+            if (!metadata.width || !metadata.height || Math.min(metadata.width, metadata.height) < 300 || metadata.width / metadata.height < 0.4 || metadata.width / metadata.height > 2.5) throw new Error('参照画像は短辺300ピクセル以上、縦横比 0.4〜2.5 の画像を選んでください。');
+            const hasTransparency = metadata.hasAlpha && !(await sharp(filePath).stats()).isOpaque;
+            const extension = hasTransparency ? '.png' : '.jpg';
+            const destination = path.join(directory, reference.identity.fingerprint + '-2048-transparent-png-jpeg85-v1' + extension);
+            // 同じ素材を同時に投入した場合も、変換条件を含むキャッシュの作成を1回にまとめる
+            await serialize(destination, async () => {
+                try { await stat(destination); }
+                catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+                    const image = sharp(filePath).rotate().resize(2048, 2048, { fit: 'inside', withoutEnlargement: true });
+                    if (hasTransparency) await image.png().toFile(destination);
+                    else await image.jpeg({ quality: 85 }).toFile(destination);
+                }
+            });
+            filePath = destination;
+            // ModelArk の画像は直接 data URI にし、fal は後続の送信量の検査も通す
+            if (engineID === 'modelark') {
+                const bytes = await readFile(filePath);
+                prepared.push({ kind: 'image', url: `data:image/${hasTransparency ? 'png' : 'jpeg'};base64,${bytes.toString('base64')}` });
+                continue;
+            }
+        }
+        // fal は変換済み画像と、元の動画・音声を data URI で送る
         // https://fal.ai/models/minimax/h3-max/reference-to-video/api#files
         if (engineID === 'fal') {
             const contentType = mime.lookup(filePath);
@@ -257,24 +298,18 @@ export async function prepareReferences(config: Config, dataDirectory: string, r
             prepared.push({ kind: 'audio', url: `data:audio/${extension.slice(1)};base64,${bytes.toString('base64')}` });
             continue;
         }
-        const key = reference.identity.fingerprint + '-2048-jpeg85';
-        const destination = path.join(directory, key + (reference.kind === 'image' ? '.jpg' : '.mp3'));
+        const key = reference.identity.fingerprint + '-mp3-192k';
+        const destination = path.join(directory, key + '.mp3');
         // 同じ素材を同時に投入した場合も、キャッシュの作成を1回にまとめる
         await serialize(destination, async () => {
             try { await stat(destination); }
             catch (error) {
                 if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-                if (reference.kind === 'image') {
-                    const metadata = await sharp(filePath).metadata();
-                    if (!metadata.width || !metadata.height || Math.min(metadata.width, metadata.height) < 300 || metadata.width / metadata.height < 0.4 || metadata.width / metadata.height > 2.5) throw new Error('参照画像は短辺300ピクセル以上、縦横比 0.4〜2.5 の画像を選んでください。');
-                    await sharp(filePath).rotate().resize(2048, 2048, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toFile(destination);
-                } else {
-                    await execute('ffmpeg', ['-v', 'error', '-nostdin', '-threads', '1', '-i', filePath, '-vn', '-codec:a', 'libmp3lame', '-b:a', '192k', '-y', destination], { windowsHide: true, signal });
-                }
+                await execute('ffmpeg', ['-v', 'error', '-nostdin', '-threads', '1', '-i', filePath, '-vn', '-codec:a', 'libmp3lame', '-b:a', '192k', '-y', destination], { windowsHide: true, signal });
             }
         });
         const bytes = await readFile(destination);
-        prepared.push({ kind: reference.kind, url: `data:${reference.kind === 'image' ? 'image/jpeg' : 'audio/mp3'};base64,${bytes.toString('base64')}` });
+        prepared.push({ kind: reference.kind, url: `data:audio/mp3;base64,${bytes.toString('base64')}` });
     }
     if (videos.length > 0) {
         const urls = await delivery.start(videos, signal);

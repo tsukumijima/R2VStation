@@ -16,6 +16,9 @@ const dimensions: Record<string, Record<string, [number, number]>> = {
     '720p': { '16:9': [1280, 720], '4:3': [1112, 834], '1:1': [960, 960], '3:4': [834, 1112], '9:16': [720, 1280], '21:9': [1470, 630] },
     '1080p': { '16:9': [1920, 1080], '4:3': [1664, 1248], '1:1': [1440, 1440], '3:4': [1248, 1664], '9:16': [1080, 1920], '21:9': [2206, 946] },
 };
+// fal H3 Max R2V の16:9の公式例。列はフレーム数、480p、768p/1080p の参照トークン数
+// https://fal.ai/models/minimax/h3-max/reference-to-video#pricing
+const falVideoReferenceTable = [[0, 0, 0], [48, 4680, 12096], [120, 12480, 32256], [240, 26130, 67536], [360, 39780, 102816]];
 
 /** 1日1回だけ公開 API を確認し、失敗時は直近の相場か既定値を返す。
  * @param dataDirectory 設定とキャッシュの保存先
@@ -57,7 +60,22 @@ export function modelarkTokenPrice(engine: EngineSettings, hasVideo: boolean): n
     return hasVideo ? (is1080 ? 4.7 : 4.3) : (is1080 ? 7.7 : 7);
 }
 
-/** 公開された料金式で見積もる。動画入力の最低課金量は不明のため注記する。
+/** fal H3 Max が公開する16:9の例を、参照動画のフレーム数で補間する。
+ * @param frames 出力の尺までに数える参照動画のフレーム数
+ * @param resolution 出力の解像度
+ * @returns 参照動画の概算トークン数
+ */
+export function falVideoReferenceTokens(frames: number, resolution: string): number {
+    // 計算式が公開されていないため、表の区間内は線形補間し、末尾は最後の区間の傾きで延長する
+    const upperIndex = falVideoReferenceTable.findIndex(([limit]) => frames <= limit);
+    const index = upperIndex < 0 ? falVideoReferenceTable.length - 1 : Math.max(1, upperIndex);
+    const lower = falVideoReferenceTable[index - 1];
+    const upper = falVideoReferenceTable[index];
+    const column = resolution === '480p' ? 1 : 2;
+    return lower[column] + (frames - lower[0]) / (upper[0] - lower[0]) * (upper[column] - lower[column]);
+}
+
+/** 公開された料金計算式と参照動画の最低トークン数で見積もる。
  * @param engine 出力設定
  * @param videoSeconds 参照動画の合計尺
  * @param imageCount 参照画像の枚数
@@ -78,9 +96,12 @@ export function estimateCost(engine: EngineSettings, videoSeconds: number, image
             if (engine.ratio === '16:9') [width, height] = [864, 496];
             if (engine.ratio === '9:16') [width, height] = [496, 864];
         }
-        tokens = Math.ceil((engine.duration + videoSeconds) * width * height * 24 / 1024);
+        // 参照動画がある場合は、出力尺の3分の2を切り上げた秒数を課金上の最低秒数として扱う
+        // https://docs.byteplus.com/en/docs/modelark/model-pricing
+        const billableVideoSeconds = videoSeconds > 0 ? Math.max(videoSeconds, Math.ceil(engine.duration * 2 / 3)) : 0;
+        tokens = Math.ceil((engine.duration + billableVideoSeconds) * width * height * 24 / 1024);
         usd = tokens / 1_000_000 * modelarkTokenPrice(engine, videoSeconds > 0);
-        if (videoSeconds > 0) notes.push('参照動画の最低課金量は未公表のため、実績額が見積もりを上回る場合があります。');
+        if (billableVideoSeconds > videoSeconds) notes.push('参照動画が短いため、公式の最低トークン数 (出力の尺の3分の2を参照動画の尺とみなす) で見積もっています。');
         if (engine.draft) notes.push('下書きは 480p で生成し、本生成は別途課金されます。');
     } else if (engine.engineId === 'fal') {
         // 料金は各モデルの公開ページに従い、R2V と T2V の単価を分ける
@@ -105,7 +126,8 @@ export function estimateCost(engine: EngineSettings, videoSeconds: number, image
         }
         if (isReference) {
             usd += Math.max(0, referenceTokens - 4096) * 0.02 / 1000;
-            notes.push('参照料金は合計4,096トークンまで無料、超過分は1,000トークンあたり $0.02です。画像は公式の縦横比の表から切り上げ、動画は16:9・24fpsの公式例から尺を切り上げた概算です。参照の縦横比・フレーム数で料金は変わります。');
+            notes.push('参照料金は合計4,096トークンまで無料、超過分は1,000トークンあたり $0.02 です。画像は公式の縦横比の表から切り上げています。');
+            if (videoSeconds > 0) notes.push('参照動画は公式の 16:9 の例から補間した概算で、縦横比で実際の値は変わります。');
         }
         notes.push('H3 系は常に音声付きで生成します。');
         notes.push('実際の請求額を自動取得できないため、完了後も見積もり額を今月の予算に計上します。');

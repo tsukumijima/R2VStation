@@ -184,7 +184,7 @@ try {
     assert.equal(references.find(entry => entry.kind === 'video').duration, 3);
     assert.equal(references.find(entry => entry.kind === 'audio').duration, 2);
     const videoReference = references.find(entry => entry.kind === 'video');
-    const durationCache = path.join(dataDirectory, 'cache/durations', videoReference.identity.fingerprint + '.json');
+    const durationCache = path.join(dataDirectory, 'cache/durations', videoReference.identity.fingerprint + '-media.json');
     const cacheTime = (await stat(durationCache)).mtimeMs;
     await requestData(projectRoute); assert.equal((await stat(durationCache)).mtimeMs, cacheTime);
     execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=320x180:d=4', '-c:v', 'libx264', '-threads', '1', '-y', refPath], { windowsHide: true });

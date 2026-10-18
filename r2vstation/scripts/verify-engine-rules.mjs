@@ -56,7 +56,8 @@ const prices = [
 ];
 for (const [overrides, video, images, expected] of prices) assert.ok(Math.abs(estimateCost({ ...engine, ...overrides }, video, images, fx).usd - expected) < 1e-8);
 assert.equal(estimateCost(engine, 0, 0, fx).tokens, 108000);
-assert.match(estimateCost(engine, 5, 0, fx).note, /最低課金量/);
+assert.match(estimateCost(engine, 2, 0, fx).note, /公式の最低トークン数/);
+assert.doesNotMatch(estimateCost(engine, 5, 0, fx).note, /最低トークン数/);
 const cachedQuote = estimateCost(engine, 0, 0, { rate: 150, date: '2026-10-16', fetchedOn: '2026-10-19', source: 'cache' });
 assert.match(cachedQuote.note, /相場の日付: 2026-10-16/);
 assert.match(cachedQuote.note, /取得日: 2026-10-19/);
