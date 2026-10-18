@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class HealthResponse(BaseModel):
@@ -8,6 +8,131 @@ class HealthResponse(BaseModel):
     ワーカーの稼働状態。
     """
 
-    status: Literal['ok']
+    status: Annotated[Literal['ok'], Field(description='稼働状態')]
     version: Annotated[str, Field(description='ワーカーのバージョン')]
     uptime_seconds: Annotated[float, Field(ge=0, description='起動からの経過秒数')]
+    has_gpu: Annotated[bool, Field(description='CUDA 対応 GPU の有無')]
+    loaded_models: Annotated[list[str], Field(description='保持中または子プロセスで使用中のモデル')]
+
+
+class VideoOptions(BaseModel):
+    """
+    透過動画と単色背景の動画の出力設定。
+    """
+
+    model_config = ConfigDict(extra='forbid')
+    output_format: Annotated[
+        Literal['Transparent WebP', 'Transparent APNG', 'H.264 MP4'],
+        Field(description='出力形式'),
+    ] = 'Transparent WebP'
+    mp4_background: Annotated[
+        Literal['BB (Blue Background)', 'GB (Green Background)', 'RB (Red Background)'],
+        Field(description='MP4 の背景色'),
+    ] = 'GB (Green Background)'
+
+
+class ImageOptions(BaseModel):
+    """
+    画像の背景除去の指定。出力は透過 PNG に固定する。
+    """
+
+    model_config = ConfigDict(extra='forbid')
+    tool: Annotated[Literal['image-rmbg'], Field(description='画像の背景除去')]
+
+
+class VideoRMBGOptions(VideoOptions):
+    """
+    フレームごとの背景除去と時間方向の安定化の設定。
+    """
+
+    tool: Annotated[Literal['video-rmbg'], Field(description='動画の背景除去')]
+    temporal_stability: Annotated[float, Field(ge=0, le=0.9)] = 0.32
+    edge_stability: Annotated[float, Field(ge=0, le=0.9)] = 0.42
+    small_object_stability: Annotated[float, Field(ge=0, le=0.9)] = 0.55
+    small_object_max_area: Annotated[int, Field(ge=0, le=20000)] = 1800
+
+
+class MatAnyoneOptions(VideoOptions):
+    """
+    初期マスクから動画マットを作る設定。
+    """
+
+    tool: Annotated[Literal['matanyone2'], Field(description='MatAnyone2 の動画マット')]
+    initial_mask_mode: Annotated[
+        Literal['Auto', 'Alpha channel', 'White foreground', 'Black foreground'],
+        Field(description='初期マスクの読み方'),
+    ] = 'Auto'
+    warmup_frames: Annotated[int, Field(ge=1, le=30)] = 10
+    erode_kernel: Annotated[int, Field(ge=0, le=30)] = 8
+    dilate_kernel: Annotated[int, Field(ge=0, le=30)] = 8
+    max_size: Annotated[int, Field(ge=-1, le=2160)] = 720
+
+
+class SAMOptions(VideoOptions):
+    """
+    対象の説明による切り抜きとカットごとの追跡の設定。
+    """
+
+    tool: Annotated[Literal['sam3'], Field(description='SAM 3.1 の動画切り抜き')]
+    method: Annotated[Literal['video', 'frame', 'matting'], Field(description='追跡・各フレーム・マットの方式')] = (
+        'matting'
+    )
+    prompt: Annotated[str, Field(min_length=1, pattern=r'\S')] = 'person'
+    output_format: Annotated[
+        Literal['Transparent WebP', 'Transparent APNG', 'H.264 MP4'],
+        Field(description='出力形式'),
+    ] = 'H.264 MP4'
+    mp4_background: Annotated[
+        Literal['BB (Blue Background)', 'GB (Green Background)', 'RB (Red Background)'],
+        Field(description='MP4 の背景色'),
+    ] = 'BB (Blue Background)'
+    should_keep_audio: Annotated[bool, Field(description='MP4 に元動画の音声を引き継ぐか')] = True
+    scene_threshold: Annotated[float, Field(ge=0, le=1)] = 0.3
+    reset_seconds: Annotated[float, Field(ge=0)] = 0
+    max_size: Annotated[int, Field(ge=-1, le=2160)] = 720
+
+
+class SAMPreviewOptions(BaseModel):
+    """
+    指定時刻の対象マスクと背景合成のプレビュー設定。
+    """
+
+    model_config = ConfigDict(extra='forbid')
+    tool: Annotated[Literal['sam3-preview'], Field(description='1フレームのマスクのプレビュー')]
+    prompt: Annotated[str, Field(min_length=1, pattern=r'\S')] = 'person'
+    preview_seconds: Annotated[float, Field(ge=0)] = 0
+    mp4_background: Annotated[
+        Literal['BB (Blue Background)', 'GB (Green Background)', 'RB (Red Background)'],
+        Field(description='プレビューの背景色'),
+    ] = 'BB (Blue Background)'
+
+
+ToolOptions = Annotated[
+    ImageOptions | VideoRMBGOptions | MatAnyoneOptions | SAMOptions | SAMPreviewOptions,
+    Field(discriminator='tool'),
+]
+
+
+class ResultFile(BaseModel):
+    """
+    ジョブが返す取得可能なファイル。
+    """
+
+    name: Annotated[str, Field(description='結果ファイルの名前')]
+    url: Annotated[str, Field(description='Worker を基準とした取得先の相対 URL')]
+
+
+class JobResponse(BaseModel):
+    """
+    一時処理の進捗と取得先。Worker の停止で破棄される。
+    """
+
+    id: Annotated[str, Field(description='この起動中だけ有効なジョブの識別子')]
+    status: Annotated[
+        Literal['queued', 'running', 'cancelling', 'cancelled', 'succeeded', 'failed'],
+        Field(description='実行状態'),
+    ]
+    progress: Annotated[float, Field(ge=0, le=1)] = 0
+    message: Annotated[str, Field(description='現在の処理')] = ''
+    error: Annotated[str | None, Field(description='失敗した理由')] = None
+    files: list[ResultFile] = Field(default_factory=list)

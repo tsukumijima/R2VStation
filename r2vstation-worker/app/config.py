@@ -19,6 +19,7 @@ class Config(BaseSettings):
 
     ENVIRONMENT: Literal['Develop', 'Production', 'Test'] = 'Production'
     SERVER_PORT: Annotated[int, Field(ge=1, le=65535)] = 10601
+    MODEL_IDLE_SECONDS: Annotated[float, Field(gt=0)] = 600
 
 
 CONFIG = Config()
