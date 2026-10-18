@@ -1,0 +1,412 @@
+.take-panel-container {
+    height: 100%;
+    min-height: 0;
+    container-type: inline-size;
+}
+
+.take-panel {
+    display: flex;
+    height: 100%;
+    min-height: 0;
+
+    &--desktop {
+        flex-direction: row;
+    }
+
+    &--mobile {
+        flex-direction: column;
+    }
+
+    &__detail {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-width: 0;
+        min-height: 0;
+    }
+
+    // 右端の番号付きのテイクの列 (Runway と同じ)
+    &__column {
+        display: flex;
+        flex-direction: column;
+        flex-shrink: 0;
+        width: 176px;
+        min-height: 0;
+        border-left: 1px solid rgb(var(--color-border));
+        transition: width 0.2s ease-out;
+    }
+
+    // タイル画像の並びでは列を広げ、各テイクのタイル画像を縦に並べる
+    &--list-tile &__column {
+        width: clamp(280px, 46%, 560px);
+    }
+
+    // テイクの面が狭いときは、プレビューを大きく残すためにサムネイルの列を細くする
+    @container (max-width: 560px) {
+        &--desktop.take-panel--list-thumbnail &__column {
+            width: 124px;
+        }
+    }
+
+    // テイクの面が狭いときのタイル画像の並びは、プレビューを上に、タイル画像を下に全幅で積む
+    @container (max-width: 760px) {
+        &--desktop.take-panel--list-tile {
+            flex-direction: column;
+        }
+
+        &--desktop.take-panel--list-tile &__detail {
+            flex: 0 0 auto;
+            max-height: 52%;
+        }
+
+        &--desktop.take-panel--list-tile &__column {
+            flex: 1 1 auto;
+            width: auto;
+            border-top: 1px solid rgb(var(--color-border));
+            border-left: none;
+        }
+    }
+
+    &__list-toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-shrink: 0;
+        gap: 4px;
+        padding: 4px 6px;
+        border-bottom: 1px solid rgb(var(--color-border));
+    }
+
+    &--mobile &__list-toolbar {
+        border-top: 1px solid rgb(var(--color-border));
+    }
+}
+
+// ***** 大きなプレビュー *****
+
+.take-preview {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+
+    .take-panel--mobile & {
+        flex: 0 0 auto;
+    }
+
+    &__header {
+        display: flex;
+        align-items: center;
+        flex-shrink: 0;
+        gap: 10px;
+        min-width: 0;
+        padding: 6px 8px 6px 10px;
+    }
+
+    &__title {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        min-width: 0;
+        overflow: hidden;
+        font-size: 14px;
+        white-space: nowrap;
+    }
+
+    &__meta {
+        overflow: hidden;
+        color: rgb(var(--text-placeholder));
+        font-size: 12px;
+        text-overflow: ellipsis;
+    }
+
+    &__stage {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex: 1 1 auto;
+        min-height: 0;
+        margin: 0 10px;
+        overflow: hidden;
+        border-radius: 8px;
+        background: rgb(0 0 0 / 0.45);
+
+        .take-panel--mobile & {
+            flex: 0 0 auto;
+            aspect-ratio: 16 / 9;
+            max-height: 36vh;
+            margin: 0;
+            border-radius: 0;
+        }
+    }
+
+    &__video,
+    &__tile {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+    }
+}
+
+.stage-message {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    max-width: 420px;
+    padding: 16px;
+    color: rgb(var(--text-light));
+    text-align: center;
+
+    &--danger {
+        color: #ffb4b4;
+    }
+
+    &__description {
+        color: rgb(var(--text-placeholder));
+        font-size: 13px;
+        line-height: 1.6;
+    }
+
+    &--danger &__description {
+        color: #ffb4b4;
+    }
+}
+
+// ***** 評価と操作 *****
+
+.take-actions {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: 6px;
+    padding: 8px 10px;
+
+    &__row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 12px;
+    }
+
+    &__memo {
+        flex: 1 1 200px;
+        min-width: 0;
+    }
+}
+
+.rating {
+    display: flex;
+    align-items: center;
+    gap: 0;
+
+    &__label {
+        margin-right: 4px;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+    }
+
+    &__star {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 30px;
+        height: 30px;
+        border-radius: 6px;
+        color: rgb(var(--text-placeholder));
+        transition: color 0.15s, background-color 0.15s;
+
+        &:hover:not(:disabled) {
+            background: rgb(var(--background-light-hover));
+        }
+
+        &:disabled {
+            opacity: 0.4;
+        }
+
+        &--on {
+            color: rgb(var(--color-highlight));
+        }
+
+        .take-panel--mobile & {
+            width: 42px;
+            height: 42px;
+        }
+    }
+}
+
+.sent-prompt {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgb(var(--background-dark) / 0.8);
+
+    &__text {
+        max-height: 22vh;
+        overflow-y: auto;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        line-height: 1.6;
+        white-space: pre-wrap;
+    }
+}
+
+// ***** テイクの列 *****
+
+.take-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 6px;
+    overflow-y: auto;
+
+    &--mobile {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+        align-content: start;
+        gap: 6px;
+    }
+
+    &--mobile.take-list--tile {
+        grid-template-columns: 1fr;
+    }
+
+    &__empty {
+        padding: 16px 8px;
+        color: rgb(var(--text-placeholder));
+        font-size: 13px;
+        line-height: 1.6;
+    }
+}
+
+.take-item {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin-bottom: 6px;
+    padding: 4px;
+    border-radius: 8px;
+    cursor: pointer;
+    user-select: none;
+    -webkit-touch-callout: none;
+
+    .take-list--mobile & {
+        margin-bottom: 0;
+    }
+
+    &:hover {
+        background: hsl(var(--color-entry-current) / 0.26);
+    }
+
+    &--selected {
+        background: hsl(var(--color-entry-current) / 0.5);
+
+        &:hover {
+            background: hsl(var(--color-entry-current) / 0.5);
+        }
+    }
+
+    &--current &__media {
+        outline: 2px solid rgb(var(--color-primary));
+        outline-offset: 1px;
+    }
+
+    &--rejected &__media,
+    &--rejected &__number {
+        opacity: 0.35;
+    }
+
+    &__number {
+        flex-shrink: 0;
+        width: 20px;
+        color: rgb(var(--text-light));
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        line-height: 1.6;
+        text-align: right;
+    }
+
+    &__media {
+        position: relative;
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        border-radius: 6px;
+        background: rgb(0 0 0 / 0.4);
+    }
+
+    &__image {
+        display: block;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        object-fit: cover;
+        pointer-events: none;
+
+        .take-list--tile & {
+            aspect-ratio: auto;
+            object-fit: contain;
+        }
+    }
+
+    &__blank {
+        aspect-ratio: 16 / 9;
+    }
+
+    &__status {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        background: rgb(0 0 0 / 0.55);
+        color: rgb(var(--text-light));
+        font-size: 11px;
+    }
+
+    &--failed &__status {
+        color: #ffb4b4;
+    }
+
+    &__badges {
+        position: absolute;
+        right: 3px;
+        bottom: 3px;
+        display: flex;
+        gap: 2px;
+    }
+
+    &__badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 1px;
+        padding: 0 4px;
+        border-radius: 4px;
+        background: rgb(0 0 0 / 0.65);
+        color: rgb(var(--color-highlight));
+        font-size: 10px;
+        font-weight: 700;
+        line-height: 16px;
+    }
+}
+
+.shortcut-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 14px;
+
+    &__row {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+
+        dt {
+            min-width: 128px;
+        }
+
+        dd {
+            color: rgb(var(--text-light));
+            line-height: 1.6;
+        }
+    }
+}

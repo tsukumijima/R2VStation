@@ -1,0 +1,186 @@
+import { Button, ButtonGroup, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
+import { Icon } from '@iconify-icon/react';
+import { useSignal } from '@preact/signals-react';
+import { useEffect } from 'react';
+
+import {
+    LIBRARY_REFERENCE_KINDS,
+    PROJECT_REFERENCE_KINDS,
+    describeUploadDestination,
+    lastUploadDestination,
+    rememberUploadDestination,
+} from '~/stores/uploadDestination';
+
+import type { UploadDestination } from '~/stores/uploadDestination';
+
+
+/** 種類ごとの短い説明 (どれを選べばよいか迷わないため) */
+const KIND_HINTS: Record<string, string> = {
+    Location: '場所・背景',
+    Look: '画風・色・光',
+    Motion: '動き・カメラ',
+    Other: 'その他',
+    Capture: '映像から切り出した画像',
+    Face: '顔・表情',
+    Outfit: '衣装',
+    Sheet: '設定画',
+};
+
+
+interface UploadModalProps {
+    /** アップロードするファイル (空なら閉じている) */
+    files: File[];
+    /** 作品の参照を選べるか (false ならライブラリだけ) */
+    canUseProject: boolean;
+    /** 既存のキャラクター名 (入力の候補) */
+    characters: string[];
+    /** 保存先を決めてアップロードする。終わるまでボタンを読み込み中にする */
+    onUpload: (destination: UploadDestination) => Promise<void>;
+    onClose: () => void;
+}
+
+
+/**
+ * アップロードの保存先を選ぶ面
+ *
+ * 種類を選ぶと保存先のフォルダが決まる。直前の選択を既定にするので、多くの場合はそのまま保存を押すだけで済む。
+ */
+export function UploadModal({ files, canUseProject, characters, onUpload, onClose }: UploadModalProps) {
+    const destination = useSignal<UploadDestination>(lastUploadDestination.value);
+    const isUploading = useSignal(false);
+
+    // 開くたびに直前の選択から始める (ライブラリだけの画面では作品の選択を使わない)
+    useEffect(() => {
+        if (files.length === 0) {
+            return;
+        }
+        const last = lastUploadDestination.peek();
+        destination.value = canUseProject === false && last.scope === 'project'
+            ? { scope: 'library', character: characters[0] ?? '', kind: 'Sheet' }
+            : last;
+    }, [files, canUseProject, characters, destination]);
+
+    const current = destination.value;
+    const canSubmit = current.scope === 'project' || current.character.trim() !== '';
+
+    /**
+     * 選んだ保存先へアップロードし、選択を次の既定として覚える
+     */
+    const submit = async () => {
+        if (canSubmit === false || isUploading.value === true) {
+            return;
+        }
+        const chosen = current.scope === 'library' ? { ...current, character: current.character.trim() } : current;
+        rememberUploadDestination(chosen);
+        isUploading.value = true;
+        try {
+            await onUpload(chosen);
+        } finally {
+            isUploading.value = false;
+        }
+    };
+
+    const fileSummary = files.length === 1 ? files[0].name : `${files[0]?.name ?? ''} ほか ${files.length - 1} 件`;
+
+    return (
+        <Modal isOpen={files.length > 0} onOpenChange={isOpen => isOpen === false && isUploading.value === false && onClose()} size="lg">
+            <ModalContent>
+                <ModalHeader className="flex items-center gap-2">
+                    <Icon icon="solar:upload-linear" width="22" />
+                    保存先を選んでアップロード
+                </ModalHeader>
+                <ModalBody>
+                    <p className="truncate text-sm text-app-light">{fileSummary}</p>
+                    {canUseProject === true && (
+                        <ButtonGroup size="sm" variant="flat" className="self-start">
+                            <Button
+                                color={current.scope === 'project' ? 'primary' : 'default'}
+                                startContent={<Icon icon="solar:folder-linear" width="16" />}
+                                onPress={() => {
+                                    destination.value = { scope: 'project', kind: 'Other' };
+                                }}
+                            >
+                                この作品の参照
+                            </Button>
+                            <Button
+                                color={current.scope === 'library' ? 'primary' : 'default'}
+                                startContent={<Icon icon="solar:library-linear" width="16" />}
+                                onPress={() => {
+                                    destination.value = { scope: 'library', character: characters[0] ?? '', kind: 'Sheet' };
+                                }}
+                            >
+                                ライブラリのキャラクター
+                            </Button>
+                        </ButtonGroup>
+                    )}
+                    {current.scope === 'library' && (
+                        <div>
+                            <Input
+                                size="sm"
+                                label="キャラクター名"
+                                placeholder="例: Character A"
+                                value={current.character}
+                                onValueChange={(character) => {
+                                    destination.value = { ...current, character };
+                                }}
+                            />
+                            {/* 既存のキャラクターは押すだけで選べるようにする */}
+                            {characters.length > 0 && (
+                                <div className="mt-2 flex flex-wrap gap-1">
+                                    {characters.map(character => (
+                                        <Button
+                                            key={character}
+                                            size="sm"
+                                            variant={character === current.character ? 'solid' : 'flat'}
+                                            color={character === current.character ? 'primary' : 'default'}
+                                            startContent={<Icon icon="solar:user-linear" width="14" />}
+                                            onPress={() => {
+                                                destination.value = { ...current, character };
+                                            }}
+                                        >
+                                            {character}
+                                        </Button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    )}
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                        {(current.scope === 'project' ? PROJECT_REFERENCE_KINDS : LIBRARY_REFERENCE_KINDS).map(kind => (
+                            <Button
+                                key={kind}
+                                variant={kind === current.kind ? 'solid' : 'flat'}
+                                color={kind === current.kind ? 'primary' : 'default'}
+                                className="h-auto flex-col items-start gap-0 py-2"
+                                aria-pressed={kind === current.kind}
+                                startContent={<Icon icon={kind === current.kind ? 'solar:check-circle-linear' : 'solar:folder-linear'} width="16" />}
+                                onPress={() => {
+                                    destination.value = { ...current, kind } as UploadDestination;
+                                }}
+                                onDoubleClick={() => void submit()}
+                            >
+                                <span className="font-bold">{kind}</span>
+                                <span className="text-xs opacity-80">{KIND_HINTS[kind]}</span>
+                            </Button>
+                        ))}
+                    </div>
+                </ModalBody>
+                <ModalFooter>
+                    <Button variant="flat" isDisabled={isUploading.value} startContent={<Icon icon="solar:close-circle-linear" width="18" />} onPress={onClose}>
+                        やめる
+                    </Button>
+                    <Button
+                        color="primary"
+                        autoFocus
+                        isDisabled={canSubmit === false}
+                        isLoading={isUploading.value}
+                        startContent={isUploading.value === false ? <Icon icon="solar:upload-linear" width="18" /> : undefined}
+                        onPress={() => void submit()}
+                    >
+                        <span className="truncate">{describeUploadDestination(current)} に保存</span>
+                    </Button>
+                </ModalFooter>
+            </ModalContent>
+        </Modal>
+    );
+}

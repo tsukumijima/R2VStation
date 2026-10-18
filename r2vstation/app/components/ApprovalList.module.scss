@@ -1,0 +1,117 @@
+.approval-list {
+    height: 100%;
+    padding: 12px;
+    overflow-y: auto;
+
+    &__heading {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 8px;
+        color: rgb(var(--text-light));
+        font-size: 14px;
+        font-weight: 700;
+    }
+
+    &__count {
+        min-width: 22px;
+        padding: 0 6px;
+        border-radius: 9999px;
+        background: rgb(var(--background-light));
+        font-size: 12px;
+        line-height: 20px;
+        text-align: center;
+    }
+
+    &__notice {
+        display: flex;
+        gap: 6px;
+        margin-bottom: 12px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: rgb(var(--color-primary) / 0.12);
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        line-height: 1.6;
+    }
+
+    &__empty {
+        padding: 4px 2px 8px;
+        color: rgb(var(--text-placeholder));
+        font-size: 13px;
+        line-height: 1.6;
+    }
+}
+
+.approval-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin-bottom: 8px;
+    padding: 10px 12px;
+    border: 1px solid rgb(var(--color-border));
+    border-radius: 8px;
+    background: rgb(var(--background-normal) / 0.8);
+
+    &--dragging {
+        position: relative;
+        z-index: 10;
+        box-shadow: 0 6px 18px rgb(0 0 0 / 0.5);
+    }
+
+    &__handle {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        flex-shrink: 0;
+        padding: 2px 4px;
+        border-radius: 6px;
+        color: rgb(var(--text-placeholder));
+        font-size: 12px;
+        cursor: grab;
+        touch-action: none;
+
+        &:hover {
+            background: rgb(var(--background-light-hover));
+        }
+    }
+
+    &__summary {
+        flex: 1 1 260px;
+        min-width: 0;
+    }
+
+    &__title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        font-size: 14px;
+    }
+
+    &__meta {
+        color: rgb(var(--text-placeholder));
+        font-size: 12px;
+        line-height: 1.6;
+    }
+
+    &__prompt {
+        display: -webkit-box;
+        margin-top: 2px;
+        overflow: hidden;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        line-height: 1.6;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+    }
+
+    &__actions {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 4px;
+        margin-left: auto;
+    }
+}

@@ -1,0 +1,215 @@
+/**
+ * 生成画面の部品が受け取るデータの形 (view model)
+ *
+ * 設計書 2章の Session.json・Composition・PromptDoc・Take の形に沿い、画面が表示と操作に使う項目だけを持つ。
+ * サーバーの正本の型ではないので、loader で正本からこの形へ詰め替えて部品へ渡す。
+ */
+
+
+/** ファイルの身元 (設計書 2.1)。参照の同一性の判定にだけ使う */
+export interface FileIdentity {
+    ino: string;
+    dev: string;
+    size: number;
+    fingerprint: string;
+}
+
+/** 参照の種類 */
+export type ReferenceKind = 'image' | 'video' | 'audio';
+
+/** 参照欄に並ぶ1件の参照 */
+export interface ReferenceItem {
+    /** セッション内での参照の識別子 (Composition.references[].refId) */
+    refId: string;
+    kind: ReferenceKind;
+    identity: FileIdentity;
+    /** 作品の置き場からの相対パス */
+    path: string;
+    /** 表示するファイル名 */
+    name: string;
+    /** 格子とチップに出す小さいサムネイル (画像は縮小、動画は代表フレーム、音声は null) */
+    thumbnailUrl: string | null;
+    /** 大きいプレビューに出す画像 (画像は縮小した大きめの版、動画は代表フレーム)。null ならサムネイルを使う */
+    previewUrl?: string | null;
+    /** 動画と音声の長さ (秒) */
+    durationSec?: number | null;
+    /** 人が書いた説明文 */
+    description?: string;
+}
+
+/** 参照の上限 (エンジンの能力。設計書 4章の referenceLimits) */
+export interface ReferenceLimits {
+    image: number;
+    video: number;
+    audio: number;
+    total: number;
+    videoTotalSec: number;
+    audioTotalSec: number;
+}
+
+
+// ***** プロンプト (設計書 2.4 の PromptDoc) *****
+
+/** セッションのプロンプトの中の1要素。参照は refId で指す */
+export type PromptInline = { type: 'text'; text: string } | { type: 'ref'; refId: string };
+
+/** 定型文ブロックの中の1要素。ブロックはセッションをまたぐので、参照はファイルの身元で指す */
+export type BlockInline = { type: 'text'; text: string } | { type: 'ref'; identity: FileIdentity; path: string };
+
+/** プロンプトの区切り。本文の段落の並びか、定型文ブロックの差し込み */
+export type PromptSegment = { type: 'text'; paragraphs: PromptInline[][] } | { type: 'block'; blockId: string };
+
+/** セッションのプロンプト */
+export interface PromptDoc {
+    segments: PromptSegment[];
+}
+
+/** 定型文ブロック (Library/PromptBlocks/*.json) */
+export interface PromptBlockItem {
+    blockId: string;
+    name: string;
+    content: { paragraphs: BlockInline[][] };
+    /** このブロックを使っているセッションの数 (元を編集するときに影響の範囲として出す) */
+    usedSessionCount: number;
+}
+
+
+// ***** エンジンと見積もり *****
+
+export type EngineId = 'modelark' | 'runway-unlimited' | 'runway-credits';
+export type ModelId = 'seedance-2.5' | 'seedance-2.0' | 'h3';
+
+/** 生成の設定 (Composition.engine) */
+export interface EngineSettings {
+    engineId: EngineId;
+    model: ModelId;
+    resolution: string;
+    ratio: string;
+    duration: number;
+    generateAudio: boolean;
+    draft: boolean;
+}
+
+/** モデルの能力 (エンジンとの組み合わせごと) */
+export interface ModelCapability {
+    model: ModelId;
+    /** 表示名 (Seedance 2.5 など) */
+    label: string;
+    resolutions: string[];
+    ratios: string[];
+    durations: { min: number; max: number };
+    supportsAudio: boolean;
+    supportsDraft: boolean;
+    promptMaxChars: number;
+    referenceLimits: ReferenceLimits;
+}
+
+/** エンジンの選択肢 */
+export interface EngineOption {
+    engineId: EngineId;
+    /** 表示名 (ModelArk・Runway Unlimited・Runway クレジット) */
+    label: string;
+    /** 従量課金か (課金ありは生成ボタンが2段階になる) */
+    isBillable: boolean;
+    models: ModelCapability[];
+}
+
+/** 現在の入力での見積もり */
+export interface CostEstimate {
+    /** クレジットで課金するエンジンの消費クレジット (ModelArk は null) */
+    credits: number | null;
+    /** 円換算の額 */
+    jpy: number;
+    /** 円相場 (1 USD あたりの円) と取得日 (YYYY-MM-DD) */
+    fxRate: number | null;
+    fxDate: string | null;
+}
+
+/** 月の上限と実績 (上限なしなら limitJpy は null) */
+export interface MonthlyBudget {
+    limitJpy: number | null;
+    usedJpy: number;
+}
+
+
+// ***** セッションとテイク *****
+
+export interface ProjectItem {
+    projectId: string;
+    name: string;
+}
+
+export interface SessionItem {
+    sessionId: string;
+    name: string;
+    createdAt: string;
+    takeCount: number;
+    /** 生成中・待ち行列・承認待ちのテイクがあるか */
+    hasActiveTakes: boolean;
+}
+
+/** テイクの状態 (設計書 2.4 の Take.status。deleted は一覧に渡さない) */
+export type TakeStatus = 'reserved' | 'queued' | 'submitting' | 'generating' | 'completed' | 'failed';
+
+/** 評価の段階 (1 = 部分的に使える、2 = 使える、3 = 本命) */
+export type RatingValue = 1 | 2 | 3;
+export type RatingAxis = 'video' | 'audio';
+
+export interface TakeItem {
+    takeId: string;
+    /** Take01 の 01 */
+    number: number;
+    version: number;
+    status: TakeStatus;
+    /** モデルの表示名 (Seedance 2.5 など) */
+    modelLabel: string;
+    /** エンジンの表示名 */
+    engineLabel: string;
+    resolution: string;
+    ratio: string;
+    duration: number;
+    isDraft: boolean;
+    /** Rejected フォルダにあるか */
+    isRejected: boolean;
+    videoUrl: string | null;
+    thumbnailUrl: string | null;
+    tileUrl: string | null;
+    ratings: { video: RatingValue | null; audio: RatingValue | null };
+    memo: string;
+    /** 送った全文 (展開後) */
+    sentPrompt: string | null;
+    submittedAt: string | null;
+    createdAt: string;
+    /** 失敗の理由 (工程名と内容) */
+    error: { step: string; message: string } | null;
+    /** 本生成の元の下書きのテイク番号 */
+    draftOfNumber: number | null;
+}
+
+/** 下書きの本生成で選べる解像度と、その見積もり */
+export interface FinalizeOption {
+    resolution: string;
+    estimateJpy: number;
+    isBillable: boolean;
+}
+
+/** 承認待ちの予約と待ち行列の1件 */
+export interface ApprovalItem {
+    takeId: string;
+    status: 'reserved' | 'queued';
+    projectName: string;
+    sessionName: string;
+    takeNumber: number;
+    engineLabel: string;
+    modelLabel: string;
+    resolution: string;
+    ratio: string;
+    duration: number;
+    isDraft: boolean;
+    /** プロンプトの冒頭 (内容の要約) */
+    promptExcerpt: string;
+    estimateJpy: number;
+    /** どこから来た予約か */
+    via: 'ui' | 'mcp';
+    createdAt: string;
+}

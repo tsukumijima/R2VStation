@@ -1,0 +1,930 @@
+import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Input, Kbd, Modal, ModalBody, ModalContent, ModalHeader, Tooltip } from '@heroui/react';
+import { Icon } from '@iconify-icon/react';
+import { useComputed, useSignal, useSignalEffect } from '@preact/signals-react';
+import dayjs from 'dayjs';
+import { useEffect, useRef } from 'react';
+
+import { ContextMenu } from '~/components/ContextMenu';
+import { TwoStepButton } from '~/components/TwoStepButton';
+import { useLongPress } from '~/hooks/useLongPress';
+import EntryListSelection from '~/utils/EntryListSelection';
+import { formatJpy } from '~/utils/PromptDoc';
+
+import styles from './TakePanel.module.scss';
+
+import type { ContextMenuItem, ContextMenuPosition } from '~/components/ContextMenu';
+import type { FinalizeOption, RatingAxis, RatingValue, TakeItem } from '~/components/GenerateViewModels';
+import type { IEntryListSelectionResult } from '~/utils/EntryListSelection';
+
+
+/** 評価の段階の名前 */
+const RATING_LABELS: Record<RatingValue, string> = {
+    1: '部分的に使える',
+    2: '使える',
+    3: '本命',
+};
+
+/** メモを保存するまでの待ち時間 (ミリ秒) */
+const MEMO_SAVE_DEBOUNCE_MS = 600;
+
+/** 左右のスワイプと見なす横の移動量 (px) */
+const SWIPE_THRESHOLD_PX = 60;
+
+/** キー操作の一覧 (? で出す) */
+const KEYBOARD_SHORTCUTS: { keys: string[]; description: string }[] = [
+    { keys: ['1', '2', '3'], description: '映像を評価 (部分的に使える / 使える / 本命)。同じキーで外す' },
+    { keys: ['Shift', '1', '2', '3'], description: '音声を評価。同じキーで外す' },
+    { keys: ['X'], description: '不採用にする / 不採用から戻す' },
+    { keys: ['←', '→'], description: '前後のテイクへ移る (↑↓ も同じ。Shift で範囲を選ぶ)' },
+    { keys: ['T'], description: 'プレイヤーとタイル画像を切り替える' },
+    { keys: ['Ctrl', 'A'], description: 'すべてのテイクを選ぶ (評価と不採用は選んだ全件にかかる)' },
+    { keys: ['?'], description: 'このキーの一覧を出す' },
+];
+
+
+interface TakePanelProps {
+    /** セッションのテイク (生成中・待ち行列・承認待ち・失敗を含む) */
+    takes: TakeItem[];
+    /** いま大きく見ているテイク (URL のテイク) */
+    currentTakeId: string | null;
+    /** 見るテイクを替える (URL を移すのは呼び出し側) */
+    onCurrentTakeChange: (takeId: string) => void;
+    /** 'desktop' は大きなプレビューと縦の列を横に並べ、'mobile' は縦に積む */
+    layout: 'desktop' | 'mobile';
+    /** 評価を付ける・外す (value が null なら外す)。複数選択中は選択の全件が来る */
+    onRate: (takeIds: string[], axis: RatingAxis, value: RatingValue | null) => void;
+    /** 不採用にする・戻す。元に戻すのスナックバーは呼び出し側が出す */
+    onSetRejected: (takeIds: string[], isRejected: boolean) => void;
+    /** メモを保存する */
+    onMemoChange: (takeId: string, memo: string) => void;
+    /** いま見ている下書きのテイクの本生成で選べる解像度と見積もり */
+    finalizeOptions: FinalizeOption[];
+    /** 下書きを本生成する */
+    onFinalize: (takeId: string, resolution: string) => void | Promise<void>;
+    /** セッションのプロンプトと参照を、このテイクを送ったときの版に戻す */
+    onRestorePrompt: (takeId: string) => void;
+    /** 素材ツールで開く */
+    onOpenInMaterials: (takeId: string) => void;
+}
+
+
+/**
+ * テイク番号を「Take03」の形にする
+ *
+ * @param take テイク
+ * @returns 表示名
+ */
+function takeName(take: TakeItem): string {
+    return `Take${String(take.number).padStart(2, '0')}`;
+}
+
+/**
+ * 経過時間を「3分12秒」の形にする
+ *
+ * @param from 開始の日時
+ * @param now いまの時刻 (ミリ秒)
+ * @returns 表示用の文字列
+ */
+function formatElapsed(from: string, now: number): string {
+    const seconds = Math.max(0, dayjs(now).diff(dayjs(from), 'second'));
+    const minutes = Math.floor(seconds / 60);
+    return minutes > 0 ? `${minutes}分${seconds % 60}秒` : `${seconds}秒`;
+}
+
+/**
+ * キー操作を受け付けてよい場所かを判定する (文字の入力中やダイアログの中では受け付けない)
+ *
+ * @param target キーイベントの対象
+ * @returns 受け付けてよければ true
+ */
+function isShortcutTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) {
+        return true;
+    }
+    if (target.isContentEditable === true || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) === true) {
+        return false;
+    }
+    // ダイアログとメニューの中のキーは、その部品に任せる (テイクの一覧そのものは listbox なので除かない)
+    return target.closest('[role="dialog"], [role="menu"]') === null;
+}
+
+
+/**
+ * テイクの面: 選んだテイクの大きなプレビュー、評価と操作、番号付きのテイクの列
+ *
+ * 選択は Finder と同じモデル (EntryListSelection) で、複数選択中の評価と不採用は選択の全件にかかる。
+ * キーボード: 映像 1/2/3、音声 Shift+1/2/3、同じキーで外す、X で不採用、←→ で前後、T でプレイヤーとタイルの切り替え、? でキー一覧。
+ */
+export function TakePanel({
+    takes,
+    currentTakeId,
+    onCurrentTakeChange,
+    layout,
+    onRate,
+    onSetRejected,
+    onMemoChange,
+    finalizeOptions,
+    onFinalize,
+    onRestorePrompt,
+    onOpenInMaterials,
+}: TakePanelProps) {
+    const takesSignal = useSignal(takes);
+    const selectedIds = useSignal<ReadonlySet<string>>(new Set(currentTakeId !== null ? [currentTakeId] : []));
+    const anchorIndex = useSignal<number | null>(null);
+    const currentId = useSignal(currentTakeId);
+    const previewMode = useSignal<'player' | 'tile'>('player');
+    const listMode = useSignal<'thumbnail' | 'tile'>('thumbnail');
+    const isRejectedShown = useSignal(true);
+    const isHelpOpen = useSignal(false);
+    const isSentPromptOpen = useSignal(false);
+    const menu = useSignal<{ takeId: string; position: ContextMenuPosition } | null>(null);
+    const now = useSignal(Date.now());
+    const listRef = useRef<HTMLDivElement | null>(null);
+
+    useEffect(() => {
+        takesSignal.value = takes;
+    }, [takes, takesSignal]);
+
+    // URL のテイクが外から変わったら、その1件を選んだ状態にそろえる
+    useEffect(() => {
+        currentId.value = currentTakeId;
+        if (currentTakeId !== null && selectedIds.peek().has(currentTakeId) === false) {
+            selectedIds.value = new Set([currentTakeId]);
+        }
+    }, [currentTakeId, currentId, selectedIds]);
+
+    // 一覧に見せるテイク (不採用を隠す切り替えを反映し、番号の順に並べる)
+    const visibleTakes = useComputed(() => takesSignal.value
+        .filter(take => isRejectedShown.value === true || take.isRejected === false)
+        .sort((a, b) => a.number - b.number));
+    const visibleIds = useComputed(() => visibleTakes.value.map(take => take.takeId));
+    const currentTake = useComputed(() => takesSignal.value.find(take => take.takeId === currentId.value) ?? null);
+
+    // 生成中のテイクがある間だけ、経過時間を1秒ごとに進める
+    useSignalEffect(() => {
+        const hasRunning = takesSignal.value.some(take => take.status === 'generating' || take.status === 'submitting');
+        if (hasRunning === false) {
+            return;
+        }
+        const timer = window.setInterval(() => {
+            now.value = Date.now();
+        }, 1000);
+        return () => window.clearInterval(timer);
+    });
+
+    /**
+     * 選択の計算結果を反映し、リードのテイクを大きく見る
+     *
+     * @param result 選択の計算結果
+     */
+    const applySelection = (result: IEntryListSelectionResult) => {
+        selectedIds.value = result.selectedUUIDs;
+        anchorIndex.value = result.anchorIndex;
+        if (result.currentUUID !== null && result.currentUUID !== currentId.value) {
+            currentId.value = result.currentUUID;
+            onCurrentTakeChange(result.currentUUID);
+        }
+        // 選んだテイクが列の外に出ていれば見える位置まで送る
+        window.requestAnimationFrame(() => {
+            listRef.current?.querySelector(`[data-take-id="${result.currentUUID}"]`)?.scrollIntoView({ block: 'nearest' });
+        });
+    };
+
+    const snapshot = () => ({ selectedUUIDs: selectedIds.value, currentUUID: currentId.value, anchorIndex: anchorIndex.value });
+
+    /**
+     * 操作の対象のテイクを求める (選択に含まれる行なら選択の全件、そうでなければその1件)
+     *
+     * @param takeId 操作したテイク
+     * @returns 対象のテイクの id
+     */
+    const targetIdsFor = (takeId: string): string[] => selectedIds.value.has(takeId) === true ? [...selectedIds.value] : [takeId];
+
+    /**
+     * 評価を付ける。対象の全件が既に同じ評価なら外す
+     *
+     * @param takeId 操作したテイク
+     * @param axis 映像か音声か
+     * @param value 段階
+     */
+    const rate = (takeId: string, axis: RatingAxis, value: RatingValue) => {
+        const ids = targetIdsFor(takeId);
+        const targets = takesSignal.value.filter(take => ids.includes(take.takeId));
+        const isAllSame = targets.every(take => take.ratings[axis] === value);
+        onRate(ids, axis, isAllSame === true ? null : value);
+    };
+
+    /**
+     * 不採用にする。対象の全件が既に不採用なら戻す
+     *
+     * @param takeId 操作したテイク
+     */
+    const toggleRejected = (takeId: string) => {
+        const ids = targetIdsFor(takeId);
+        const isAllRejected = takesSignal.value.filter(take => ids.includes(take.takeId)).every(take => take.isRejected === true);
+        onSetRejected(ids, isAllRejected === false);
+    };
+
+    /**
+     * 前後のテイクへ移る
+     *
+     * @param step 1 なら次、-1 なら前
+     * @param isExtending Shift を押しているなら範囲を選ぶ
+     */
+    const move = (step: 1 | -1, isExtending: boolean) => {
+        const ids = visibleIds.value;
+        if (ids.length === 0) {
+            return;
+        }
+        const index = currentId.value === null ? -1 : ids.indexOf(currentId.value);
+        const nextId = ids[Math.min(ids.length - 1, Math.max(0, index === -1 ? 0 : index + step))];
+        applySelection(isExtending === true
+            ? EntryListSelection.extendRange(ids, snapshot(), nextId, false)
+            : EntryListSelection.selectSingle(ids, snapshot(), nextId));
+    };
+
+    // キーボードでの選別 (文字の入力中は受け付けない)
+    useEffect(() => {
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (isShortcutTarget(event.target) === false || event.altKey === true) {
+                return;
+            }
+            const take = currentTake.value;
+            const isModified = event.ctrlKey === true || event.metaKey === true;
+            // Ctrl/Cmd+A は全選択だけを受け持ち、それ以外の修飾付きのキーはブラウザに任せる
+            if (isModified === true) {
+                if (event.code === 'KeyA') {
+                    event.preventDefault();
+                    applySelection(EntryListSelection.selectAll(visibleIds.value, snapshot()));
+                }
+                return;
+            }
+            const digit = /^Digit([123])$/.exec(event.code);
+            if (digit !== null && take !== null) {
+                event.preventDefault();
+                rate(take.takeId, event.shiftKey === true ? 'audio' : 'video', Number(digit[1]) as RatingValue);
+            } else if (event.code === 'KeyX' && take !== null) {
+                event.preventDefault();
+                toggleRejected(take.takeId);
+            } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                move(-1, event.shiftKey);
+            } else if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+                event.preventDefault();
+                move(1, event.shiftKey);
+            } else if (event.code === 'KeyT') {
+                event.preventDefault();
+                previewMode.value = previewMode.value === 'player' ? 'tile' : 'player';
+            } else if (event.key === '?') {
+                event.preventDefault();
+                isHelpOpen.value = true;
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    });
+
+    /**
+     * テイクを押したときの選択 (Finder と同じ修飾キーの意味)
+     *
+     * @param event クリックのイベント
+     * @param takeId 押したテイク
+     */
+    const handleItemClick = (event: React.MouseEvent, takeId: string) => {
+        event.stopPropagation();
+        const ids = visibleIds.value;
+        if (event.shiftKey === true) {
+            applySelection(EntryListSelection.extendRange(ids, snapshot(), takeId, event.metaKey === true || event.ctrlKey === true));
+        } else if (event.metaKey === true || event.ctrlKey === true) {
+            applySelection(EntryListSelection.toggleAdditive(ids, snapshot(), takeId));
+        } else {
+            applySelection(EntryListSelection.selectSingle(ids, snapshot(), takeId));
+        }
+    };
+
+    /**
+     * テイクの操作のメニューの項目を作る
+     *
+     * @param take 対象のテイク
+     * @returns メニューの項目
+     */
+    const menuItemsFor = (take: TakeItem): ContextMenuItem[] => {
+        const count = targetIdsFor(take.takeId).length;
+        const suffix = count > 1 ? ` (${count} 件)` : '';
+        return [
+            {
+                key: 'reject',
+                label: take.isRejected === true ? `不採用から戻す${suffix}` : `不採用にする${suffix}`,
+                icon: take.isRejected === true ? 'solar:undo-left-linear' : 'solar:dislike-linear',
+                onAction: () => toggleRejected(take.takeId),
+            },
+            {
+                key: 'restore',
+                label: `プロンプトを v${take.version} に戻す`,
+                icon: 'solar:history-linear',
+                isDisabled: take.sentPrompt === null,
+                onAction: () => onRestorePrompt(take.takeId),
+            },
+            { key: 'materials', label: '素材ツールで開く', icon: 'solar:magic-stick-3-linear', isDisabled: take.videoUrl === null, onAction: () => onOpenInMaterials(take.takeId) },
+        ];
+    };
+
+    const take = currentTake.value;
+    const menuTake = menu.value === null ? null : takesSignal.value.find(item => item.takeId === menu.value?.takeId) ?? null;
+
+    const list = (
+        <TakeList
+            takes={visibleTakes.value}
+            selectedIds={selectedIds.value}
+            currentId={currentId.value}
+            mode={listMode.value}
+            layout={layout}
+            now={now.value}
+            listRef={listRef}
+            onItemClick={handleItemClick}
+            onBackgroundClick={() => applySelection(EntryListSelection.clearSelection(snapshot()))}
+            onOpenMenu={(takeId, position) => {
+                menu.value = { takeId, position };
+            }}
+        />
+    );
+
+    const listToolbar = (
+        <div className={styles['take-panel__list-toolbar']}>
+            <Tooltip content={listMode.value === 'thumbnail' ? 'タイル画像の並びにします (全テイクの構成を見比べられます)' : 'サムネイルの並びに戻します'}>
+                <Button
+                    size="sm"
+                    variant="light"
+                    isIconOnly
+                    aria-label={listMode.value === 'thumbnail' ? 'タイル画像の並びにする' : 'サムネイルの並びにする'}
+                    onPress={() => {
+                        listMode.value = listMode.value === 'thumbnail' ? 'tile' : 'thumbnail';
+                    }}
+                >
+                    <Icon icon={listMode.value === 'thumbnail' ? 'solar:widget-4-linear' : 'solar:list-linear'} width="18" />
+                </Button>
+            </Tooltip>
+            {/* 細い列でも1行に収まるよう、目のアイコンと短い文言の切り替えにする */}
+            <Tooltip content={isRejectedShown.value === true ? '不採用のテイクも一覧に出しています。押すと隠します' : '不採用のテイクを隠しています。押すと一覧に出します'}>
+                <Button
+                    size="sm"
+                    variant={isRejectedShown.value === true ? 'flat' : 'light'}
+                    aria-pressed={isRejectedShown.value}
+                    aria-label="不採用も表示"
+                    className="min-w-0 shrink-0 gap-1 px-2 text-xs text-app-light"
+                    startContent={<Icon icon={isRejectedShown.value === true ? 'solar:eye-linear' : 'solar:eye-closed-linear'} width="16" />}
+                    onPress={() => {
+                        isRejectedShown.value = !isRejectedShown.value;
+                    }}
+                >
+                    不採用
+                </Button>
+            </Tooltip>
+        </div>
+    );
+
+    return (
+        // 外側の箱は、テイクの面の幅で配置を変える (コンテナークエリ) ための入れ物
+        <div className={styles['take-panel-container']}>
+            <div className={[styles['take-panel'], styles[`take-panel--${layout}`], styles[`take-panel--list-${listMode.value}`]].join(' ')}>
+                <div className={styles['take-panel__detail']}>
+                    <TakePreview
+                        take={take}
+                        mode={previewMode.value}
+                        now={now.value}
+                        onModeChange={(mode) => {
+                            previewMode.value = mode;
+                        }}
+                        onSwipe={step => move(step, false)}
+                        onOpenMenu={(position) => {
+                            if (take !== null) {
+                                menu.value = { takeId: take.takeId, position };
+                            }
+                        }}
+                        onOpenHelp={() => {
+                            isHelpOpen.value = true;
+                        }}
+                    />
+                    {take !== null && (
+                        <TakeActions
+                            key={take.takeId}
+                            take={take}
+                            selectionCount={selectedIds.value.has(take.takeId) === true ? selectedIds.value.size : 1}
+                            layout={layout}
+                            finalizeOptions={finalizeOptions}
+                            isSentPromptOpen={isSentPromptOpen.value}
+                            onToggleSentPrompt={() => {
+                                isSentPromptOpen.value = !isSentPromptOpen.value;
+                            }}
+                            onRate={(axis, value) => rate(take.takeId, axis, value)}
+                            onToggleRejected={() => toggleRejected(take.takeId)}
+                            onMemoChange={memo => onMemoChange(take.takeId, memo)}
+                            onFinalize={resolution => onFinalize(take.takeId, resolution)}
+                            onRestorePrompt={() => onRestorePrompt(take.takeId)}
+                        />
+                    )}
+                    {/* スマホは評価の下にテイクの一覧を続ける */}
+                    {layout === 'mobile' && (
+                        <>
+                            {listToolbar}
+                            {list}
+                        </>
+                    )}
+                </div>
+                {layout === 'desktop' && (
+                    <div className={styles['take-panel__column']}>
+                        {listToolbar}
+                        {list}
+                    </div>
+                )}
+
+                <ContextMenu
+                    position={menu.value?.position ?? null}
+                    ariaLabel={menuTake !== null ? `${takeName(menuTake)} の操作` : 'テイクの操作'}
+                    items={menuTake !== null ? menuItemsFor(menuTake) : []}
+                    onClose={() => {
+                        menu.value = null;
+                    }}
+                />
+
+                <Modal isOpen={isHelpOpen.value} onOpenChange={(isOpen) => {
+                    isHelpOpen.value = isOpen;
+                }}>
+                    <ModalContent>
+                        <ModalHeader className="flex items-center gap-2">
+                            <Icon icon="solar:keyboard-linear" width="22" />
+                        テイクの選別のキー
+                        </ModalHeader>
+                        <ModalBody className="pb-6">
+                            <dl className={styles['shortcut-list']}>
+                                {KEYBOARD_SHORTCUTS.map(shortcut => (
+                                    <div key={shortcut.description} className={styles['shortcut-list__row']}>
+                                        <dt className="flex shrink-0 gap-1">{shortcut.keys.map(key => <Kbd key={key}>{key}</Kbd>)}</dt>
+                                        <dd>{shortcut.description}</dd>
+                                    </div>
+                                ))}
+                            </dl>
+                        </ModalBody>
+                    </ModalContent>
+                </Modal>
+            </div>
+        </div>
+    );
+}
+
+
+// ***** 大きなプレビュー *****
+
+interface TakePreviewProps {
+    take: TakeItem | null;
+    mode: 'player' | 'tile';
+    now: number;
+    onModeChange: (mode: 'player' | 'tile') => void;
+    onSwipe: (step: 1 | -1) => void;
+    onOpenMenu: (position: ContextMenuPosition) => void;
+    onOpenHelp: () => void;
+}
+
+
+/**
+ * 選んだテイクの大きなプレビュー (動画プレイヤーかタイル画像)。まだ動画がないテイクは状態を出す
+ */
+function TakePreview({ take, mode, now, onModeChange, onSwipe, onOpenMenu, onOpenHelp }: TakePreviewProps) {
+    const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+    return (
+        <div className={styles['take-preview']}>
+            <div className={styles['take-preview__header']}>
+                <ButtonGroup size="sm" variant="flat">
+                    <Button
+                        aria-pressed={mode === 'player'}
+                        color={mode === 'player' ? 'primary' : 'default'}
+                        startContent={<Icon icon="solar:play-linear" width="16" />}
+                        onPress={() => onModeChange('player')}
+                    >
+                        プレイヤー
+                    </Button>
+                    <Button
+                        aria-pressed={mode === 'tile'}
+                        color={mode === 'tile' ? 'primary' : 'default'}
+                        startContent={<Icon icon="solar:widget-4-linear" width="16" />}
+                        onPress={() => onModeChange('tile')}
+                    >
+                        タイル
+                    </Button>
+                </ButtonGroup>
+                {take !== null && (
+                    <div className={styles['take-preview__title']}>
+                        <span className="font-bold">{takeName(take)}</span>
+                        <span className="text-app-light">{take.modelLabel}</span>
+                        <span className={styles['take-preview__meta']}>
+                            {take.engineLabel} · {take.resolution} · {take.ratio} · {take.duration}s · v{take.version}
+                            {take.isDraft === true && ' · Draft'}
+                            {take.draftOfNumber !== null && ` · Take${String(take.draftOfNumber).padStart(2, '0')} の本生成`}
+                        </span>
+                    </div>
+                )}
+                <div className="ml-auto flex shrink-0 items-center">
+                    <Tooltip content="キーの一覧 (?)">
+                        <Button size="sm" variant="light" isIconOnly aria-label="キーの一覧を出す" onPress={onOpenHelp}>
+                            <Icon icon="solar:keyboard-linear" width="18" />
+                        </Button>
+                    </Tooltip>
+                    {take !== null && (
+                        <Button
+                            size="sm"
+                            variant="light"
+                            isIconOnly
+                            aria-label="このテイクの操作"
+                            onPress={(event) => {
+                                const rect = (event.target as HTMLElement).getBoundingClientRect();
+                                onOpenMenu({ x: rect.left, y: rect.bottom });
+                            }}
+                        >
+                            <Icon icon="solar:menu-dots-bold" width="18" rotate={1} />
+                        </Button>
+                    )}
+                </div>
+            </div>
+            <div
+                className={styles['take-preview__stage']}
+                onTouchStart={(event) => {
+                    touchStartRef.current = { x: event.touches[0].clientX, y: event.touches[0].clientY };
+                }}
+                onTouchEnd={(event) => {
+                    const start = touchStartRef.current;
+                    touchStartRef.current = null;
+                    if (start === null) {
+                        return;
+                    }
+                    const dx = event.changedTouches[0].clientX - start.x;
+                    const dy = event.changedTouches[0].clientY - start.y;
+                    // 横に大きく動いたときだけ前後のテイクへ移る (縦のスクロールと区別する)
+                    if (Math.abs(dx) > SWIPE_THRESHOLD_PX && Math.abs(dx) > Math.abs(dy) * 1.5) {
+                        onSwipe(dx < 0 ? 1 : -1);
+                    }
+                }}
+            >
+                <PreviewStage take={take} mode={mode} now={now} />
+            </div>
+        </div>
+    );
+}
+
+/**
+ * プレビューの中身 (状態ごとの表示)
+ */
+function PreviewStage({ take, mode, now }: { take: TakeItem | null; mode: 'player' | 'tile'; now: number }) {
+    if (take === null) {
+        return <StageMessage icon="solar:clapperboard-play-linear" title="テイクを選ぶと、ここに大きく表示します" />;
+    }
+    // 動画がまだないテイクは、状態と次に起きることを出す
+    if (take.status === 'reserved') {
+        return <StageMessage icon="solar:checklist-minimalistic-linear" title="承認待ち" description="承認待ちの一覧で投入すると生成が始まります。" />;
+    }
+    if (take.status === 'queued') {
+        return <StageMessage icon="solar:hourglass-linear" title="待ち行列で順番を待っています" description="生成の枠が空くと自動で投入します。" />;
+    }
+    if (take.status === 'submitting' || take.status === 'generating') {
+        return (
+            <StageMessage
+                icon="svg-spinners:ring-resize"
+                title={take.status === 'submitting' ? '投入しています' : '生成中'}
+                description={take.submittedAt !== null ? `${formatElapsed(take.submittedAt, now)}経過` : undefined}
+            />
+        );
+    }
+    if (take.status === 'failed') {
+        return (
+            <StageMessage
+                icon="solar:danger-triangle-linear"
+                tone="danger"
+                title="生成に失敗しました"
+                description={take.error !== null ? `${take.error.step}: ${take.error.message}` : '失敗の理由は記録されていません。'}
+            />
+        );
+    }
+    if (mode === 'tile') {
+        return take.tileUrl !== null
+            ? <img key={take.tileUrl} src={take.tileUrl} alt={`${takeName(take)} のタイル画像`} className={styles['take-preview__tile']} />
+            : <StageMessage icon="svg-spinners:ring-resize" title="タイル画像を作っています" description="T でプレイヤーに切り替えると再生できます。" />;
+    }
+    return take.videoUrl !== null
+        ? <video key={take.videoUrl} src={take.videoUrl} poster={take.thumbnailUrl ?? undefined} controls loop playsInline className={styles['take-preview__video']} />
+        : <StageMessage icon="solar:danger-triangle-linear" title="動画のファイルが見つかりません" />;
+}
+
+/**
+ * プレビューの領域に出す状態の表示
+ */
+function StageMessage({ icon, title, description, tone }: { icon: string; title: string; description?: string; tone?: 'danger' }) {
+    return (
+        <div className={[styles['stage-message'], tone === 'danger' ? styles['stage-message--danger'] : ''].join(' ')}>
+            <Icon icon={icon} width="40" />
+            <p className="font-bold">{title}</p>
+            {description !== undefined && <p className={styles['stage-message__description']}>{description}</p>}
+        </div>
+    );
+}
+
+
+// ***** 評価と操作 *****
+
+interface TakeActionsProps {
+    take: TakeItem;
+    /** 操作がかかる件数 (選択に含まれていれば選択の件数) */
+    selectionCount: number;
+    layout: 'desktop' | 'mobile';
+    finalizeOptions: FinalizeOption[];
+    isSentPromptOpen: boolean;
+    onToggleSentPrompt: () => void;
+    onRate: (axis: RatingAxis, value: RatingValue) => void;
+    onToggleRejected: () => void;
+    onMemoChange: (memo: string) => void;
+    onFinalize: (resolution: string) => void | Promise<void>;
+    onRestorePrompt: () => void;
+}
+
+
+/**
+ * 選んだテイクの評価・不採用・本生成・メモ・版
+ */
+function TakeActions({
+    take,
+    selectionCount,
+    layout,
+    finalizeOptions,
+    isSentPromptOpen,
+    onToggleSentPrompt,
+    onRate,
+    onToggleRejected,
+    onMemoChange,
+    onFinalize,
+    onRestorePrompt,
+}: TakeActionsProps) {
+    const memo = useSignal(take.memo);
+    const finalizeResolution = useSignal(finalizeOptions[0]?.resolution ?? '');
+    const timerRef = useRef<number | null>(null);
+    const onMemoChangeRef = useRef(onMemoChange);
+
+    useEffect(() => {
+        onMemoChangeRef.current = onMemoChange;
+    }, [onMemoChange]);
+
+    // 外でメモが変わったら (読み直し) 入力中でなければ追随する
+    useEffect(() => {
+        if (timerRef.current === null) {
+            memo.value = take.memo;
+        }
+    }, [take.memo, memo]);
+
+    // 選べる解像度が変わったら、選べるものへ戻す
+    useEffect(() => {
+        if (finalizeOptions.some(option => option.resolution === finalizeResolution.peek()) === false) {
+            finalizeResolution.value = finalizeOptions[0]?.resolution ?? '';
+        }
+    }, [finalizeOptions, finalizeResolution]);
+
+    // テイクを替えたとき・閉じたときに、待っているメモを保存する
+    useEffect(() => () => {
+        if (timerRef.current !== null) {
+            window.clearTimeout(timerRef.current);
+            onMemoChangeRef.current(memo.peek());
+        }
+    }, [memo]);
+
+    const finalizeOption = finalizeOptions.find(option => option.resolution === finalizeResolution.value) ?? null;
+    const isCompleted = take.status === 'completed';
+    const countSuffix = selectionCount > 1 ? ` (${selectionCount} 件)` : '';
+    const buttonSize = layout === 'mobile' ? 'md' : 'sm';
+
+    return (
+        <div className={styles['take-actions']}>
+            <div className={styles['take-actions__row']}>
+                {(['video', 'audio'] as const).map(axis => (
+                    <div key={axis} className={styles['rating']} role="group" aria-label={axis === 'video' ? '映像の評価' : '音声の評価'}>
+                        <span className={styles['rating__label']}>{axis === 'video' ? '映像' : '音声'}</span>
+                        {([1, 2, 3] as const).map(value => (
+                            <Tooltip key={value} content={`${axis === 'video' ? '映像' : '音声'}: ${RATING_LABELS[value]}${countSuffix} (${axis === 'audio' ? 'Shift+' : ''}${value})`}>
+                                <button
+                                    type="button"
+                                    className={[styles['rating__star'], (take.ratings[axis] ?? 0) >= value ? styles['rating__star--on'] : ''].join(' ')}
+                                    aria-label={`${RATING_LABELS[value]}${countSuffix}`}
+                                    aria-pressed={take.ratings[axis] === value}
+                                    disabled={isCompleted === false}
+                                    onClick={() => onRate(axis, value)}
+                                >
+                                    <Icon icon={(take.ratings[axis] ?? 0) >= value ? 'solar:star-bold' : 'solar:star-linear'} width={layout === 'mobile' ? 26 : 20} />
+                                </button>
+                            </Tooltip>
+                        ))}
+                    </div>
+                ))}
+                <Button
+                    size={buttonSize}
+                    variant="flat"
+                    color={take.isRejected === true ? 'default' : 'danger'}
+                    startContent={<Icon icon={take.isRejected === true ? 'solar:undo-left-linear' : 'solar:dislike-linear'} width="18" />}
+                    onPress={onToggleRejected}
+                >
+                    {take.isRejected === true ? `不採用から戻す${countSuffix}` : `不採用${countSuffix}`}
+                </Button>
+                {/* 下書きのテイクだけ、解像度を選んで本生成できる */}
+                {take.isDraft === true && isCompleted === true && finalizeOptions.length > 0 && (
+                    <div className="flex items-center">
+                        <Dropdown placement="top">
+                            <DropdownTrigger>
+                                <Button size={buttonSize} variant="flat" className="rounded-r-none" aria-label={`本生成の解像度: ${finalizeResolution.value}`} endContent={<Icon icon="solar:alt-arrow-down-linear" width="14" />}>
+                                    {finalizeResolution.value}
+                                </Button>
+                            </DropdownTrigger>
+                            <DropdownMenu
+                                aria-label="本生成の解像度"
+                                selectionMode="single"
+                                disallowEmptySelection
+                                selectedKeys={new Set([finalizeResolution.value])}
+                                items={finalizeOptions}
+                                onAction={(key) => {
+                                    finalizeResolution.value = String(key);
+                                }}
+                            >
+                                {option => (
+                                    <DropdownItem key={option.resolution} description={option.isBillable === true ? `約 ¥${formatJpy(option.estimateJpy)}` : '追加の料金なし'}>
+                                        {option.resolution}
+                                    </DropdownItem>
+                                )}
+                            </DropdownMenu>
+                        </Dropdown>
+                        <TwoStepButton
+                            size={buttonSize}
+                            className="rounded-l-none"
+                            isTwoStep={finalizeOption?.isBillable ?? false}
+                            label="このテイクを本生成"
+                            armedLabel={`約 ¥${formatJpy(finalizeOption?.estimateJpy ?? 0)} で本生成`}
+                            icon="solar:rocket-2-linear"
+                            onConfirm={() => onFinalize(finalizeResolution.value)}
+                        />
+                    </div>
+                )}
+            </div>
+            <div className={styles['take-actions__row']}>
+                <Input
+                    size="sm"
+                    aria-label="メモ"
+                    placeholder="メモ (自動で保存します)"
+                    className={styles['take-actions__memo']}
+                    startContent={<Icon icon="solar:notes-linear" width="16" className="text-app-placeholder" />}
+                    value={memo.value}
+                    onValueChange={(value) => {
+                        memo.value = value;
+                        if (timerRef.current !== null) {
+                            window.clearTimeout(timerRef.current);
+                        }
+                        timerRef.current = window.setTimeout(() => {
+                            timerRef.current = null;
+                            onMemoChangeRef.current(value);
+                        }, MEMO_SAVE_DEBOUNCE_MS);
+                    }}
+                />
+                <Button
+                    size="sm"
+                    variant="light"
+                    className="shrink-0 text-app-light"
+                    isDisabled={take.sentPrompt === null}
+                    aria-expanded={isSentPromptOpen}
+                    startContent={<Icon icon="solar:document-text-linear" width="16" />}
+                    endContent={take.sentPrompt !== null ? <Icon icon={isSentPromptOpen === true ? 'solar:alt-arrow-down-linear' : 'solar:alt-arrow-right-linear'} width="14" /> : undefined}
+                    onPress={onToggleSentPrompt}
+                >
+                    {/* 手で置いた動画のように送った記録のないテイクは、版を出さずにそう書く */}
+                    {take.sentPrompt !== null ? `v${take.version} で送ったプロンプト` : '送ったプロンプトの記録なし'}
+                </Button>
+            </div>
+            {isSentPromptOpen === true && take.sentPrompt !== null && (
+                <div className={styles['sent-prompt']}>
+                    <p className={`${styles['sent-prompt__text']} scrollbar-thin`}>{take.sentPrompt}</p>
+                    <Button size="sm" variant="flat" className="mt-1.5" startContent={<Icon icon="solar:history-linear" width="16" />} onPress={onRestorePrompt}>
+                        プロンプトと参照を v{take.version} に戻す
+                    </Button>
+                </div>
+            )}
+        </div>
+    );
+}
+
+
+// ***** テイクの列 *****
+
+interface TakeListProps {
+    takes: TakeItem[];
+    selectedIds: ReadonlySet<string>;
+    currentId: string | null;
+    mode: 'thumbnail' | 'tile';
+    layout: 'desktop' | 'mobile';
+    now: number;
+    listRef: React.RefObject<HTMLDivElement | null>;
+    onItemClick: (event: React.MouseEvent, takeId: string) => void;
+    onBackgroundClick: () => void;
+    onOpenMenu: (takeId: string, position: ContextMenuPosition) => void;
+}
+
+
+/**
+ * 番号付きのテイクの縦の列 (サムネイルかタイル画像の並び)
+ */
+function TakeList({ takes, selectedIds, currentId, mode, layout, now, listRef, onItemClick, onBackgroundClick, onOpenMenu }: TakeListProps) {
+    return (
+        <div
+            ref={listRef}
+            className={`${styles['take-list']} ${styles[`take-list--${mode}`]} ${styles[`take-list--${layout}`]} scrollbar-thin`}
+            role="listbox"
+            aria-multiselectable="true"
+            aria-label="テイク"
+            onClick={onBackgroundClick}
+        >
+            {takes.length === 0 && <p className={styles['take-list__empty']}>まだテイクはありません。生成するとここに並びます。</p>}
+            {takes.map(take => (
+                <TakeListItem
+                    key={take.takeId}
+                    take={take}
+                    mode={mode}
+                    now={now}
+                    isSelected={selectedIds.has(take.takeId)}
+                    isCurrent={take.takeId === currentId}
+                    onClick={event => onItemClick(event, take.takeId)}
+                    onOpenMenu={position => onOpenMenu(take.takeId, position)}
+                />
+            ))}
+        </div>
+    );
+}
+
+interface TakeListItemProps {
+    take: TakeItem;
+    mode: 'thumbnail' | 'tile';
+    now: number;
+    isSelected: boolean;
+    isCurrent: boolean;
+    onClick: (event: React.MouseEvent) => void;
+    onOpenMenu: (position: ContextMenuPosition) => void;
+}
+
+/**
+ * テイクの列の1件
+ */
+function TakeListItem({ take, mode, now, isSelected, isCurrent, onClick, onOpenMenu }: TakeListItemProps) {
+    const longPressHandlers = useLongPress(onOpenMenu);
+    const imageUrl = mode === 'tile' ? take.tileUrl ?? take.thumbnailUrl : take.thumbnailUrl;
+    const statusBadge = (() => {
+        // 動画がまだないテイクは、状態の印を画像の上に重ねる
+        switch (take.status) {
+            case 'reserved': return { icon: 'solar:checklist-minimalistic-linear', label: '承認待ち' };
+            case 'queued': return { icon: 'solar:hourglass-linear', label: '待ち行列' };
+            case 'submitting': return { icon: 'svg-spinners:ring-resize', label: '投入中' };
+            case 'generating': return { icon: 'svg-spinners:ring-resize', label: take.submittedAt !== null ? formatElapsed(take.submittedAt, now) : '生成中' };
+            case 'failed': return { icon: 'solar:danger-triangle-linear', label: '失敗' };
+            default: return null;
+        }
+    })();
+
+    return (
+        <div
+            data-take-id={take.takeId}
+            role="option"
+            aria-selected={isSelected}
+            tabIndex={-1}
+            className={[
+                styles['take-item'],
+                isCurrent === true ? styles['take-item--current'] : '',
+                isSelected === true ? styles['take-item--selected'] : '',
+                take.isRejected === true ? styles['take-item--rejected'] : '',
+                take.status === 'failed' ? styles['take-item--failed'] : '',
+            ].join(' ')}
+            onClick={onClick}
+            onKeyDown={() => undefined}
+            onContextMenu={(event) => {
+                event.preventDefault();
+                onOpenMenu({ x: event.clientX, y: event.clientY });
+            }}
+            {...longPressHandlers}
+        >
+            <span className={styles['take-item__number']}>{String(take.number).padStart(2, '0')}</span>
+            <div className={styles['take-item__media']}>
+                {imageUrl !== null ? <img src={imageUrl} alt="" draggable={false} loading="lazy" className={styles['take-item__image']} /> : <div className={styles['take-item__blank']} />}
+                {statusBadge !== null && (
+                    <span className={styles['take-item__status']}>
+                        <Icon icon={statusBadge.icon} width="16" />
+                        {statusBadge.label}
+                    </span>
+                )}
+                {/* 付けた評価と下書きの印を、画像の隅に小さく出す */}
+                <span className={styles['take-item__badges']}>
+                    {take.isDraft === true && <span className={styles['take-item__badge']}>Draft</span>}
+                    {take.ratings.video !== null && <span className={styles['take-item__badge']}><Icon icon="solar:videocamera-record-linear" width="11" />{take.ratings.video}</span>}
+                    {take.ratings.audio !== null && <span className={styles['take-item__badge']}><Icon icon="solar:volume-loud-linear" width="11" />{take.ratings.audio}</span>}
+                    {take.memo !== '' && <span className={styles['take-item__badge']}><Icon icon="solar:notes-linear" width="11" /></span>}
+                </span>
+            </div>
+        </div>
+    );
+}

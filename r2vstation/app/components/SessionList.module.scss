@@ -1,0 +1,154 @@
+.session-list {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+
+    &__header {
+        flex-shrink: 0;
+        padding: 10px 10px 8px;
+        border-bottom: 1px solid rgb(var(--color-border));
+    }
+
+    &__project {
+        justify-content: flex-start;
+        width: 100%;
+        min-width: 0;
+        padding-left: 8px;
+        font-weight: 700;
+
+        // 作品名が長いときに末尾の矢印を押し出さない
+        > span:not([class]) {
+            flex: 1 1 auto;
+            min-width: 0;
+            text-align: left;
+        }
+    }
+
+    &__items {
+        flex: 1 1 auto;
+        min-height: 0;
+        padding: 6px;
+        overflow-y: auto;
+    }
+
+    &__row {
+        position: relative;
+    }
+
+    &__empty {
+        padding: 12px 10px;
+        color: rgb(var(--text-placeholder));
+        font-size: 13px;
+        line-height: 1.6;
+    }
+
+    // 行の右端の三点。ホバー中と開いているセッションだけ見せ、タッチ端末では常に見せる
+    &__menu {
+        position: absolute;
+        top: 50%;
+        right: 6px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        color: rgb(var(--text-light));
+        opacity: 0;
+        transform: translateY(-50%);
+        transition: opacity 0.15s;
+
+        &:hover {
+            background: rgb(var(--background-light-hover));
+        }
+
+        &:focus-visible {
+            opacity: 1;
+        }
+
+        @media (hover: none) {
+            opacity: 1;
+        }
+    }
+
+    &__row:hover &__menu,
+    &__item--current + &__menu {
+        opacity: 1;
+    }
+
+    &__item {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        padding: 7px 34px 7px 10px;
+        border-left: 3px solid transparent;
+        border-radius: 6px;
+        text-align: left;
+        transition: background-color 0.15s;
+
+        &:hover {
+            background: hsl(var(--color-entry-current) / 0.26);
+        }
+
+        &--current {
+            border-left-color: rgb(var(--color-primary));
+            background: hsl(var(--color-entry-current));
+
+            &:hover {
+                background: hsl(var(--color-entry-current));
+            }
+        }
+    }
+
+    &__item-name {
+        overflow: hidden;
+        font-size: 14px;
+        line-height: 1.5;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__item-meta {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: rgb(var(--text-placeholder));
+        font-size: 12px;
+        line-height: 1.5;
+    }
+
+    &__item-active {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        color: rgb(var(--color-primary-light));
+    }
+
+    &__footer {
+        display: flex;
+        flex-direction: column;
+        flex-shrink: 0;
+        padding: 6px;
+        border-top: 1px solid rgb(var(--color-border));
+    }
+
+    &__nav {
+        justify-content: flex-start;
+        height: 36px;
+        color: rgb(var(--text-light));
+    }
+
+    &__badge {
+        margin-left: auto;
+        min-width: 22px;
+        padding: 0 6px;
+        border-radius: 9999px;
+        background: rgb(var(--color-primary));
+        color: rgb(var(--background-white));
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 20px;
+        text-align: center;
+    }
+}

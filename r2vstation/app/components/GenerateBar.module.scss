@@ -1,0 +1,77 @@
+.generate-bar {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: 4px;
+    padding: 6px 10px 8px;
+    border-top: 1px solid rgb(var(--color-border));
+    background: rgb(var(--background-dark) / 0.7);
+
+    &__blocked {
+        display: flex;
+        gap: 6px;
+        padding: 4px 8px;
+        border-radius: 6px;
+        background: rgb(255 82 82 / 0.14);
+        color: #ffb4b4;
+        font-size: 12px;
+        line-height: 1.5;
+    }
+
+    // 設定の並び。狭い画面では横にスクロールする
+    &__settings {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        overflow-x: auto;
+    }
+
+    // 狭い画面では、見積もりと生成ボタンを次の行へ送る (エンジンとモデルの名前を潰さない)
+    &__main {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    &__submit {
+        display: flex;
+        align-items: center;
+        flex: 1 0 auto;
+        justify-content: flex-end;
+        gap: 2px;
+    }
+
+    &__chip {
+        flex-shrink: 0;
+        min-width: 0;
+        gap: 4px;
+        padding: 0 8px;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+
+        // エンジンとモデルの名前は、長すぎるときだけ省略する
+        &--shrinkable {
+            max-width: 180px;
+        }
+    }
+
+    &__estimate {
+        flex: 0 1 auto;
+        padding: 0 6px;
+        overflow: hidden;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        text-align: right;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__generate {
+        flex-shrink: 0;
+        min-width: 96px;
+        font-weight: 700;
+    }
+}

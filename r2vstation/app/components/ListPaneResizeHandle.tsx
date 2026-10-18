@@ -38,6 +38,12 @@ interface ListPaneResizeHandleProps {
     onWidthChange: (widthPx: number) => void;
     /** ドラッグ終了時に確定した幅を通知する (UI ステートへの保存用) */
     onWidthCommit: (widthPx: number) => void;
+    /** この列の最小幅 (px)。省略時は一覧の最小幅 */
+    minWidthPx?: number;
+    /** 右側に必ず残す最小の幅 (px)。省略時は詳細の最小幅 */
+    restMinWidthPx?: number;
+    /** 読み上げ用の名前 */
+    ariaLabel?: string;
 }
 
 
@@ -47,7 +53,14 @@ interface ListPaneResizeHandleProps {
  * 一覧の右端に重ねて置き、掴める位置が分かるようにホバーとドラッグ中だけ細い縦線に色を付ける。
  * 幅は一覧の最小幅と、右の詳細に残す最小幅の間に収める。
  */
-export function ListPaneResizeHandle({ widthPx, onWidthChange, onWidthCommit }: ListPaneResizeHandleProps) {
+export function ListPaneResizeHandle({
+    widthPx,
+    onWidthChange,
+    onWidthCommit,
+    minWidthPx = LIST_PANE_WIDTH_MIN_PX,
+    restMinWidthPx = DETAIL_PANE_WIDTH_MIN_PX,
+    ariaLabel = '一覧の幅を調整',
+}: ListPaneResizeHandleProps) {
     const handleRef = useRef<HTMLDivElement | null>(null);
     const activeDragListenersRef = useRef<{
         handlePointerMove: (moveEvent: PointerEvent) => void;
@@ -82,9 +95,9 @@ export function ListPaneResizeHandle({ widthPx, onWidthChange, onWidthCommit }: 
     const computeWidth = useCallback((clientX: number): number => {
         // 一覧は左端が固定なので、一覧の左端からポインターまでの距離がそのまま幅になる
         const paneLeft = handleRef.current?.parentElement?.getBoundingClientRect().left ?? 0;
-        const maximumWidth = Math.max(LIST_PANE_WIDTH_MIN_PX, window.innerWidth - paneLeft - DETAIL_PANE_WIDTH_MIN_PX);
-        return Math.round(Utils.clamp(clientX - paneLeft, LIST_PANE_WIDTH_MIN_PX, maximumWidth));
-    }, []);
+        const maximumWidth = Math.max(minWidthPx, window.innerWidth - paneLeft - restMinWidthPx);
+        return Math.round(Utils.clamp(clientX - paneLeft, minWidthPx, maximumWidth));
+    }, [minWidthPx, restMinWidthPx]);
 
     const handlePointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
         if (event.button !== 0) {
@@ -129,9 +142,9 @@ export function ListPaneResizeHandle({ widthPx, onWidthChange, onWidthCommit }: 
             ref={handleRef}
             role="separator"
             aria-orientation="vertical"
-            aria-label="一覧の幅を調整"
-            aria-valuemin={LIST_PANE_WIDTH_MIN_PX}
-            aria-valuemax={Math.max(LIST_PANE_WIDTH_MIN_PX, window.innerWidth - DETAIL_PANE_WIDTH_MIN_PX)}
+            aria-label={ariaLabel}
+            aria-valuemin={minWidthPx}
+            aria-valuemax={Math.max(minWidthPx, window.innerWidth - restMinWidthPx)}
             aria-valuenow={Math.round(widthPx)}
             aria-valuetext={`${Math.round(widthPx)}px`}
             tabIndex={0}

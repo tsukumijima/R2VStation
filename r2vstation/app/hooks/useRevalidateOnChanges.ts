@@ -1,0 +1,48 @@
+import { useEffect, useRef } from 'react';
+import { useRevalidator } from 'react-router';
+
+
+/** 変化の通知が続いたときに、まとめて1回だけ読み直すまでの待ち時間 (ミリ秒) */
+const REVALIDATE_DEBOUNCE_MS = 250;
+
+
+/**
+ * サーバーからの変化の通知 (/api/events) を受けて、いまの画面の loader を読み直す
+ *
+ * エクスプローラーでの改名・移動や MCP からの変更を、開いている画面にすぐ出すために使う。
+ * 読み直しは既存の DOM を残したまま行うので、選択・再生位置・入力中の内容は部品の側で保たれる。
+ * 接続が切れたときは EventSource が自動でつなぎ直す。
+ */
+export function useRevalidateOnChanges(): void {
+    const revalidator = useRevalidator();
+    const revalidatorRef = useRef(revalidator);
+
+    useEffect(() => {
+        revalidatorRef.current = revalidator;
+    }, [revalidator]);
+
+    useEffect(() => {
+        const source = new EventSource('/api/events');
+        let timer: number | null = null;
+        const handleChanged = () => {
+            // 書き込みが続くと通知も続くので、少し待ってからまとめて読み直す
+            if (timer !== null) {
+                window.clearTimeout(timer);
+            }
+            timer = window.setTimeout(() => {
+                timer = null;
+                if (revalidatorRef.current.state === 'idle') {
+                    void revalidatorRef.current.revalidate();
+                }
+            }, REVALIDATE_DEBOUNCE_MS);
+        };
+        source.addEventListener('changed', handleChanged);
+        return () => {
+            if (timer !== null) {
+                window.clearTimeout(timer);
+            }
+            source.removeEventListener('changed', handleChanged);
+            source.close();
+        };
+    }, []);
+}
