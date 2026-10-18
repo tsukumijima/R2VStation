@@ -23,6 +23,7 @@ import { useEffect, useRef } from 'react';
 
 import { ContextMenu } from '~/components/ContextMenu';
 import { computeReferenceLabels, getReferenceLimitProblems } from '~/utils/PromptDoc';
+import { sortableAccessibility } from '~/utils/sortableAccessibility';
 
 import styles from './ReferencePanel.module.scss';
 
@@ -213,7 +214,12 @@ export function ReferencePanel({
                             </DropdownMenu>
                         </Dropdown>
                     )}
-                    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+                    <DndContext
+                        sensors={sensors}
+                        collisionDetection={closestCenter}
+                        accessibility={sortableAccessibility(id => references.find(reference => reference.refId === id)?.name ?? '参照')}
+                        onDragEnd={handleDragEnd}
+                    >
                         <SortableContext
                             items={orderedReferences.value.map(reference => reference.refId)}
                             strategy={layout === 'grid' ? rectSortingStrategy : horizontalListSortingStrategy}

@@ -38,6 +38,7 @@ const KEYBOARD_SHORTCUTS: { keys: string[]; description: string }[] = [
     { keys: ['←', '→'], description: '前後のテイクへ移る (↑↓ も同じ。Shift で範囲を選ぶ)' },
     { keys: ['T'], description: 'プレイヤーとタイル画像を切り替える' },
     { keys: ['Ctrl', 'A'], description: 'すべてのテイクを選ぶ (評価と不採用は選んだ全件にかかる)' },
+    { keys: ['Ctrl', 'Z'], description: '直前の評価・不採用・メモの操作を元に戻す' },
     { keys: ['?'], description: 'このキーの一覧を出す' },
 ];
 
@@ -55,6 +56,8 @@ interface TakePanelProps {
     onRate: (takeIds: string[], axis: RatingAxis, value: RatingValue | null) => void;
     /** 不採用にする・戻す。元に戻すのスナックバーは呼び出し側が出す */
     onSetRejected: (takeIds: string[], isRejected: boolean) => void;
+    /** 直前の評価・不採用・メモの操作を元に戻す (Ctrl/Cmd+Z) */
+    onUndo: () => void;
     /** メモを保存する */
     onMemoChange: (takeId: string, memo: string) => void;
     /** いま見ている下書きのテイクの本生成で選べる解像度と見積もり */
@@ -113,7 +116,7 @@ function isShortcutTarget(target: EventTarget | null): boolean {
  * テイクの面: 選んだテイクの大きなプレビュー、評価と操作、番号付きのテイクの列
  *
  * 選択は Finder と同じモデル (EntryListSelection) で、複数選択中の評価と不採用は選択の全件にかかる。
- * キーボード: 映像 1/2/3、音声 Shift+1/2/3、同じキーで外す、X で不採用、←→ で前後、T でプレイヤーとタイルの切り替え、? でキー一覧。
+ * キーボード: 映像 1/2/3、音声 Shift+1/2/3、同じキーで外す、X で不採用、←→ で前後、T でプレイヤーとタイルの切り替え、Ctrl+Z で取り消し、? でキー一覧。
  */
 export function TakePanel({
     takes,
@@ -122,6 +125,7 @@ export function TakePanel({
     layout,
     onRate,
     onSetRejected,
+    onUndo,
     onMemoChange,
     finalizeOptions,
     onFinalize,
@@ -251,11 +255,17 @@ export function TakePanel({
             }
             const take = currentTake.value;
             const isModified = event.ctrlKey === true || event.metaKey === true;
-            // Ctrl/Cmd+A は全選択だけを受け持ち、それ以外の修飾付きのキーはブラウザに任せる
+            // Ctrl/Cmd+A は全選択、Ctrl/Cmd+Z はテイクの操作の取り消しだけを受け持ち、それ以外の修飾付きのキーはブラウザに任せる
+            // Ctrl/Cmd+Z とやり直しの Ctrl/Cmd+Shift+Z をブラウザに任せると、フォーカスの外にあるプロンプトの編集までブラウザが戻してしまう
             if (isModified === true) {
                 if (event.code === 'KeyA') {
                     event.preventDefault();
                     applySelection(EntryListSelection.selectAll(visibleIds.value, snapshot()));
+                } else if (event.code === 'KeyZ') {
+                    event.preventDefault();
+                    if (event.shiftKey === false) {
+                        onUndo();
+                    }
                 }
                 return;
             }

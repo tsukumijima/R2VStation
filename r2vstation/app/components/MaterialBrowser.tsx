@@ -45,12 +45,25 @@ function buildFolderTree(entries: readonly MaterialEntry[], rootLabels: Readonly
         }
     }
     // 一番上は作品を先に、Library を後に並べ、その下は名前の順にする
+    // パスを丸ごと比べると「Shot01 - Copy」が「Shot01/Rejected」より前に来て子が別の親の下に紛れるため、階層ごとに名前で比べる
     const rootOrder = [...rootLabels.keys()];
     return [...counts.entries()]
         .sort(([left], [right]) => {
             const leftRoot = rootOrder.indexOf(left.split('/')[0]);
             const rightRoot = rootOrder.indexOf(right.split('/')[0]);
-            return leftRoot !== rightRoot ? leftRoot - rightRoot : left.localeCompare(right, 'ja');
+            if (leftRoot !== rightRoot) {
+                return leftRoot - rightRoot;
+            }
+            const leftParts = left.split('/');
+            const rightParts = right.split('/');
+            // 先に違う階層の名前で決め、片方がもう片方の親なら親を先にする
+            for (let index = 0; index < Math.min(leftParts.length, rightParts.length); index += 1) {
+                const order = leftParts[index].localeCompare(rightParts[index], 'ja');
+                if (order !== 0) {
+                    return order;
+                }
+            }
+            return leftParts.length - rightParts.length;
         })
         .map(([path, fileCount]) => {
             const parts = path.split('/');

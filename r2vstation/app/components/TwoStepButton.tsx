@@ -88,10 +88,21 @@ export function TwoStepButton({ isTwoStep, label, armedLabel, icon, isDisabled =
             className={className}
             isDisabled={isDisabled}
             isLoading={isRunning.value}
-            startContent={isRunning.value === false ? <Icon icon={isArmed.value === true ? 'solar:check-circle-linear' : icon} width="20" /> : undefined}
             onPress={() => void handlePress()}
         >
-            {isArmed.value === true ? armedLabel : label}
+            {/* 2つの文言を同じ枠に重ね、長い方の幅を常に取る。1回目で幅が変わると周りが折り返し直し、2回目のクリックが別のボタンに当たるため */}
+            <span className="grid justify-items-center">
+                <span className={`col-start-1 row-start-1 inline-flex items-center gap-2 ${isArmed.value === true ? 'invisible' : ''}`}>
+                    {isRunning.value === false && <Icon icon={icon} width="20" />}
+                    {label}
+                </span>
+                {isTwoStep === true && (
+                    <span className={`col-start-1 row-start-1 inline-flex items-center gap-2 ${isArmed.value === true ? '' : 'invisible'}`}>
+                        {isRunning.value === false && <Icon icon="solar:check-circle-linear" width="20" />}
+                        {armedLabel}
+                    </span>
+                )}
+            </span>
         </Button>
     );
 }

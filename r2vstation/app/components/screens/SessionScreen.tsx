@@ -832,6 +832,7 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
                     takeOverrides.value = new Map();
                 }
             }}
+            onUndo={() => void undoTakeOperation()}
             onMemoChange={async (takeId, memo) => {
                 const result = await runTakeOperation({ intent: 'saveTakeMemo', takeID: takeId, memo });
                 if (result.ok === false) {

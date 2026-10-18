@@ -300,11 +300,12 @@ function SessionRow({ session, isCurrent, onSelect, onOpenMenu }: SessionRowProp
                     <span>{dayjs(session.createdAt).format('M/D HH:mm')}</span>
                     <span>{session.takeCount} テイク</span>
                     {/* 生成中・待ち行列・承認待ちのテイクがあるセッションに印を付ける */}
+                    {/* 既定の列幅では文言まで入らず文字の途中で切れるため、印は動くアイコンだけにして文言は読み上げとツールチップで伝える */}
                     {session.hasActiveTakes === true && (
                         <Tooltip content="生成中のテイクがあります" placement="right">
                             <span className={styles['session-list__item-active']}>
                                 <Icon icon="svg-spinners:pulse-2" width="14" />
-                                生成中
+                                <span className="sr-only">生成中</span>
                             </span>
                         </Tooltip>
                     )}

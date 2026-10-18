@@ -380,11 +380,15 @@
         color: #ffc27a;
     }
 
+    // 列が狭くて1行に収まらないときは、左端で切らずに上の行へ折り返す
     &__badges {
         position: absolute;
         right: 3px;
         bottom: 3px;
+        left: 3px;
         display: flex;
+        flex-wrap: wrap-reverse;
+        justify-content: flex-end;
         gap: 2px;
     }
 

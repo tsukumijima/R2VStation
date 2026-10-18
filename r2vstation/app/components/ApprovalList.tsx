@@ -8,6 +8,7 @@ import dayjs from 'dayjs';
 import { useEffect, useRef } from 'react';
 
 import { formatJpy } from '~/utils/PromptDoc';
+import { sortableAccessibility } from '~/utils/sortableAccessibility';
 
 import styles from './ApprovalList.module.scss';
 
@@ -164,7 +165,15 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
                 </h2>
                 {queue.value.length > 1 && reorderDisabledReason !== null && <p className={styles['approval-list__empty']}>{reorderDisabledReason}</p>}
                 {queue.value.length === 0 && <p className={styles['approval-list__empty']}>待ち行列は空です。Unlimited の枠が埋まっているときに生成したものがここに並びます。</p>}
-                <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+                <DndContext
+                    sensors={sensors}
+                    collisionDetection={closestCenter}
+                    accessibility={sortableAccessibility((id) => {
+                        const item = queue.value.find(entry => entry.takeId === id);
+                        return item !== undefined ? `${item.sessionName} の Take${String(item.takeNumber).padStart(2, '0')}` : 'テイク';
+                    })}
+                    onDragEnd={handleDragEnd}
+                >
                     <SortableContext items={queue.value.map(item => item.takeId)} strategy={verticalListSortingStrategy}>
                         {queue.value.map((item, index) => (
                             <QueueRow key={item.takeId} item={item} position={index + 1} isDisabled={isDisabled} isReorderable={reorderDisabledReason === null} onCancel={() => onCancel(item.takeId)} />

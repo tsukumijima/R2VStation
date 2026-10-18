@@ -64,9 +64,10 @@
         color: rgb(var(--text-light));
         font-size: 13px;
 
-        // エンジンとモデルの名前は、長すぎるときだけ省略する
+        // エンジンとモデルの名前は、1行に収まらないほど長いときだけ省略する
+        // 固定の幅で切ると「Runway Unlimited」のような普通の長さの名前まで欠ける
         &--shrinkable {
-            max-width: 180px;
+            max-width: 100%;
         }
     }
 
