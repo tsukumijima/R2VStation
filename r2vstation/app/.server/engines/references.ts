@@ -162,16 +162,18 @@ export class ReferenceDelivery {
                 if (signal.aborted) onAbort();
             }).finally(() => signal.removeEventListener('abort', onAbort));
             // 新しいホスト名が名前解決でき、登録した参照を配信できるところまで待つ
-            const deadline = Date.now() + 45000;
+            // 割り当て直後から短い間隔で問い合わせると「存在しない」という応答が DNS に残り続けて解決が遅れるので、最初に10秒待ってから3秒おきに確かめる
+            const deadline = Date.now() + 60000;
             let isReady = false;
             let failure: unknown;
+            await delay(10000, undefined, { signal });
             while (Date.now() < deadline) {
                 try {
                     const response = await fetch(`${this.publicUrl}/${this.token}/0`, { method: 'HEAD', signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
                     if (response.ok) { isReady = true; break; }
                     failure = new Error(`Reference delivery returned ${response.status}`);
                 } catch (error) { signal.throwIfAborted(); failure = error; }
-                await delay(1000, undefined, { signal });
+                await delay(3000, undefined, { signal });
             }
             if (!isReady) throw new Error(`参照動画の公開 URL に接続できませんでした。${String(failure)}`);
             console.log(`Reference tunnel started: ${child.pid}`);
