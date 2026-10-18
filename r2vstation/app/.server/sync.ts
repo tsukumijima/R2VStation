@@ -18,6 +18,7 @@ export class FileSync {
     private dirtyProjects = new Set<string>();
     private isLibraryDirty = false;
     private isRootDirty = false;
+    private readonly knownSessions = new Map<string, string>();
 
     /**
      * @param root 作品ルート
@@ -77,6 +78,49 @@ export class FileSync {
         await serialize(directory, async () => {
             const sessions = await listSessions(directory);
             const original = new Map(sessions.map((session) => [session.path, JSON.stringify(session.data)]));
+            const locations = new Map<string, { key: string; birthtime: number }>();
+            // フォルダの身元は改名後も保持されるため、先に観測した元のセッションを優先できる
+            for (const session of sessions) {
+                const info = await stat(session.path, { bigint: true });
+                locations.set(session.path, { key: `${info.dev}:${info.ino}`, birthtime: Number(info.birthtimeMs) });
+            }
+            const groups = new Map<string, SessionEntry[]>();
+            for (const session of sessions) groups.set(session.data.id, [...groups.get(session.data.id) ?? [], session]);
+            for (const [id, group] of groups) {
+                // 起動前に複製されていた場合は、Windows が記録したフォルダの作成日時で前後を判定する
+                group.sort((left, right) => Number(locations.get(right.path)!.key === this.knownSessions.get(id)) - Number(locations.get(left.path)!.key === this.knownSessions.get(id)) || locations.get(left.path)!.birthtime - locations.get(right.path)!.birthtime);
+                if (group.length > 1 && !group.some((session) => locations.get(session.path)!.key === this.knownSessions.get(id)) && locations.get(group[0].path)!.birthtime === locations.get(group[1].path)!.birthtime) {
+                    throw new Error('セッションの ID が重複し、元のフォルダを判別できません。複製した Session.json の ID を変更してから一覧を読み直してください。');
+                }
+                for (const copy of group.slice(1)) {
+                    copy.data.id = crypto.randomUUID();
+                    copy.data.identityRepair = { previousID: id, repairedAt: new Date().toISOString(), reason: 'セッションの複製を検出したため、新しい ID を付けました。' };
+                    const takeIDs = new Map(copy.data.takes.map((take) => [take.id, crypto.randomUUID()]));
+                    // 複製内のテイクは元の実体と分け、コピーしたファイルの身元へ対応付ける
+                    for (const take of copy.data.takes) {
+                        take.id = takeIDs.get(take.id)!;
+                        if (take.draftOf) take.draftOf = takeIDs.get(take.draftOf);
+                        for (const key of ['file', 'tile'] as const) {
+                            const file = take[key];
+                            if (!file) continue;
+                            try {
+                                const identity = await identify(await resolveInside(this.root, path.relative(this.root, path.join(copy.path, file.name))));
+                                if (identity.fingerprint === file.identity.fingerprint) file.identity = identity;
+                            } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+                        }
+                        // 複製した待ち行列を自動投入すると二重課金になるため、コピー側は承認待ちに戻す
+                        if (['queued', 'submitting', 'generating'].includes(take.status)) {
+                            take.status = 'reserved';
+                            delete take.approval;
+                            delete take.queueKey;
+                            delete take.job;
+                        }
+                    }
+                    delete copy.data.undo;
+                    console.warn('Duplicate session ID repaired', { previousID: id, id: copy.data.id, path: copy.path });
+                }
+                for (const session of group) this.knownSessions.set(session.data.id, locations.get(session.path)!.key);
+            }
             const files: LocatedFile[] = [];
             const derived = new Set<string>();
             // 派生物はフォルダの来歴に記録された身元から除外する
@@ -127,31 +171,45 @@ export class FileSync {
                     continue;
                 }
                 if (session !== file.session) {
+                    // 元の版を移動先の番号へ対応付け、同じ番号の別内容へ結び付くことを防ぐ
+                    const version = session.data.versions.find((entry) => entry.version === take.version);
+                    if (version) {
+                        let targetVersion = file.session.data.versions.find((entry) => JSON.stringify(entry.composition) === JSON.stringify(version.composition) && JSON.stringify(entry.blocks) === JSON.stringify(version.blocks));
+                        if (!targetVersion) {
+                            targetVersion = { ...structuredClone(version), version: Math.max(0, ...file.session.data.versions.map((entry) => entry.version)) + 1 };
+                            file.session.data.versions.push(targetVersion);
+                        }
+                        take.version = targetVersion.version;
+                    }
                     session.data.takes = session.data.takes.filter((entry) => entry !== take);
                     file.session.data.takes.push(take);
                 }
                 if (take.tile) {
                     let oldTile = path.join(session.path, take.tile.name);
                     const newTile = path.join(path.dirname(file.path), path.parse(file.path).name + '_tile.jpg');
-                    if (oldTile !== newTile) {
-                        try {
-                            // 手でタイルも動かされた場合は、記録と同じ身元の現在地を探す
-                            try { await stat(oldTile); }
-                            catch (error) {
-                                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-                                for (const candidate of (await walk(directory)).filter((entry) => entry.endsWith('_tile.jpg'))) {
-                                    if (sameFile(take.tile.identity, await identify(candidate))) { oldTile = candidate; break; }
-                                }
+                    try {
+                        let isOriginal = false;
+                        // 旧パスの画像も身元を確かめ、元タイルの現在地へ追随する
+                        try { isOriginal = sameFile(take.tile.identity, await identify(oldTile)); }
+                        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+                        if (!isOriginal) {
+                            let located: string | undefined;
+                            for (const candidate of (await walk(directory)).filter((entry) => /\.(jpg|jpeg|png|webp)$/i.test(entry))) {
+                                if (sameFile(take.tile.identity, await identify(candidate))) { located = candidate; break; }
                             }
+                            if (!located) delete take.tile;
+                            oldTile = located ?? '';
+                        }
+                        if (oldTile) {
                             await resolveInside(this.root, path.relative(this.root, oldTile));
                             await resolveInside(this.root, path.relative(this.root, newTile));
                             // 同名の手作業ファイルがあれば上書きせず、衝突を利用者へ返す
                             if (oldTile !== newTile) { await assertAbsent(newTile); await rename(oldTile, newTile); }
                             take.tile = { name: path.relative(file.session.path, newTile).split(path.sep).join('/'), identity: await identify(newTile) };
-                        } catch (error) {
-                            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-                            delete take.tile;
                         }
+                    } catch (error) {
+                        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+                        delete take.tile;
                     }
                 }
                 take.file = { name: path.relative(file.session.path, file.path).split(path.sep).join('/'), identity: file.identity };

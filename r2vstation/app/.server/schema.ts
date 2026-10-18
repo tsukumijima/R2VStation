@@ -67,11 +67,15 @@ const undoSchema = z.object({ id: z.string().uuid().optional(), takes: z.array(z
     id: z.string().uuid(), ratings: ratingsSchema.partial().optional(),
     file: fileSchema.optional(), tile: fileSchema.optional(),
 })) });
+export const blockSchema = z.object({
+    schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), content: blockContentSchema, updatedAt: z.string(),
+});
 export const sessionSchema = z.object({
     schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), createdAt: z.string(),
     draft: compositionSchema,
-    versions: z.array(z.object({ version: z.number().int().positive(), createdAt: z.string(), composition: compositionSchema })),
+    versions: z.array(z.object({ version: z.number().int().positive(), createdAt: z.string(), composition: compositionSchema, blocks: z.array(blockSchema).optional() })),
     takes: z.array(takeSchema),
+    identityRepair: z.object({ previousID: z.string().uuid(), repairedAt: z.string(), reason: z.string() }).optional(),
     // 取り消す前の値だけを残し、現在の採否はファイルの置き場所から求める
     undo: z.preprocess((value) => value && !Array.isArray(value) ? [value] : value, z.array(undoSchema).max(10).optional()),
 });
@@ -84,9 +88,6 @@ export const folderSchema = z.object({
             settings: z.record(z.string(), z.unknown()), createdAt: z.string(),
         }).optional(),
     })),
-});
-export const blockSchema = z.object({
-    schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), content: blockContentSchema, updatedAt: z.string(),
 });
 export type FileIdentity = z.infer<typeof identitySchema>;
 export type Composition = z.infer<typeof compositionSchema>;

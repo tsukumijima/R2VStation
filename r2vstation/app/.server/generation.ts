@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, rm, unlink } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { selectNextTakes } from '~/.server/engines/capabilities';
-import { ModelArkAdapter } from '~/.server/engines/modelark';
+import { ModelArkAdapter, SubmissionUnknownError } from '~/.server/engines/modelark';
 import { modelarkTokenPrice } from '~/.server/engines/pricing';
 import { prepareReferences, ReferenceDelivery } from '~/.server/engines/references';
-import { identify, resolveInside } from '~/.server/fs';
+import { identify, resolveInside, sameFile } from '~/.server/fs';
 import { assertAbsent } from '~/.server/sync';
 import { TileGenerator } from '~/.server/tiles';
 
@@ -24,6 +24,7 @@ export class GenerationRunner {
     private readonly running = new Map<string, Promise<void>>();
     private timer?: ReturnType<typeof setTimeout>;
     private tick?: Promise<void>;
+    private materialTick?: Promise<void>;
     private readonly adapters: EngineAdapter[];
 
     /**
@@ -41,8 +42,7 @@ export class GenerationRunner {
             if (entry.take.status === 'submitting' && !entry.take.job?.engineJobId) {
                 await this.operations.changeSession(entry.projectID, entry.sessionID, (session) => {
                     const take = session.takes.find((item) => item.id === entry.take.id)!;
-                    take.status = 'failed';
-                    take.job = { ...take.job, error: { step: 'submit', message: '投入の途中でサーバーが終了し、受付結果を確認できません。エンジン側の履歴を確認してください。' } };
+                    take.job = { ...take.job, error: { step: 'submit-unknown', message: '投入の途中でサーバーが終了し、受付結果を確認できません。エンジン側の履歴を確認してください。' } };
                 });
             }
         }
@@ -61,16 +61,20 @@ export class GenerationRunner {
 
     /** 全作品から投入候補と再開対象を選び、1テイクにつき1つの処理を起動する。 */
     private async dispatch(): Promise<void> {
-        await this.operations.materials.refresh();
+        // 素材ツールの更新は動画生成とは独立に進め、前の更新が終わったら次を開始する
+        if (!this.materialTick) {
+            this.materialTick = this.operations.materials.refresh().catch((error) => console.error('Material refresh failed', error))
+                .finally(() => { this.materialTick = undefined; });
+        }
         const entries = await this.operations.listGenerationTakes();
         // 手動追加も、生成した動画と同じタイル生成の待ち行列に入れる
-        for (const entry of entries.filter(({ take }) => take.status === 'completed' && take.file && !take.tile && take.job?.error?.step !== 'manual-tile')) {
+        for (const entry of entries.filter(({ take }) => take.status === 'completed' && take.file && !take.tile)) {
             if (this.abort.signal.aborted || this.running.has(entry.take.id)) continue;
             const job = this.manualTile(entry).catch((error) => console.error('Manual tile job failed', error));
             this.running.set(entry.take.id, job);
             void job.finally(() => this.running.delete(entry.take.id));
         }
-        const running = entries.filter(({ take }) => ['submitting', 'generating'].includes(take.status));
+        const running = entries.filter(({ take }) => ['submitting', 'generating'].includes(take.status) && take.job?.error?.step !== 'submit-unknown');
         const queued = entries.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? ''));
         const selected = selectNextTakes(queued.map(({ take }) => take), running.map(({ take }) => take));
         const candidates = [...running, ...queued.filter(({ take }) => selected.includes(take))];
@@ -89,22 +93,30 @@ export class GenerationRunner {
      * @param entry タイルがないテイク
      */
     private async manualTile(entry: GenerationEntry): Promise<void> {
+        let temporary: string | undefined;
         try {
+            const { session } = await this.operations.readSession(entry.projectID, entry.sessionID);
+            const sourceTake = session.takes.find((item) => item.id === entry.take.id);
+            if (!sourceTake?.file || sourceTake.tile || sourceTake.status !== 'completed' || this.abort.signal.aborted) return;
+            const sourceIdentity = sourceTake.file.identity;
+            const source = await resolveInside(this.operations.config.projectsRoot, path.join(session.path, sourceTake.file.name));
+            const cache = path.join(this.dataDirectory, 'cache/tiles');
+            await mkdir(cache, { recursive: true });
+            temporary = await mkdtemp(path.join(cache, 'tile-'));
+            const tilePath = path.join(temporary, 'tile.jpg');
+            // 動画の解析とタイル生成は作品のロックを保持せずに行う
+            await TileGenerator.generate(source, tilePath);
             await this.operations.changeSession(entry.projectID, entry.sessionID, async (session, directory) => {
                 const take = session.takes.find((item) => item.id === entry.take.id);
                 if (!take?.file || take.tile || take.status !== 'completed' || this.abort.signal.aborted) return;
-                const source = await resolveInside(this.operations.config.projectsRoot, path.relative(this.operations.config.projectsRoot, path.join(directory, take.file.name)));
-                const destination = path.join(path.dirname(source), path.parse(source).name + '_tile.jpg');
+                const current = await resolveInside(this.operations.config.projectsRoot, path.relative(this.operations.config.projectsRoot, path.join(directory, take.file.name)));
+                const currentIdentity = await identify(current);
+                if (!sameFile(currentIdentity, sourceIdentity) || currentIdentity.fingerprint !== sourceIdentity.fingerprint) return;
+                const destination = path.join(path.dirname(current), path.parse(current).name + '_tile.jpg');
                 await assertAbsent(destination);
-                const cache = path.join(this.dataDirectory, 'cache/tiles');
-                await mkdir(cache, { recursive: true });
-                const temporary = await mkdtemp(path.join(cache, 'tile-'));
-                try {
-                    const tilePath = path.join(temporary, 'tile.jpg');
-                    await TileGenerator.generate(source, tilePath);
-                    await copyFile(tilePath, destination, constants.COPYFILE_EXCL);
-                    take.tile = { name: path.relative(directory, destination).split(path.sep).join('/'), identity: await identify(destination) };
-                } finally { await rm(temporary, { recursive: true }); }
+                await copyFile(tilePath, destination, constants.COPYFILE_EXCL);
+                take.tile = { name: path.relative(directory, destination).split(path.sep).join('/'), identity: await identify(destination) };
+                if (take.job?.error?.step === 'manual-tile') delete take.job.error;
             });
         } catch (error) {
             if (this.abort.signal.aborted) return;
@@ -112,7 +124,7 @@ export class GenerationRunner {
                 const take = session.takes.find((item) => item.id === entry.take.id);
                 if (take && !take.tile) take.job = { ...take.job, error: { step: 'manual-tile', message: error instanceof Error ? error.message : String(error) } };
             });
-        }
+        } finally { if (temporary) await rm(temporary, { recursive: true }); }
     }
 
     /** 投入・完了待ち・ダウンロード・タイル生成・取り込みを実行する。
@@ -155,7 +167,7 @@ export class GenerationRunner {
             step = 'poll';
             while (!signal.aborted) {
                 const result = await adapter.poll(take.job.engineJobId, signal);
-                if (result.status === 'failed') throw new Error(result.error ?? 'エンジンで生成に失敗しました。');
+                if (result.status === 'failed') { step = 'engine'; throw new Error(result.error ?? 'エンジンで生成に失敗しました。'); }
                 if (result.status === 'unknown') throw new Error('エンジンが未対応の状態を返しました。タスクの履歴を確認してください。');
                 if (result.status !== 'succeeded') { await delay(2000, undefined, { signal }); continue; }
                 // 課金実績は取り込みの成否に関係なく、エンジンの成功が分かった時点で残す
@@ -175,10 +187,7 @@ export class GenerationRunner {
                 await mkdir(cache, { recursive: true });
                 temporary = await mkdtemp(path.join(cache, 'take-'));
                 const videoPath = path.join(temporary, 'video.mp4');
-                const tilePath = path.join(temporary, 'tile.jpg');
                 await adapter.download(result.videoUrl, videoPath, signal);
-                step = 'tile';
-                await TileGenerator.generate(videoPath, tilePath);
                 signal.throwIfAborted();
                 step = 'import';
                 await this.operations.changeSession(entry.projectID, entry.sessionID, async (data, directory) => {
@@ -187,18 +196,15 @@ export class GenerationRunner {
                     const modelName = target.engine.model === 'h3' ? 'H3' : target.engine.model === 'seedance-2.5' ? 'Seedance2.5' : 'Seedance2.0';
                     const name = `Take${String(target.number).padStart(2, '0')}_${modelName}${target.engine.draft ? '_draft' : ''}`;
                     const destination = await resolveInside(this.operations.config.projectsRoot, path.relative(this.operations.config.projectsRoot, path.join(directory, name + '.mp4')));
-                    const tileDestination = destination.slice(0, -4) + '_tile.jpg';
                     // 手作業の同名ファイルを上書きせず、衝突は取り込み工程の失敗として残す
                     await assertAbsent(destination);
-                    await assertAbsent(tileDestination);
                     await copyFile(videoPath, destination, constants.COPYFILE_EXCL);
-                    try { await copyFile(tilePath, tileDestination, constants.COPYFILE_EXCL); }
-                    catch (error) { await unlink(destination); throw error; }
                     target.file = { name: name + '.mp4', identity: await identify(destination) };
-                    target.tile = { name: name + '_tile.jpg', identity: await identify(tileDestination) };
                     target.status = 'completed';
                     delete target.queueKey;
                 });
+                // 動画の取り込みはタイルの成否から独立して確定し、欠けたタイルは常駐処理でも再生成する
+                await this.manualTile(entry);
                 break;
             }
         } catch (error) {
@@ -206,8 +212,10 @@ export class GenerationRunner {
             if (!signal.aborted) {
                 await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
-                    target.status = 'failed';
-                    target.job = { ...target.job, error: { step, message: error instanceof Error ? error.message : String(error) } };
+                    const isUnknownSubmission = error instanceof SubmissionUnknownError;
+                    // 状態確認の通信失敗は受付済みのジョブとして残し、次の走査と再起動で再開する
+                    target.status = isUnknownSubmission ? 'submitting' : step === 'poll' ? 'generating' : 'failed';
+                    target.job = { ...target.job, error: { step: isUnknownSubmission ? 'submit-unknown' : step, message: error instanceof Error ? error.message : String(error) } };
                 });
             }
         } finally {
@@ -223,6 +231,7 @@ export class GenerationRunner {
         this.operations.materials.close();
         if (this.timer) clearTimeout(this.timer);
         await this.tick;
+        await this.materialTick;
         await Promise.allSettled(this.running.values());
         console.log(`Generation runner stopped: 0 (${this.id})`);
     }

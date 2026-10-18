@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { capabilities } from '~/.server/engines/capabilities';
 import { estimateCost } from '~/.server/engines/pricing';
 import { formatReference } from '~/.server/engines/prompt';
+import { transfer } from '~/.server/transfer';
 
 import type { Config } from '~/.server/config';
 import type { EngineAdapter, PollResult, PreparedReference } from '~/.server/engines/adapter';
@@ -19,6 +20,9 @@ const taskSchema = z.object({
     error: z.object({ message: z.string() }).optional(),
 });
 const models = { 'seedance-2.5': 'dreamina-seedance-2-5-260628', 'seedance-2.0': 'dreamina-seedance-2-0-260128' };
+
+/** 受付の有無を確定できず、自動再投入してはいけない通信の失敗。 */
+export class SubmissionUnknownError extends Error {}
 
 /** ModelArk のタスク API を呼ぶ。実行先は設定の baseUrl だけで決まる。 */
 export class ModelArkAdapter implements EngineAdapter {
@@ -78,7 +82,7 @@ export class ModelArkAdapter implements EngineAdapter {
      * @param signal 終了通知
      */
     async download(url: string, destination: string, signal: AbortSignal): Promise<void> {
-        const response = await fetch(url, { signal });
+        const response = await transfer(url, { signal });
         if (!response.ok || !response.body) throw new Error(`動画の取得に失敗しました (${response.status})。`);
         await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), createWriteStream(destination, { flags: 'wx' }), { signal });
     }
@@ -89,11 +93,26 @@ export class ModelArkAdapter implements EngineAdapter {
      * @returns 検証済みのタスク
      */
     private async request(suffix: string, init: RequestInit) {
-        const response = await fetch(this.config.baseUrl.replace(/\/$/, '') + '/contents/generations/tasks' + suffix, {
-            ...init, headers: { Authorization: `Bearer ${this.config.apiKey}`, 'Content-Type': 'application/json' },
-            signal: AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(30000)]),
-        });
+        let response: Response;
+        // 受付前の拒否と、受付後に応答だけを失った可能性のある失敗を区別する
+        try {
+            response = await fetch(this.config.baseUrl.replace(/\/$/, '') + '/contents/generations/tasks' + suffix, {
+                ...init, headers: { Authorization: `Bearer ${this.config.apiKey}`, 'Content-Type': 'application/json' },
+                signal: AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(30000)]),
+            });
+        } catch (error) {
+            if (init.method === 'POST') throw new SubmissionUnknownError('投入できたか確認できません。エンジン側の履歴を確認してください。自動で再投入は行いません。', { cause: error });
+            throw error;
+        }
+        if (init.method === 'POST' && response.status >= 500) {
+            await response.body?.cancel();
+            throw new SubmissionUnknownError(`投入できたか確認できません (${response.status})。エンジン側の履歴を確認してください。`);
+        }
         if (!response.ok) throw new Error(`ModelArk がリクエストを拒否しました (${response.status}): ${await response.text()}`);
-        return taskSchema.parse(await response.json());
+        try { return taskSchema.parse(await response.json()); }
+        catch (error) {
+            if (init.method === 'POST') throw new SubmissionUnknownError('受付の応答を読み取れませんでした。エンジン側の履歴を確認してください。', { cause: error });
+            throw error;
+        }
     }
 }

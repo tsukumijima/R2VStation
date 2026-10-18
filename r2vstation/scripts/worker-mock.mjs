@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import sharp from 'sharp';
 
@@ -65,7 +66,16 @@ const server = createServer(async (request, response) => {
             if (match[2]) {
                 const bytes = job.files.get(decodeURIComponent(match[2]));
                 if (responseJob(job).status !== 'succeeded' || !bytes) { response.writeHead(404).end('Result not found'); return; }
-                response.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(bytes); return;
+                response.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+                const interval = Number(process.env.WORKER_MOCK_FILE_CHUNK_MS ?? 0);
+                // 転送が続く場合と途中で停止した場合を、小さな実ファイルで検証する
+                if (process.env.WORKER_MOCK_FILE_STALL === '1' || job.options.prompt === 'mock-stall') { response.write(bytes.subarray(0, 1)); return; }
+                for (let part = 0; part < 32; part++) {
+                    if (interval) await delay(interval);
+                    if (response.destroyed) return;
+                    response.write(bytes.subarray(Math.floor(bytes.length * part / 32), Math.floor(bytes.length * (part + 1) / 32)));
+                }
+                response.end(); return;
             }
             if (request.method === 'DELETE' && !['succeeded', 'failed'].includes(responseJob(job).status)) job.isCancelled = true;
             result = responseJob(job);

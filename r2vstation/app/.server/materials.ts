@@ -3,7 +3,6 @@ import { constants } from 'node:fs';
 import { copyFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 
-import dayjs from 'dayjs';
 import { z } from 'zod';
 
 import { listProjects } from '~/.server/catalog';
@@ -134,12 +133,14 @@ export class Materials {
             try {
                 const job = await readJSON(this.jobPath(name), materialJobSchema);
                 if (!projectID || job.projectID === projectID) jobs.push(job);
-            } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error('Material job record could not be read', { path: this.jobPath(name), error });
+            }
         }
         return jobs.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
     }
 
-    /** 生成ジョブの常駐処理から呼び出し、進捗取得・結果の受け取り・期限を過ぎた一時結果の削除を実行する。 */
+    /** 生成ジョブの常駐処理から呼び出し、進捗取得と結果の受け取りを実行する。結果は保存か破棄まで保持する。 */
     async refresh(): Promise<void> {
         // 前回の通信が終わってから次のジョブを確認する
         for (const entry of await this.list()) {
@@ -148,12 +149,6 @@ export class Materials {
                 let job: MaterialJob;
                 try { job = await readJSON(this.jobPath(entry.id), materialJobSchema); }
                 catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
-                // 保存されていない完了結果は、最後の更新から24時間で一時領域ごと破棄する
-                if (terminalStatuses.has(job.worker.status) && dayjs().diff(dayjs(job.updatedAt), 'hour', true) >= 24) {
-                    await this.remove(job);
-                    this.sync.notify();
-                    return;
-                }
                 if (terminalStatuses.has(job.worker.status) && (job.worker.status !== 'succeeded' || job.files.length > 0)) return;
                 const previous = JSON.stringify(job);
                 // Worker の成功だけでは保存可能とせず、結果ファイルをすべて受け取る
@@ -180,7 +175,7 @@ export class Materials {
                     await writeJSON(this.jobPath(job.id), materialJobSchema, job);
                     this.sync.notify();
                 }
-            });
+            }).catch((error) => console.error('Material job refresh failed', { id: entry.id, error }));
         }
     }
 

@@ -16,6 +16,8 @@ import sharp from 'sharp';
 const execute = promisify(execFile);
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const base = 'http://127.0.0.1:10600';
+const mockPort = Number(process.env.MODELARK_MOCK_PORT ?? 10602);
+const mockBase = `http://127.0.0.1:${mockPort}/api/v3`;
 const directory = await mkdtemp(path.join(tmpdir(), 'r2vstation-generation-'));
 const projectsRoot = path.join(directory, 'projects');
 const dataDirectory = path.join(directory, 'data');
@@ -103,7 +105,7 @@ async function waitFor(label, predicate, timeout = 90000) {
 async function startServer(name) {
     await requireFreePort(10600);
     const config = JSON.parse(await readFile(configPath, 'utf8'));
-    assert.equal(config.modelark.baseUrl, 'http://127.0.0.1:10602/api/v3');
+    assert.equal(config.modelark.baseUrl, mockBase);
     server = launch(name, path.join(appRoot, 'server.js'), { NODE_ENV: 'development', R2VSTATION_DATA_DIR: dataDirectory });
     await waitFor('server ready', async () => {
         if (server.exitCode !== null) throw new Error(logs.get(server));
@@ -123,7 +125,7 @@ async function waitTake(sessionPath, takeID, status) {
     const elapsed = await waitFor(`take ${status}`, async () => {
         take = JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).takes.find((item) => item.id === takeID);
         if (take?.status === 'failed' && status !== 'failed') throw new Error(JSON.stringify(take.job));
-        return take?.status === status;
+        return take?.status === status && (status !== 'completed' || take.tile !== undefined);
     });
     return { take, elapsed };
 }
@@ -143,10 +145,10 @@ async function inspectOutput(sessionPath, take) {
 }
 
 try {
-    await requireFreePort(10602);
+    await requireFreePort(mockPort);
     await mkdir(dataDirectory, { recursive: true }); await mkdir(projectsRoot); await mkdir(mockDirectory);
     await writeFile(shutdownPath, 'process.on(\'message\', (message) => { if (message === \'stop\') process.emit(\'SIGTERM\'); });\n');
-    await writeFile(configPath, JSON.stringify({ projectsRoot, modelark: { apiKey: 'mock-only', baseUrl: 'http://127.0.0.1:10602/api/v3' }, budget: { monthlyLimitJpy: 5000, defaultUsdJpy: 150 } }));
+    await writeFile(configPath, JSON.stringify({ projectsRoot, modelark: { apiKey: 'mock-only', baseUrl: mockBase }, budget: { monthlyLimitJpy: 5000, defaultUsdJpy: 150 } }));
     const mock = launch('mock', path.join(appRoot, 'scripts/modelark-mock.mjs'), { MODELARK_MOCK_DIR: mockDirectory, MODELARK_MOCK_DELAY_MS: '6000' });
     await waitFor('mock ready', async () => logs.get(mock).includes('ModelArk mock listening'));
     await startServer('server');
@@ -268,7 +270,7 @@ try {
     const failedQuote = await requestData(route, { intent: 'estimateGeneration', composition: failedComposition });
     const failed = await requestData(route, { intent: 'generate', composition: failedComposition, approvedEstimateJpy: failedQuote.cost.estimatedJpy });
     const failedResult = await waitTake(sessionPath, failed.id, 'failed');
-    assert.equal(failedResult.take.job.error.step, 'poll'); assert.match(failedResult.take.job.error.message, /Mock generation failure/);
+    assert.equal(failedResult.take.job.error.step, 'engine'); assert.match(failedResult.take.job.error.message, /Mock generation failure/);
     assert.equal(failedResult.take.cost.actualJpy, undefined);
     results.push({ check: 'failure-record', step: failedResult.take.job.error.step, recordedReasons: 1, chargedJpy: 0 }); console.log(JSON.stringify(results.at(-1)));
 

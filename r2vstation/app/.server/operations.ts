@@ -11,11 +11,11 @@ import { capabilities, engineCapabilities } from '~/.server/engines/capabilities
 import { ModelArkAdapter } from '~/.server/engines/modelark';
 import { estimateCost, readExchangeRate } from '~/.server/engines/pricing';
 import { countPromptCharacters, expandPrompt } from '~/.server/engines/prompt';
-import { locateReference, referenceDuration } from '~/.server/engines/references';
+import { locateReference, referenceDuration, type ReferenceSearch } from '~/.server/engines/references';
 import { audioExtensions, identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON } from '~/.server/fs';
 import { Materials } from '~/.server/materials';
 import { MediaAccess } from '~/.server/media';
-import { blockContentSchema, blockSchema, compositionSchema, folderSchema, projectSchema, ratingChangeSchema, sessionSchema, type Composition, type PromptBlock, type Session, type Take } from '~/.server/schema';
+import { blockContentSchema, blockSchema, compositionSchema, folderSchema, projectSchema, ratingChangeSchema, sessionSchema, type Composition, type FileIdentity, type PromptBlock, type Session, type Take } from '~/.server/schema';
 import { assertAbsent, type FileSync } from '~/.server/sync';
 import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSchema } from '~/.server/ui-state';
 
@@ -134,13 +134,14 @@ export class Operations {
         let videoSeconds = sourceDraft?.cost?.referenceVideoSeconds ?? 0;
         let audioSeconds = 0;
         const referenceIDs = new Set<string>();
+        const referenceSearch: ReferenceSearch = { paths: new Map() };
         for (const reference of input.references) {
             if (referenceIDs.has(reference.refId)) throw new Error('参照の識別子が重複しています。参照を選び直してください。');
             referenceIDs.add(reference.refId);
             counts[reference.kind]++;
             // 本生成は下書きの入力を再利用するため、既に送信した素材の再読込を必要としない
             if (sourceDraft) continue;
-            const located = await locateReference(this.config.projectsRoot, reference);
+            const located = await locateReference(this.config.projectsRoot, reference, referenceSearch);
             Object.assign(reference, located.reference);
             if (reference.kind !== 'image') {
                 const duration = await this.media.read(located.filePath, () => referenceDuration(located.filePath, path.join(this.dataDirectory, 'cache/durations')));
@@ -152,11 +153,13 @@ export class Operations {
         if (counts.image > 9 || counts.video > 3 || counts.audio > 3 || input.references.length > 15 || videoSeconds > 15 || audioSeconds > 15) throw new Error('参照は画像9枚・動画3本・音声3本・合計15件まで、動画と音声はそれぞれ合計15秒までです。');
         if (counts.audio > 0 && counts.image + counts.video === 0) throw new Error('音声の参照には画像か動画も追加してください。');
         const format = input.engine.engineId === 'modelark' ? new ModelArkAdapter(this.config.modelark).formatReference : undefined;
-        const sentPrompt = sourceDraft?.sentPrompt ?? expandPrompt(input, await this.listBlocks(), format);
+        const blocks = sourceDraft ? session.versions.find((item) => item.version === sourceDraft!.version)?.blocks ?? [] :
+            (await this.listBlocks()).filter((block) => input.prompt.segments.some((segment) => segment.type === 'block' && segment.blockId === block.id)).map((block) => blockSchema.parse(block));
+        const sentPrompt = sourceDraft?.sentPrompt ?? expandPrompt(input, blocks, format);
         const characterCount = countPromptCharacters(sentPrompt);
         if (ability.promptMaxChars !== null && characterCount > ability.promptMaxChars) throw new Error(`プロンプトは展開後${ability.promptMaxChars}文字以内にしてください。現在は${characterCount}文字です。`);
         const fx = await readExchangeRate(this.dataDirectory, this.config.budget.defaultUsdJpy);
-        return { composition: input, sentPrompt, characterCount, capabilities: ability, cost: estimateCost(input.engine, videoSeconds, counts.image, fx) };
+        return { composition: input, blocks, sentPrompt, characterCount, capabilities: ability, cost: estimateCost(input.engine, videoSeconds, counts.image, fx) };
     }
 
     /** 人が画面で金額を確認した生成を待ち行列へ登録する。
@@ -195,7 +198,7 @@ export class Operations {
                 const last = session.versions.at(-1);
                 const previousTake = session.takes.filter((take) => take.version === last?.version && take.origin === 'generated').at(-1);
                 // 定型文の元が編集された場合も、実際に送る全文が変われば新しい版にする
-                if (!last || JSON.stringify(last.composition) !== JSON.stringify(quote.composition) || (previousTake && previousTake.sentPrompt !== quote.sentPrompt)) session.versions.push({ version: (last?.version ?? 0) + 1, composition: quote.composition, createdAt: new Date().toISOString() });
+                if (!last || JSON.stringify(last.composition) !== JSON.stringify(quote.composition) || JSON.stringify(last.blocks) !== JSON.stringify(quote.blocks) || (previousTake && previousTake.sentPrompt !== quote.sentPrompt)) session.versions.push({ version: (last?.version ?? 0) + 1, composition: quote.composition, blocks: quote.blocks, createdAt: new Date().toISOString() });
                 const now = new Date().toISOString();
                 session.takes.push({
                     id, version: session.versions.at(-1)!.version, number: Math.max(0, ...session.takes.map((take) => take.number)) + 1,
@@ -332,8 +335,9 @@ export class Operations {
         await this.sync.scanProject(project.path);
         const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path));
         const views: SessionView[] = [];
+        const referenceSearch: ReferenceSearch = { paths: new Map() };
         // 参照の身元を調べた結果を loader と MCP に共通で返す
-        for (const entry of sessions) views.push(await this.sessionView(entry));
+        for (const entry of sessions) views.push(await this.sessionView(entry, referenceSearch));
         return { project, sessions: views };
     }
 
@@ -405,9 +409,15 @@ export class Operations {
         const directory = await resolveInside(this.config.projectsRoot, project.path);
         const validName = name ? validateName(name) : '';
         return serialize(directory, async () => {
-            const sessionPath = await resolveInside(this.config.projectsRoot, path.join(project.path, '05_Media/Generated/Videos', dayjs().format('YYYYMMDD-HHmm') + (validName ? `_${validName}` : '')));
-            await mkdir(path.dirname(sessionPath), { recursive: true });
-            await mkdir(sessionPath);
+            const baseName = dayjs().format('YYYYMMDD-HHmm') + (validName ? `_${validName}` : '');
+            let sessionPath = '';
+            // 同じ分の作成と外部からの追加が重なっても、既存フォルダを使い回さない
+            for (let number = 1; ; number++) {
+                sessionPath = await resolveInside(this.config.projectsRoot, path.join(project.path, '05_Media/Generated/Videos', baseName + (number === 1 ? '' : `-${String(number).padStart(2, '0')}`)));
+                await mkdir(path.dirname(sessionPath), { recursive: true });
+                try { await mkdir(sessionPath); break; }
+                catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+            }
             const data = sessionSchema.parse({
                 schemaVersion: 1, id: randomUUID(), name: validName || dayjs().format('YYYYMMDD-HHmm'),
                 createdAt: new Date().toISOString(), draft: compositionSchema.parse(draft), versions: [], takes: [],
@@ -503,10 +513,13 @@ export class Operations {
      */
     async recordVersion(projectID: string, sessionID: string, composition: Composition): Promise<number> {
         const valid = compositionSchema.parse(composition);
+        const blocks = (await this.listBlocks()).filter((block) => valid.prompt.segments.some((segment) => segment.type === 'block' && segment.blockId === block.id)).map((block) => blockSchema.parse(block));
+        // 版を記録する前に、使用するブロックと参照を展開して確かめる
+        expandPrompt(valid, blocks);
         const result = await this.changeSession(projectID, sessionID, (session) => {
             const last = session.versions.at(-1);
-            if (last && JSON.stringify(last.composition) === JSON.stringify(valid)) return;
-            session.versions.push({ version: (last?.version ?? 0) + 1, createdAt: new Date().toISOString(), composition: valid });
+            if (last && JSON.stringify(last.composition) === JSON.stringify(valid) && JSON.stringify(last.blocks) === JSON.stringify(blocks)) return;
+            session.versions.push({ version: (last?.version ?? 0) + 1, createdAt: new Date().toISOString(), composition: valid, blocks });
         });
         return result.versions.at(-1)!.version;
     }
@@ -556,13 +569,13 @@ export class Operations {
         const operationId = randomUUID();
         const result = await this.changeSession(projectID, sessionID, async (session, directory) => {
             const takes = this.selectTakes(session, takeIDs);
-            const moves: { source: string; target: string }[] = [];
+            const moves: { source: string; target: string; identity: FileIdentity }[] = [];
             for (const take of takes) {
                 if (!take.file || take.status === 'deleted') throw new Error('ファイルのあるテイクを選んでください。');
                 for (const file of [take.file, take.tile]) {
                     if (!file) continue;
                     const target = (isRejected ? 'Rejected/' : '') + path.basename(file.name);
-                    if (file.name !== target) moves.push({ source: path.join(directory, file.name), target: path.join(directory, target) });
+                    if (file.name !== target) moves.push({ source: path.join(directory, file.name), target: path.join(directory, target), identity: file.identity });
                 }
             }
             await this.moveFiles(moves);
@@ -604,14 +617,14 @@ export class Operations {
                     if (next && snapshot[key]) { next[key] = snapshot[key]; delete snapshot[key]; }
                 }
             }
-            const moves: { source: string; target: string }[] = [];
+            const moves: { source: string; target: string; identity: FileIdentity }[] = [];
             const entries = snapshots.map((snapshot) => ({ snapshot, take: this.selectTakes(session, [snapshot.id])[0] }));
             for (const { snapshot, take } of entries) {
                 for (const key of ['file', 'tile'] as const) {
                     const current = take[key];
                     const previous = snapshot[key];
                     if (current && previous && sameFile(current.identity, previous.identity) && current.name !== previous.name) {
-                        moves.push({ source: path.join(directory, current.name), target: path.join(directory, previous.name) });
+                        moves.push({ source: path.join(directory, current.name), target: path.join(directory, previous.name), identity: current.identity });
                     }
                 }
             }
@@ -635,8 +648,10 @@ export class Operations {
      */
     async changeSession(projectID: string, sessionID: string, change: (session: Session, directory: string) => void | Promise<void>): Promise<SessionView> {
         const project = await this.findProject(projectID);
-        await this.sync.scanProject(project.path);
         const directory = await resolveInside(this.config.projectsRoot, project.path);
+        // 走査による ID の修復前に、曖昧な ID を使った編集を拒否する
+        await serialize(directory, () => this.findSession(directory, sessionID));
+        await this.sync.scanProject(project.path);
         return serialize(directory, async () => {
             const entry = await this.findSession(directory, sessionID);
             const filePath = path.join(entry.path, 'Session.json');
@@ -680,7 +695,7 @@ export class Operations {
     /** 衝突を先に確認してファイルを移す。途中の失敗時は移動済みの分を戻す。
      * @param moves 移動元と移動先
      */
-    private async moveFiles(moves: { source: string; target: string }[]): Promise<void> {
+    private async moveFiles(moves: { source: string; target: string; identity: FileIdentity }[]): Promise<void> {
         for (const move of moves) {
             await resolveInside(this.config.projectsRoot, path.relative(this.config.projectsRoot, move.source));
             await resolveInside(this.config.projectsRoot, path.relative(this.config.projectsRoot, move.target));
@@ -689,6 +704,8 @@ export class Operations {
         const completed: typeof moves = [];
         try {
             for (const move of moves) {
+                // 走査後に差し替えられたファイルは利用者へ知らせ、記録と一致する実体だけを移す
+                if (!sameFile(move.identity, await identify(move.source))) throw new Error('移動するファイルが変わりました。一覧を読み直してください。');
                 await mkdir(path.dirname(move.target), { recursive: true });
                 await rename(move.source, move.target);
                 completed.push(move);
@@ -871,21 +888,24 @@ export class Operations {
      * @returns セッションと現在のパス
      */
     private async findSession(directory: string, sessionID: string): Promise<SessionEntry> {
-        const session = (await listSessions(directory)).find((entry) => entry.data.id === sessionID);
+        const matches = (await listSessions(directory)).filter((entry) => entry.data.id === sessionID);
+        if (matches.length > 1) throw new Error('セッションの ID が重複しています。一覧を読み直してから操作してください。');
+        const session = matches[0];
         if (!session) throw new Error('セッションが見つかりません。');
         return session;
     }
 
     /** 正本から表示用の採否と配信パスを求める。
      * @param entry セッションとパス
+     * @param referenceSearch 同じ作品の読み出しで共有する参照の索引
      * @returns loader で返すセッション
      */
-    private async sessionView(entry: SessionEntry): Promise<SessionView> {
+    private async sessionView(entry: SessionEntry, referenceSearch: ReferenceSearch = { paths: new Map() }): Promise<SessionView> {
         const referenceAvailability: SessionView['referenceAvailability'] = [];
         // ファイルの改名・移動・内容の変更を、生成時と同じ身元の判定で調べる
         for (const reference of entry.data.draft.references) {
             try {
-                const located = await locateReference(this.config.projectsRoot, reference);
+                const located = await locateReference(this.config.projectsRoot, reference, referenceSearch);
                 referenceAvailability.push({ refId: reference.refId, isMissing: false, path: located.reference.path });
             } catch (error) {
                 referenceAvailability.push({ refId: reference.refId, isMissing: true, error: error instanceof Error ? error.message : String(error) });

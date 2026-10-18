@@ -114,9 +114,8 @@ async function fileResponse(root: string, relativePath: string, request: Request
  * @returns JPEG の応答
  */
 export async function serveThumbnail(root: string, cacheDirectory: string, relativePath: string, access?: MediaAccess): Promise<Response> {
-    if (access) return access.read(path.resolve(root, relativePath), () => serveThumbnail(root, cacheDirectory, relativePath));
     const filePath = await resolveInside(root, relativePath);
-    const identity = await identify(filePath);
+    const identity = access ? await access.read(filePath, () => identify(filePath)) : await identify(filePath);
     const cachePath = path.join(cacheDirectory, `${identity.fingerprint}.jpg`);
     const image = await serialize(cachePath, async () => {
         try {
@@ -130,6 +129,9 @@ export async function serveThumbnail(root: string, cacheDirectory: string, relat
         else if (videoExtensions.has(extension)) input = await representativeFrame(filePath);
         else throw new Error('画像か動画を選んでください。');
         const output = await sharp(input).rotate().resize({ width: 480, height: 270, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
+        // 解析中の改名や差し替えを確かめてからキャッシュへ置き、別の素材の画像を返さない
+        const currentIdentity = access ? await access.read(filePath, () => identify(filePath)) : await identify(filePath);
+        if (currentIdentity.fingerprint !== identity.fingerprint) throw new Error('素材が変わりました。一覧を読み直してください。');
         await mkdir(cacheDirectory, { recursive: true });
         await writeFileAtomic(cachePath, output);
         return output;

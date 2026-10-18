@@ -58,6 +58,7 @@ const server = createServer(async (request, response) => {
     try {
         const url = new URL(request.url, `http://127.0.0.1:${port}`);
         if (url.pathname === '/sample.mp4') { response.setHeader('Content-Type', 'video/mp4'); createReadStream(videoPath).pipe(response); return; }
+        if (url.pathname === '/stalled.mp4') { response.writeHead(200); response.write('partial'); return; }
         if (url.pathname === '/health') { response.end(JSON.stringify({ ok: true, pid: process.pid, directory, tasks: tasks.size })); return; }
         const prefix = '/api/v3/contents/generations/tasks';
         if (request.method === 'POST' && url.pathname === prefix) {
@@ -73,13 +74,19 @@ const server = createServer(async (request, response) => {
             await record({ type: 'created', taskID: task.id, request: body });
             const job = complete(task);
             pending.add(job); void job.finally(() => pending.delete(job));
+            // 受付後に応答を失ったケースでも、サービス側では処理を継続する
+            if (body.content.some((item) => item.text?.includes('[mock-submit-drop]'))) { response.destroy(); return; }
             response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify({ id: task.id })); return;
         }
         if (request.method === 'GET' && url.pathname.startsWith(prefix + '/')) {
             const task = tasks.get(url.pathname.slice(prefix.length + 1));
             if (!task) { response.writeHead(404); response.end(); return; }
+            if (!task.didFailPoll && task.request.content.some((item) => item.text?.includes('[mock-poll-503]'))) {
+                task.didFailPoll = true; response.writeHead(503).end('Temporary outage'); return;
+            }
             response.setHeader('Content-Type', 'application/json');
-            response.end(JSON.stringify({ id: task.id, status: task.status, content: task.status === 'succeeded' ? { video_url: `http://127.0.0.1:${port}/sample.mp4` } : undefined, usage: task.status === 'succeeded' ? { completion_tokens: 12000 } : undefined, error: task.error ?? (task.status === 'failed' ? { message: 'Mock generation failure' } : undefined) })); return;
+            const resultName = task.request.content.some((item) => item.text?.includes('[mock-download-stall]')) ? 'stalled.mp4' : 'sample.mp4';
+            response.end(JSON.stringify({ id: task.id, status: task.status, content: task.status === 'succeeded' ? { video_url: `http://127.0.0.1:${port}/${resultName}` } : undefined, usage: task.status === 'succeeded' ? { completion_tokens: 12000 } : undefined, error: task.error ?? (task.status === 'failed' ? { message: 'Mock generation failure' } : undefined) })); return;
         }
         response.writeHead(404); response.end();
     } catch (error) { response.writeHead(400); response.end(JSON.stringify({ error: String(error) })); }

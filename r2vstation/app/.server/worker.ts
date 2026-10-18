@@ -5,6 +5,8 @@ import { pipeline } from 'node:stream/promises';
 
 import { z } from 'zod';
 
+import { transfer } from '~/.server/transfer';
+
 const videoOptions = {
     output_format: z.enum(['Transparent WebP', 'Transparent APNG', 'H.264 MP4']).default('Transparent WebP'),
     mp4_background: z.enum(['BB (Blue Background)', 'GB (Green Background)', 'RB (Red Background)']).default('GB (Green Background)'),
@@ -84,7 +86,7 @@ export class WorkerClient {
         // ファイルを直接読む Blob を使い、大きな動画もメモリ使用量を抑えて送信する
         form.set('file', await openAsBlob(filePath), path.basename(filePath));
         if (initialCutout) form.set('initial_cutout', await openAsBlob(initialCutout), path.basename(initialCutout));
-        return workerJobSchema.parse(await (await this.request('/api/jobs', { method: 'POST', body: form, signal })).json());
+        return workerJobSchema.parse(await (await this.request('/api/jobs', { method: 'POST', body: form, signal }, true)).json());
     }
 
     /** 進捗を取得する。
@@ -112,7 +114,7 @@ export class WorkerClient {
      * @param signal サーバー終了の通知
      */
     async download(id: string, name: string, destination: string, signal: AbortSignal): Promise<void> {
-        const response = await this.request(`/api/jobs/${encodeURIComponent(id)}/files/${encodeURIComponent(name)}`, { signal });
+        const response = await this.request(`/api/jobs/${encodeURIComponent(id)}/files/${encodeURIComponent(name)}`, { signal }, true);
         if (!response.body) throw new Error('Worker の結果ファイルが空です。もう一度実行してください。');
         await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), createWriteStream(destination, { flags: 'wx' }), { signal });
     }
@@ -120,12 +122,14 @@ export class WorkerClient {
     /** 接続の失敗と Worker が返した処理の失敗を分けて伝える。
      * @param route API のパス
      * @param init リクエストの指定
+     * @param isTransfer 大きなファイルの転送として、通信の停止だけを期限にするか
      * @returns HTTP 応答
      */
-    private async request(route: string, init: RequestInit = {}): Promise<Response> {
+    private async request(route: string, init: RequestInit = {}, isTransfer = false): Promise<Response> {
         let response: Response;
         try {
-            response = await fetch(this.url.replace(/\/$/, '') + route, { ...init, signal: AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(30000)]) });
+            const url = this.url.replace(/\/$/, '') + route;
+            response = isTransfer ? await transfer(url, init) : await fetch(url, { ...init, signal: AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(30000)]) });
         } catch (error) {
             init.signal?.throwIfAborted();
             throw new Error(offlineMessage, { cause: error });

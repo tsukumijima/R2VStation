@@ -288,8 +288,11 @@ try {
     const expiredPath = path.join(dataDirectory, 'cache/materials', expired.id, 'job.json');
     const expiredJSON = JSON.parse(await readFile(expiredPath, 'utf8')); expiredJSON.updatedAt = new Date(Date.now() - 25 * 3600000).toISOString();
     await writeFile(expiredPath, JSON.stringify(expiredJSON));
-    await waitFor('24h expiry', async () => !(await requestData(materialsRoute)).jobs.some(entry => entry.id === expired.id));
-    passed('discard/cancel/expiry', 'Preview has mask and preview; cancelled and completed jobs discarded; 25h-old unsaved result removed');
+    await delay(1500);
+    assert.ok((await requestData(materialsRoute)).jobs.some(entry => entry.id === expired.id));
+    assert.ok((await stat(path.join(dataDirectory, 'cache/materials', expired.id, expired.files[0].name))).size > 0);
+    await requestData(materialsRoute, { intent: 'discardMaterial', jobID: expired.id });
+    passed('discard/cancel/retention', 'Preview has mask and preview; cancelled and completed jobs discarded; 25h-old unsaved result retained until explicit discard');
 
     await stop(mock);
     const offline = await requestData(materialsRoute);

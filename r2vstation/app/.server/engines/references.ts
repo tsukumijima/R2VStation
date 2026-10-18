@@ -14,34 +14,72 @@ import { identify, readJSON, resolveInside, sameFile, serialize, walk, writeJSON
 import type { Server } from 'node:http';
 import type { Config } from '~/.server/config';
 import type { PreparedReference } from '~/.server/engines/adapter';
-import type { Composition } from '~/.server/schema';
+import type { Composition, FileIdentity } from '~/.server/schema';
 
 const execute = promisify(execFile);
 const durationSchema = z.object({ format: z.object({ duration: z.coerce.number().positive() }) });
 const videoSchema = z.object({ streams: z.array(z.object({
     codec_type: z.string(), codec_name: z.string().optional(), width: z.number().optional(), height: z.number().optional(), avg_frame_rate: z.string().optional(),
 })) });
+type ReferenceCandidate = { filePath: string; size: number; ino?: string; dev?: string; identity?: Promise<FileIdentity> };
+export type ReferenceSearch = { paths: Map<string, Promise<ReferenceCandidate[]>> };
 
 /** 記録された身元から参照の現在地を探し、元ファイルの差し替えを検出する。
  * @param root 作品のルート
  * @param reference 記録された参照
+ * @param search 同じ loader 内で共有する候補と身元の索引
  * @returns 現在の参照と絶対パス
  */
-export async function locateReference(root: string, reference: Composition['references'][number]) {
-    const candidates = [await resolveInside(root, reference.path)];
+export async function locateReference(root: string, reference: Composition['references'][number], search: ReferenceSearch = { paths: new Map() }) {
+    const originalPath = await resolveInside(root, reference.path);
     const copies: { reference: typeof reference; filePath: string }[] = [];
-    // 記録されたパスを最初に確認し、改名や移動の後だけ全体を探す
-    for (let index = 0; index < candidates.length; index++) {
-        const filePath = candidates[index];
+    /** サイズが一致する素材だけを読み、同じ要求内では指紋の計算を再利用する。
+     * @param candidate ファイルの候補
+     * @returns 身元が一致した現在地
+     */
+    const match = async (candidate: ReferenceCandidate) => {
+        const { filePath } = candidate;
         try {
-            const identity = await identify(filePath);
+            if (candidate.size !== reference.identity.size) return;
+            const identity = await (candidate.identity ??= identify(filePath));
             if (identity.fingerprint === reference.identity.fingerprint) {
                 const located = { reference: { ...reference, identity, path: path.relative(root, filePath).split(path.sep).join('/') }, filePath };
                 if (sameFile(identity, reference.identity)) return located;
                 copies.push(located);
             }
         } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-        if (index === 0) candidates.push(...(await walk(root)).filter((item) => item !== filePath));
+    };
+    // 通常の読み出しでは、記録された1ファイルだけを確認する
+    try {
+        const direct = await match({ filePath: originalPath, size: (await stat(originalPath)).size });
+        if (direct) return direct;
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    // 改名先の候補一覧は要求ごとに1回だけ作り、別作品への移動にも同じ索引で追随する
+    if (!search.paths.has(root)) search.paths.set(root, (async () => {
+        const candidates: ReferenceCandidate[] = [];
+        for (const filePath of await walk(root)) {
+            try {
+                const info = await stat(filePath, { bigint: true });
+                candidates.push({ filePath, size: Number(info.size), ino: String(info.ino), dev: String(info.dev) });
+            }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        }
+        return candidates;
+    })());
+    const candidates = await search.paths.get(root)!;
+    // メタデータで ID の一致を先に選び、改名先の1ファイルだけ指紋を計算する
+    const exact = candidates.find((candidate) => candidate.ino === reference.identity.ino && candidate.dev === reference.identity.dev);
+    if (exact) {
+        const located = await match(exact);
+        if (located) return located;
+    }
+    // 元の作品と共有素材を先に探し、無関係な作品のファイルを読む回数を抑える
+    const owner = reference.path.split('/')[0];
+    const prioritized = candidates.filter((candidate) => candidate.filePath !== originalPath && candidate !== exact).sort((left, right) =>
+        Number(![owner, 'Library'].includes(path.relative(root, left.filePath).split(path.sep)[0])) - Number(![owner, 'Library'].includes(path.relative(root, right.filePath).split(path.sep)[0])));
+    for (const candidate of prioritized) {
+        const located = await match(candidate);
+        if (located) return located;
     }
     // 別ボリュームへの移動など、ID が変わった場合は内容が一致する候補が1件のときだけ補完する
     if (copies.length === 1) return copies[0];
