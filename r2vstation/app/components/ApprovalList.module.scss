@@ -35,6 +35,17 @@
         line-height: 1.6;
     }
 
+    &__budget {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 12px;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        line-height: 1.6;
+    }
+
     &__empty {
         padding: 4px 2px 8px;
         color: rgb(var(--text-placeholder));

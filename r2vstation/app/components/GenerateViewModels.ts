@@ -35,6 +35,8 @@ export interface ReferenceItem {
     durationSec?: number | null;
     /** 人が書いた説明文 */
     description?: string;
+    /** ファイルが見つからない (エクスプローラーで消された・動かされた) か */
+    isMissing?: boolean;
 }
 
 /** 参照の上限 (エンジンの能力。設計書 4章の referenceLimits) */
@@ -100,7 +102,8 @@ export interface ModelCapability {
     durations: { min: number; max: number };
     supportsAudio: boolean;
     supportsDraft: boolean;
-    promptMaxChars: number;
+    /** 展開後の文字数の上限 (上限が公表されていないエンジンは null) */
+    promptMaxChars: number | null;
     referenceLimits: ReferenceLimits;
 }
 
@@ -120,15 +123,24 @@ export interface CostEstimate {
     credits: number | null;
     /** 円換算の額 */
     jpy: number;
-    /** 円相場 (1 USD あたりの円) と取得日 (YYYY-MM-DD) */
+    /** 円相場 (1 USD あたりの円) と、相場の日付 (YYYY-MM-DD) */
     fxRate: number | null;
     fxDate: string | null;
+    /** 相場の取得元 (その日に取得した・保存済みの相場・設定の既定値)。円相場を使わない見積もりは null */
+    fxSource: 'api' | 'cache' | 'default' | null;
+    /** 相場を公開 API から取得した日 (YYYY-MM-DD) */
+    fxFetchedOn: string | null;
+    /** 見積もりの注記 (最低課金量が未公表など) */
+    note: string | null;
 }
 
 /** 月の上限と実績 (上限なしなら limitJpy は null) */
 export interface MonthlyBudget {
     limitJpy: number | null;
+    /** 今月の実績額 */
     usedJpy: number;
+    /** 投入済みでまだ完了していない分の見積もり (上限の判定に含める) */
+    committedJpy: number;
 }
 
 
@@ -169,6 +181,8 @@ export interface TakeItem {
     ratio: string;
     duration: number;
     isDraft: boolean;
+    /** 手で置いた動画のテイク (エンジン設定を持たない) か */
+    isManual: boolean;
     /** Rejected フォルダにあるか */
     isRejected: boolean;
     videoUrl: string | null;

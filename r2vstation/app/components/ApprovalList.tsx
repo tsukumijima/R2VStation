@@ -18,7 +18,8 @@ import type { ApprovalItem, MonthlyBudget } from '~/components/GenerateViewModel
 interface ApprovalListProps {
     /** 承認待ちの予約と待ち行列 (待ち行列は並び順のとおり) */
     items: ApprovalItem[];
-    budget: MonthlyBudget;
+    /** 月の利用状況 (分からない画面では null で、上限の判定と表示をしない) */
+    budget: MonthlyBudget | null;
     /** 予約を投入する (投入したことのスナックバーは呼び出し側が出す) */
     onApprove: (takeId: string) => void | Promise<void>;
     /** 予約か待ち行列の1件を取り消す */
@@ -27,6 +28,8 @@ interface ApprovalListProps {
     onReorderQueue: (takeIds: string[]) => void;
     /** 操作できない理由 (サーバー側がまだないときなど)。あれば投入・取り消し・並べ替えを押せなくして理由を出す */
     disabledReason?: string | null;
+    /** 並べ替えできない理由 (全作品の待ち行列が見えない画面など)。あればドラッグを止めて理由を出す */
+    reorderDisabledReason?: string | null;
 }
 
 
@@ -36,8 +39,10 @@ interface ApprovalListProps {
  * 予約は内容と見積もりを見て「約 ¥X で投入」を押す。金額をボタンに書いているので、生成バーと違って1回で投入する。
  * 待ち行列はドラッグで並べ替え、取り消せる。
  */
-export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueue, disabledReason = null }: ApprovalListProps) {
+export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueue, disabledReason = null, reorderDisabledReason = null }: ApprovalListProps) {
     const isDisabled = disabledReason !== null;
+    // 上限の判定には、実績に加えて投入済みでまだ完了していない分の見積もりも含める
+    const spentJpy = budget !== null ? budget.usedJpy + budget.committedJpy : 0;
     const reserved = items.filter(item => item.status === 'reserved');
     // 並べ替えを落とした瞬間に新しい並びを見せるため、待ち行列を手元に写して先に動かす
     const queue = useSignal(items.filter(item => item.status === 'queued'));
@@ -92,6 +97,18 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
                     {disabledReason}。内容と見積もりの確認だけできます。
                 </p>
             )}
+            {/* 今月の利用状況 (承認するかを決める材料) */}
+            {budget !== null && (
+                <p className={styles['approval-list__budget']}>
+                    <Icon icon="solar:wallet-money-linear" width="16" className="shrink-0" />
+                    <span>
+                        今月の実績 ¥{formatJpy(budget.usedJpy)}・投入済み ¥{formatJpy(budget.committedJpy)}
+                        {budget.limitJpy !== null
+                            ? ` / 上限 ¥${formatJpy(budget.limitJpy)} (残り ¥${formatJpy(Math.max(0, budget.limitJpy - spentJpy))})`
+                            : ' (上限なし)'}
+                    </span>
+                </p>
+            )}
             <section>
                 <h2 className={styles['approval-list__heading']}>
                     <Icon icon="solar:checklist-minimalistic-linear" width="18" />
@@ -100,7 +117,7 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
                 </h2>
                 {reserved.length === 0 && <p className={styles['approval-list__empty']}>承認待ちの予約はありません。AI からの生成の予約はここに届きます。</p>}
                 {reserved.map((item) => {
-                    const isOverBudget = budget.limitJpy !== null && budget.usedJpy + item.estimateJpy > budget.limitJpy;
+                    const isOverBudget = item.estimateJpy > 0 && budget !== null && budget.limitJpy !== null && spentJpy + item.estimateJpy > budget.limitJpy;
                     return (
                         <article key={item.takeId} className={styles['approval-item']}>
                             <ApprovalSummary item={item} />
@@ -110,7 +127,7 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
                                 </Button>
                                 <Tooltip
                                     isDisabled={isOverBudget === false}
-                                    content={`今月の上限 ¥${formatJpy(budget.limitJpy ?? 0)} を超えるため投入できません (今月の利用 ¥${formatJpy(budget.usedJpy)})`}
+                                    content={`今月の上限 ¥${formatJpy(budget?.limitJpy ?? 0)} を超えるため投入できません (実績 ¥${formatJpy(budget?.usedJpy ?? 0)}・投入済み ¥${formatJpy(budget?.committedJpy ?? 0)})`}
                                 >
                                     {/* 押せないボタンでもツールチップを出せるように包む */}
                                     <span>
@@ -138,11 +155,12 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
                     待ち行列
                     <span className={styles['approval-list__count']}>{queue.value.length}</span>
                 </h2>
+                {queue.value.length > 1 && reorderDisabledReason !== null && <p className={styles['approval-list__empty']}>{reorderDisabledReason}</p>}
                 {queue.value.length === 0 && <p className={styles['approval-list__empty']}>待ち行列は空です。Unlimited の枠が埋まっているときに生成したものがここに並びます。</p>}
                 <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
                     <SortableContext items={queue.value.map(item => item.takeId)} strategy={verticalListSortingStrategy}>
                         {queue.value.map((item, index) => (
-                            <QueueRow key={item.takeId} item={item} position={index + 1} isDisabled={isDisabled} onCancel={() => onCancel(item.takeId)} />
+                            <QueueRow key={item.takeId} item={item} position={index + 1} isDisabled={isDisabled} isReorderable={reorderDisabledReason === null} onCancel={() => onCancel(item.takeId)} />
                         ))}
                     </SortableContext>
                 </DndContext>
@@ -177,8 +195,8 @@ function ApprovalSummary({ item }: { item: ApprovalItem }) {
 /**
  * 待ち行列の1件 (ドラッグで並べ替える)
  */
-function QueueRow({ item, position, isDisabled, onCancel }: { item: ApprovalItem; position: number; isDisabled: boolean; onCancel: () => void }) {
-    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.takeId, disabled: isDisabled });
+function QueueRow({ item, position, isDisabled, isReorderable, onCancel }: { item: ApprovalItem; position: number; isDisabled: boolean; isReorderable: boolean; onCancel: () => void }) {
+    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.takeId, disabled: isDisabled || isReorderable === false });
     return (
         <article
             ref={setNodeRef}

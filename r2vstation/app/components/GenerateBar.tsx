@@ -20,6 +20,8 @@ interface GenerateBarProps {
     budget: MonthlyBudget;
     /** 生成を押せない理由 (参照の上限超過・文字数の超過など)。空なら押せる */
     blockedReasons: string[];
+    /** 見積もりを待っているか (false で見積もりが null なら、見積もれないことを出す) */
+    isEstimatePending: boolean;
     /** 投入する。結果のスナックバーは呼び出し側が出す */
     onGenerate: () => void | Promise<void>;
 }
@@ -66,7 +68,7 @@ export function normalizeEngineSettings(engines: readonly EngineOption[], settin
  *
  * 選べるものはエンジンとモデルの能力から決める。課金のあるエンジンは生成ボタンが2段階になる。
  */
-export function GenerateBar({ engines, value, onChange, estimate, budget, blockedReasons, onGenerate }: GenerateBarProps) {
+export function GenerateBar({ engines, value, onChange, estimate, budget, blockedReasons, isEstimatePending, onGenerate }: GenerateBarProps) {
     const { engine, model } = findCapability(engines, value);
 
     /**
@@ -78,20 +80,29 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
 
     // 月の上限を超える投入は押せなくする (サーバーの action も拒否する)
     const reasons = [...blockedReasons];
-    if (budget.limitJpy !== null && estimate !== null && budget.usedJpy + estimate.jpy > budget.limitJpy) {
-        reasons.push(`今月の上限 ¥${formatJpy(budget.limitJpy)} を超えるため生成できません (今月の利用 ¥${formatJpy(budget.usedJpy)})`);
+    // 上限の判定には、実績に加えて投入済みでまだ完了していない分の見積もりも含める
+    const spentJpy = budget.usedJpy + budget.committedJpy;
+    if (engine.isBillable === true && budget.limitJpy !== null && estimate !== null && spentJpy + estimate.jpy > budget.limitJpy) {
+        reasons.push(`今月の上限 ¥${formatJpy(budget.limitJpy)} を超えるため生成できません (実績 ¥${formatJpy(budget.usedJpy)}・投入済み ¥${formatJpy(budget.committedJpy)})`);
     }
     const durations = Array.from({ length: model.durations.max - model.durations.min + 1 }, (_, index) => model.durations.min + index);
     const estimateText = estimate === null
-        ? '計算中'
-        : estimate.credits !== null ? `${estimate.credits.toLocaleString('ja-JP')} クレジット / 約 ¥${formatJpy(estimate.jpy)}` : `約 ¥${formatJpy(estimate.jpy)}`;
+        ? (isEstimatePending === true ? '計算中' : '見積もれません')
+        : engine.isBillable === false
+            ? '追加の料金なし'
+            : estimate.credits !== null ? `${estimate.credits.toLocaleString('ja-JP')} クレジット / 約 ¥${formatJpy(estimate.jpy)}` : `約 ¥${formatJpy(estimate.jpy)}`;
     const estimateTooltip = [
         estimate === null
-            ? '見積もりを計算しています'
-            : estimate.fxRate !== null && estimate.fxDate !== null
-                ? `1 USD = ${estimate.fxRate.toFixed(2)} 円 (${dayjs(estimate.fxDate).format('YYYY/M/D')} に取得した相場)`
-                : '円相場を使わない見積もりです',
-        budget.limitJpy !== null ? `今月の利用 ¥${formatJpy(budget.usedJpy)} / 上限 ¥${formatJpy(budget.limitJpy)}` : `今月の利用 ¥${formatJpy(budget.usedJpy)} (上限なし)`,
+            ? (isEstimatePending === true ? '見積もりを計算しています' : '入力を直すと見積もりを出します')
+            : engine.isBillable === false
+                ? 'Unlimited の枠で生成するので、追加の料金はかかりません'
+                : estimate.fxSource === 'default' || estimate.fxDate === null || estimate.fxDate === ''
+                    ? `相場を取得できないため、設定の既定値 1 USD = ${estimate.fxRate?.toFixed(2) ?? '-'} 円で換算しています`
+                    : `1 USD = ${estimate.fxRate?.toFixed(2) ?? '-'} 円 (${dayjs(estimate.fxDate).format('YYYY/M/D')} の相場${estimate.fxFetchedOn !== null ? `、${dayjs(estimate.fxFetchedOn).format('YYYY/M/D')} に取得` : ''})`,
+        ...(estimate?.note !== null && estimate?.note !== undefined && estimate.note !== '' && engine.isBillable === true ? [estimate.note] : []),
+        budget.limitJpy !== null
+            ? `今月の実績 ¥${formatJpy(budget.usedJpy)}・投入済み ¥${formatJpy(budget.committedJpy)} / 上限 ¥${formatJpy(budget.limitJpy)}`
+            : `今月の実績 ¥${formatJpy(budget.usedJpy)}・投入済み ¥${formatJpy(budget.committedJpy)} (上限なし)`,
     ];
 
     return (
@@ -100,7 +111,8 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
             {reasons.length > 0 && (
                 <div className={styles['generate-bar__blocked']} role="status">
                     <Icon icon="solar:danger-triangle-linear" width="16" className="mt-0.5 shrink-0" />
-                    <span>{reasons.join('。')}。</span>
+                    {/* サーバーの理由は句点で終わるので、そろえてからつなぐ */}
+                    <span>{reasons.map(reason => reason.replace(/。$/, '')).join('。')}。</span>
                 </div>
             )}
             <div className={`${styles['generate-bar__settings']} scrollbar-none`}>

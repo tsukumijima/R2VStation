@@ -109,13 +109,20 @@
         white-space: nowrap;
     }
 
+    // 日時・テイク数・生成中の印を1行に保ち、狭い列では末尾から隠す
     &__item-meta {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
+        overflow: hidden;
         color: rgb(var(--text-placeholder));
         font-size: 12px;
         line-height: 1.5;
+        white-space: nowrap;
+
+        > * {
+            flex-shrink: 0;
+        }
     }
 
     &__item-active {

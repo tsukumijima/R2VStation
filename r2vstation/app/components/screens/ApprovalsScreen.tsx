@@ -2,24 +2,54 @@ import { useLoaderData, useNavigate } from 'react-router';
 
 import { ApprovalList } from '~/components/ApprovalList';
 import { ScreenHeader } from '~/components/screens/ScreenHeader';
-import { APPROVAL_NOT_CONNECTED_REASON, toApprovalItem } from '~/components/screens/viewModels';
+import { toApprovalItem, toMonthlyBudget } from '~/components/screens/viewModels';
+import { showSnackbar } from '~/contexts/snackbar';
+import { useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
 
 import type { ApprovalsLoaderData } from '~/routes/approvals';
 
 
 /**
+ * テイク番号を「Take03」の形にする
+ *
+ * @param number テイク番号
+ * @returns 表示名
+ */
+function takeName(number: number): string {
+    return `Take${String(number).padStart(2, '0')}`;
+}
+
+
+/**
  * 全作品の承認待ちの予約と待ち行列
  *
- * 投入・取り消し・並べ替えは、承認と待ち行列のサーバー側ができたらここでつなぐ。それまでは内容と見積もりの確認だけできる。
+ * 予約は内容と見積もりを見て投入し、待ち行列はドラッグで並べ替え、どちらも投入前なら取り消せる。
+ * 今月の利用状況 (実績・投入済み・上限) を上端に出す。
  */
 export function ApprovalsScreen() {
     const data = useLoaderData() as ApprovalsLoaderData;
     const navigate = useNavigate();
+    const operation = useOperation();
     useRevalidateOnChanges();
 
     // loader は作品とセッションの名前を返さないので、名前は空のまま渡す (テイク番号を見出しにする)
-    const items = [...data.reserved, ...data.queued].map(entry => toApprovalItem(entry.take, { projectName: '', sessionName: '' }));
+    const entries = [...data.reserved, ...data.queued];
+    const items = entries.map(entry => toApprovalItem(entry.take, { projectName: '', sessionName: '' }));
+
+    /**
+     * 失敗した操作の理由を出す
+     *
+     * @param result action の結果
+     * @returns 成功していれば true
+     */
+    const isSucceeded = (result: Awaited<ReturnType<typeof operation.run>>): boolean => {
+        if (result.ok === false) {
+            void showSnackbar('error', result.error);
+            return false;
+        }
+        return true;
+    };
 
     return (
         <div className="flex h-dvh flex-col">
@@ -27,11 +57,40 @@ export function ApprovalsScreen() {
             <main className="mx-auto min-h-0 w-full max-w-3xl flex-1">
                 <ApprovalList
                     items={items}
-                    budget={{ limitJpy: null, usedJpy: 0 }}
-                    disabledReason={APPROVAL_NOT_CONNECTED_REASON}
-                    onApprove={() => undefined}
-                    onCancel={() => undefined}
-                    onReorderQueue={() => undefined}
+                    budget={toMonthlyBudget(data.monthlyUsage)}
+                    onApprove={async (takeId) => {
+                        const entry = entries.find(item => item.take.id === takeId);
+                        if (entry === undefined) {
+                            return;
+                        }
+                        // 予約したときの見積もりで承認する (金額が変わっていればサーバーが理由付きで断る)
+                        const result = await operation.run({
+                            intent: 'approveReservation',
+                            projectID: entry.projectID,
+                            sessionID: entry.sessionID,
+                            takeID: takeId,
+                            approvedEstimateJpy: entry.take.cost?.estimatedJpy ?? 0,
+                        });
+                        if (isSucceeded(result) === true) {
+                            void showSnackbar('success', `${takeName(entry.take.number)} の投入を承認しました。待ち行列で順番が来たら投入します。`);
+                        }
+                    }}
+                    onCancel={async (takeId) => {
+                        const entry = entries.find(item => item.take.id === takeId);
+                        if (entry === undefined) {
+                            return;
+                        }
+                        const result = await operation.run({ intent: 'cancelGeneration', projectID: entry.projectID, sessionID: entry.sessionID, takeID: takeId });
+                        if (isSucceeded(result) === true) {
+                            void showSnackbar('success', `${takeName(entry.take.number)} を取り消しました。生成はされず、料金もかかりません。`);
+                        }
+                    }}
+                    onReorderQueue={async (takeIds) => {
+                        const result = await operation.run({ intent: 'reorderQueue', takeIDs: takeIds });
+                        if (isSucceeded(result) === true) {
+                            void showSnackbar('success', '待ち行列の順番を変えました。上から順に投入します。');
+                        }
+                    }}
                 />
             </main>
         </div>

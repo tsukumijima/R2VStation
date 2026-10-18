@@ -2,10 +2,12 @@ import { basename } from '~/utils/PromptDoc';
 
 import type {
     ApprovalItem,
+    CostEstimate,
     EngineId,
     EngineOption,
     ModelCapability,
     ModelId,
+    MonthlyBudget,
     PromptBlockItem,
     ReferenceItem,
     ReferenceKind,
@@ -13,6 +15,7 @@ import type {
     TakeItem,
 } from '~/components/GenerateViewModels';
 import type { ProjectLoaderData } from '~/routes/projects.$projectId._index';
+import type { SessionLoaderData } from '~/routes/projects.$projectId.sessions.$sessionId';
 
 
 /**
@@ -24,73 +27,77 @@ export type TakeView = SessionView['takes'][number];
 export type DraftReference = SessionView['draft']['references'][number];
 export type ReferenceView = ProjectLoaderData['references'][number];
 export type BlockView = ProjectLoaderData['blocks'][number];
+export type GenerationData = SessionLoaderData['generation'];
+export type GenerationEstimate = NonNullable<GenerationData['estimate']>;
+type EstimateCost = GenerationEstimate['cost'];
 
-/** 生成をまだサーバーへつないでいない間に、生成ボタンの下に出す理由 */
-export const GENERATION_NOT_CONNECTED_REASON = '生成の機能はまだつながっていません';
+/** エンジンの表示名 */
+const ENGINE_LABELS: Record<EngineId, string> = {
+    'modelark': 'ModelArk',
+    'runway-unlimited': 'Runway Unlimited',
+    'runway-credits': 'Runway クレジット',
+};
 
-/** 承認と待ち行列の操作をまだサーバーへつないでいない間の理由 */
-export const APPROVAL_NOT_CONNECTED_REASON = '承認と待ち行列の操作はまだつながっていません';
+/** 選択肢に並べるエンジンの順 */
+const ENGINE_ORDER: EngineId[] = ['modelark', 'runway-unlimited', 'runway-credits'];
 
 
-// ***** エンジンとモデル *****
-
-/** 2.0 互換に絞った参照の上限 (追補のメンテナの決定) */
-const REFERENCE_LIMITS = { image: 9, video: 3, audio: 3, total: 15, videoTotalSec: 15, audioTotalSec: 15 };
+// ***** エンジンと見積もり *****
 
 /**
- * モデルの能力を作る
+ * サーバーの能力の表を、生成バーのエンジンの選択肢にまとめる
  *
- * @param model モデル
- * @param label 表示名
- * @param resolutions 選べる解像度
- * @param supportsDraft Draft に対応するか
- * @returns 能力
+ * @param capabilities loader が返すエンジンとモデルの組ごとの能力
+ * @returns エンジンごとの選択肢 (Unlimited だけが追加の料金なし)
  */
-function capability(model: ModelId, label: string, resolutions: string[], supportsDraft: boolean): ModelCapability {
+export function toEngineOptions(capabilities: GenerationData['capabilities']): EngineOption[] {
+    return ENGINE_ORDER
+        .map(engineId => ({
+            engineId,
+            label: ENGINE_LABELS[engineId],
+            isBillable: engineId !== 'runway-unlimited',
+            models: capabilities.filter(entry => entry.engineId === engineId).map((entry): ModelCapability => ({
+                model: entry.model,
+                label: modelLabel(entry.model),
+                resolutions: entry.resolutions,
+                ratios: entry.ratios,
+                durations: entry.durations,
+                supportsAudio: entry.supportsAudio,
+                supportsDraft: entry.supportsDraft,
+                promptMaxChars: entry.promptMaxChars,
+                referenceLimits: entry.referenceLimits,
+            })),
+        }))
+        .filter(engine => engine.models.length > 0);
+}
+
+/**
+ * サーバーの見積もりを、生成バーの見積もりの形にする
+ *
+ * @param cost テイクに保存する形の見積もり
+ * @returns 生成バーの見積もり
+ */
+export function toCostEstimate(cost: EstimateCost): CostEstimate {
     return {
-        model,
-        label,
-        resolutions,
-        ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
-        durations: { min: 4, max: 15 },
-        supportsAudio: model !== 'h3',
-        supportsDraft,
-        promptMaxChars: 3500,
-        referenceLimits: REFERENCE_LIMITS,
+        credits: cost.credits ?? null,
+        jpy: cost.estimatedJpy,
+        fxRate: cost.fxRate,
+        fxDate: cost.fxDate,
+        fxSource: cost.fxSource ?? null,
+        fxFetchedOn: cost.fxFetchedOn ?? null,
+        note: cost.note ?? null,
     };
 }
 
 /**
- * エンジンとモデルの選択肢と能力
+ * 月の利用状況を部品の形にする
  *
- * 生成エンジンのサーバー側 (アダプタの capabilities) ができたら、loader から受け取る値に置き換える差し込み口。
- * それまでは追補の料金表と枠の規則から作った値を画面側で持つ。
+ * @param usage loader の月の利用状況
+ * @returns 部品の形
  */
-export const ENGINE_OPTIONS: EngineOption[] = [
-    {
-        engineId: 'modelark',
-        label: 'ModelArk',
-        isBillable: true,
-        models: [capability('seedance-2.5', 'Seedance 2.5', ['480p', '720p', '1080p'], true), capability('seedance-2.0', 'Seedance 2.0', ['480p', '720p', '1080p'], false)],
-    },
-    {
-        engineId: 'runway-unlimited',
-        label: 'Runway Unlimited',
-        isBillable: false,
-        // Unlimited の枠では 2.0 の 1080p を使えない
-        models: [capability('seedance-2.5', 'Seedance 2.5', ['480p', '720p', '1080p'], true), capability('seedance-2.0', 'Seedance 2.0', ['480p', '720p'], false)],
-    },
-    {
-        engineId: 'runway-credits',
-        label: 'Runway クレジット',
-        isBillable: true,
-        models: [
-            capability('seedance-2.5', 'Seedance 2.5', ['480p', '720p', '1080p'], true),
-            capability('seedance-2.0', 'Seedance 2.0', ['480p', '720p', '1080p'], false),
-            capability('h3', 'H3', ['768p', '2K'], false),
-        ],
-    },
-];
+export function toMonthlyBudget(usage: GenerationData['monthlyUsage']): MonthlyBudget {
+    return { limitJpy: usage.monthlyLimitJpy, usedJpy: usage.actualJpy, committedJpy: usage.committedJpy };
+}
 
 /**
  * エンジンの表示名を返す
@@ -99,7 +106,7 @@ export const ENGINE_OPTIONS: EngineOption[] = [
  * @returns 表示名
  */
 export function engineLabel(engineId: EngineId): string {
-    return ENGINE_OPTIONS.find(engine => engine.engineId === engineId)?.label ?? engineId;
+    return ENGINE_LABELS[engineId];
 }
 
 /**
@@ -150,6 +157,8 @@ export function toReferenceItem(reference: DraftReference, catalog: readonly Ref
         previewUrl: thumbnailUrl,
         durationSec: null,
         description: found?.description ?? '',
+        // 作品と Library のファイルの一覧にない参照は、消されたか動かされたもの
+        isMissing: found === undefined,
     };
 }
 
@@ -218,17 +227,20 @@ export function toSessionItem(session: SessionView): SessionItem {
  * @returns 部品の形
  */
 export function toTakeItem(take: TakeView, takes: readonly TakeView[]): TakeItem {
+    // 手で置いた動画のテイクはエンジン設定を持たないので、設定の項目は空にして「手動で追加」と出す
+    const engine = take.engine as TakeView['engine'] | undefined;
     return {
         takeId: take.id,
         number: take.number,
         version: take.version,
         status: take.status === 'deleted' ? 'failed' : take.status,
-        modelLabel: modelLabel(take.engine.model),
-        engineLabel: engineLabel(take.engine.engineId),
-        resolution: take.engine.resolution,
-        ratio: take.engine.ratio,
-        duration: take.engine.duration,
-        isDraft: take.engine.draft,
+        modelLabel: engine !== undefined ? modelLabel(engine.model) : '',
+        engineLabel: engine !== undefined ? engineLabel(engine.engineId) : '手動で追加',
+        resolution: engine?.resolution ?? '',
+        ratio: engine?.ratio ?? '',
+        duration: engine?.duration ?? 0,
+        isDraft: engine?.draft ?? false,
+        isManual: engine === undefined,
         isRejected: take.isRejected,
         videoUrl: take.path !== undefined ? mediaUrl('files', take.path) : null,
         thumbnailUrl: take.path !== undefined ? mediaUrl('thumbnails', take.path) : null,
@@ -251,21 +263,24 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[]): TakeItem
  * @returns 一覧の1件
  */
 export function toApprovalItem(take: TakeView | (Omit<TakeView, 'isRejected'> & { isRejected?: boolean }), names: { projectName: string; sessionName: string }): ApprovalItem {
+    const engine = take.engine as TakeView['engine'] | undefined;
     return {
         takeId: take.id,
         status: take.status === 'queued' ? 'queued' : 'reserved',
         projectName: names.projectName,
         sessionName: names.sessionName,
         takeNumber: take.number,
-        engineLabel: engineLabel(take.engine.engineId),
-        modelLabel: modelLabel(take.engine.model),
-        resolution: take.engine.resolution,
-        ratio: take.engine.ratio,
-        duration: take.engine.duration,
-        isDraft: take.engine.draft,
+        // 承認待ちと待ち行列は生成のテイクなので、エンジン設定がある前提で読む (ないときは空にする)
+        engineLabel: engine !== undefined ? engineLabel(engine.engineId) : '手動で追加',
+        modelLabel: engine !== undefined ? modelLabel(engine.model) : '',
+        resolution: engine?.resolution ?? '',
+        ratio: engine?.ratio ?? '',
+        duration: engine?.duration ?? 0,
+        isDraft: engine?.draft ?? false,
         promptExcerpt: take.sentPrompt ?? '',
         estimateJpy: take.cost?.estimatedJpy ?? take.approval?.estimateJpy ?? 0,
-        via: take.approval?.via ?? 'mcp',
+        // 画面からは予約を作らないので、承認待ちは AI (MCP) からの予約、待ち行列は承認の記録どおり (Unlimited は記録なしで画面から)
+        via: take.status === 'reserved' ? 'mcp' : take.approval?.via ?? 'ui',
         createdAt: take.createdAt,
     };
 }

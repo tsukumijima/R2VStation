@@ -518,7 +518,10 @@ function TakePreview({ take, mode, now, onModeChange, onSwipe, onOpenMenu, onOpe
                         <span className="font-bold">{takeName(take)}</span>
                         <span className="text-app-light">{take.modelLabel}</span>
                         <span className={styles['take-preview__meta']}>
-                            {take.engineLabel} · {take.resolution} · {take.ratio} · {take.duration}s · v{take.version}
+                            {/* 手で置いた動画は生成の設定を持たないので、そのことだけを出す */}
+                            {take.isManual === true
+                                ? take.engineLabel
+                                : `${take.engineLabel} · ${take.resolution} · ${take.ratio} · ${take.duration}s · v${take.version}`}
                             {take.isDraft === true && ' · Draft'}
                             {take.draftOfNumber !== null && ` · Take${String(take.draftOfNumber).padStart(2, '0')} の本生成`}
                         </span>

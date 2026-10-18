@@ -51,8 +51,8 @@ interface PromptEditorProps {
     references: ReferenceItem[];
     /** 定型文ブロックの一覧 */
     blocks: PromptBlockItem[];
-    /** いまのエンジンの文字数の上限 */
-    maxChars: number;
+    /** いまのエンジンの文字数の上限 (上限が公表されていないエンジンは null で、文字数だけを出す) */
+    maxChars: number | null;
     /** 選択範囲から定型文ブロックを作る。作ったブロックの id を返す (失敗したら null) */
     onCreateBlock: (block: { name: string; content: { paragraphs: BlockInline[][] } }) => Promise<string | null>;
     /** 定型文ブロックの元を更新する */
@@ -244,7 +244,7 @@ export function PromptEditor({
         }
     };
 
-    const isOverLimit = charCount.value > maxChars;
+    const isOverLimit = maxChars !== null && charCount.value > maxChars;
 
     return (
         <div className={styles['prompt-editor']}>
@@ -283,7 +283,7 @@ export function PromptEditor({
                 </Dropdown>
                 <Tooltip content="送信時の文字数 (チップを「@Image 1」に、定型文ブロックを中身に展開した後)" placement="top-end">
                     <span className={[styles['prompt-editor__count'], isOverLimit === true ? styles['prompt-editor__count--over'] : ''].join(' ')}>
-                        {charCount.value.toLocaleString('ja-JP')}/{maxChars.toLocaleString('ja-JP')}
+                        {charCount.value.toLocaleString('ja-JP')}{maxChars !== null && `/${maxChars.toLocaleString('ja-JP')}`}
                     </span>
                 </Tooltip>
             </div>

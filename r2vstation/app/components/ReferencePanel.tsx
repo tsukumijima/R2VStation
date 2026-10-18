@@ -336,7 +336,13 @@ function ReferenceTile({ reference, label, onInsert, onOpenMenu }: ReferenceTile
                 onOpenMenu({ x: event.clientX, y: event.clientY });
             }}
         >
-            {reference.thumbnailUrl !== null ? (
+            {/* ファイルが見つからない参照は、縮小画像を取りに行かずにそのことを出す */}
+            {reference.isMissing === true ? (
+                <div className={`${styles['reference-tile__placeholder']} text-warning`}>
+                    <Icon icon="solar:link-broken-linear" width="26" />
+                    <span className={styles['reference-tile__name']}>見つかりません</span>
+                </div>
+            ) : reference.thumbnailUrl !== null ? (
                 <img src={reference.thumbnailUrl} alt="" draggable={false} className={styles['reference-tile__image']} />
             ) : (
                 <div className={styles['reference-tile__placeholder']}>

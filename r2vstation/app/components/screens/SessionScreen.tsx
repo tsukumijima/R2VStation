@@ -11,12 +11,13 @@ import { PromptEditor } from '~/components/PromptEditor';
 import { ReferencePanel } from '~/components/ReferencePanel';
 import { ReferencePickerModal } from '~/components/ReferencePickerModal';
 import {
-    APPROVAL_NOT_CONNECTED_REASON,
-    ENGINE_OPTIONS,
-    GENERATION_NOT_CONNECTED_REASON,
+    engineLabel,
     toApprovalItem,
     toBlockItem,
     toCatalogItem,
+    toCostEstimate,
+    toEngineOptions,
+    toMonthlyBudget,
     toReferenceItem,
     toSessionItem,
     toTakeItem,
@@ -30,7 +31,7 @@ import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
 import { useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
 import { describeUploadDestination } from '~/stores/uploadDestination';
-import { expandPromptDoc, getReferenceLimitProblems } from '~/utils/PromptDoc';
+import { expandPromptDoc, formatJpy, getReferenceLimitProblems } from '~/utils/PromptDoc';
 import { stableStringify } from '~/utils/stableStringify';
 import { createUUID } from '~/utils/uuid';
 
@@ -38,14 +39,14 @@ import type { ReactNode } from 'react';
 import type { MobileTab } from '~/components/AppShell';
 import type { BlockInline, EngineSettings, PromptDoc, RatingAxis, RatingValue, ReferenceItem, TakeItem } from '~/components/GenerateViewModels';
 import type { PromptEditorHandle } from '~/components/PromptEditor';
-import type { DraftReference, ReferenceView, SessionView, TakeView } from '~/components/screens/viewModels';
+import type { DraftReference, GenerationData, GenerationEstimate, ReferenceView, SessionView, TakeView } from '~/components/screens/viewModels';
 import type { OperationResult } from '~/hooks/useOperation';
 import type { ProjectLoaderData } from '~/routes/projects.$projectId._index';
 import type { UploadDestination } from '~/stores/uploadDestination';
 
 
 /** 作品のホーム・セッション・テイクの route が受け取る loader のデータ */
-type SessionScreenData = ProjectLoaderData & { session?: SessionView; take?: TakeView };
+type SessionScreenData = ProjectLoaderData & { session?: SessionView; take?: TakeView; generation?: GenerationData };
 type Composition = SessionView['draft'];
 
 /** プロンプトを打っている間、下書きの保存を待つ時間 (ミリ秒) */
@@ -99,10 +100,49 @@ export function SessionScreen() {
     const projectPath = `/projects/${projectId}`;
     // 新しく作ったセッションが上に来るよう、作成日時の新しい順に並べる
     const sessions = [...data.sessions].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-    const pendingTakes = data.sessions.flatMap(session => session.takes
-        .filter(take => take.status === 'reserved' || take.status === 'queued')
-        .map(take => toApprovalItem(take, { projectName: data.project.name, sessionName: session.name })));
+    // この作品の承認待ちと待ち行列 (待ち行列は投入の順に並べる)
+    const pendingEntries = data.sessions
+        .flatMap(session => session.takes
+            .filter(take => take.status === 'reserved' || take.status === 'queued')
+            .map(take => ({ sessionId: session.id, take, item: toApprovalItem(take, { projectName: data.project.name, sessionName: session.name }) })))
+        .sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? ''));
+    const pendingTakes = pendingEntries.map(entry => entry.item);
     const approvalCount = pendingTakes.filter(item => item.status === 'reserved').length;
+    const approvalOperation = useOperation();
+
+    /**
+     * 承認待ちの予約を、予約したときの見積もりで投入する
+     *
+     * @param takeId 予約のテイク
+     */
+    const approveReservation = async (takeId: string) => {
+        const entry = pendingEntries.find(item => item.take.id === takeId);
+        if (entry === undefined) {
+            return;
+        }
+        const result = await approvalOperation.run({
+            intent: 'approveReservation', projectID: projectId, sessionID: entry.sessionId, takeID: takeId, approvedEstimateJpy: entry.item.estimateJpy,
+        });
+        if (reportFailure(result) === true) {
+            void showSnackbar('success', `${takeName(entry.take.number)} の投入を承認しました。待ち行列で順番が来たら投入します。`);
+        }
+    };
+
+    /**
+     * 投入前の予約か待ち行列の1件を取り消す
+     *
+     * @param takeId 取り消すテイク
+     */
+    const cancelGeneration = async (takeId: string) => {
+        const entry = pendingEntries.find(item => item.take.id === takeId);
+        if (entry === undefined) {
+            return;
+        }
+        const result = await approvalOperation.run({ intent: 'cancelGeneration', projectID: projectId, sessionID: entry.sessionId, takeID: takeId });
+        if (reportFailure(result) === true) {
+            void showSnackbar('success', `${takeName(entry.take.number)} を取り消しました。生成はされず、料金もかかりません。`);
+        }
+    };
 
     /**
      * 新しいセッションを作って開く
@@ -163,10 +203,11 @@ export function SessionScreen() {
     const approvalPane = (
         <ApprovalList
             items={pendingTakes}
-            budget={{ limitJpy: null, usedJpy: 0 }}
-            disabledReason={APPROVAL_NOT_CONNECTED_REASON}
-            onApprove={() => undefined}
-            onCancel={() => undefined}
+            budget={data.generation !== undefined ? toMonthlyBudget(data.generation.monthlyUsage) : null}
+            // 待ち行列は全作品で1本なので、この作品の分だけが見えるここでは並べ替えない
+            reorderDisabledReason="待ち行列の並べ替えは、全作品の待ち行列が見える承認待ちの画面で行えます。"
+            onApprove={approveReservation}
+            onCancel={cancelGeneration}
             onReorderQueue={() => undefined}
         />
     );
@@ -312,6 +353,8 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, mobi
     const draftOperation = useOperation();
     const takeOperation = useOperation();
     const blockOperation = useOperation();
+    const generationOperation = useOperation();
+    const finalizeEstimateOperation = useOperation();
     const referenceOperation = useOperation();
     const libraryOperation = useOperation('/library');
     const editorHandleRef = useRef<PromptEditorHandle | null>(null);
@@ -322,6 +365,8 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, mobi
     // 評価・不採用を押した直後に見た目を先に変えるための上書き (読み直したら捨てる)
     const takeOverrides = useSignal<ReadonlyMap<string, Partial<TakeItem>>>(new Map());
     const currentTakeId = useSignal<string | null>(data.take?.id ?? null);
+    // 下書きのテイクごとの本生成の見積もり (選んだときに1回だけ問い合わせる)
+    const finalizeQuotes = useSignal<ReadonlyMap<string, GenerationEstimate | null>>(new Map());
 
     const saveTimerRef = useRef<number | null>(null);
     const isSavingRef = useRef(false);
@@ -426,7 +471,9 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, mobi
     const catalog = data.references as ReferenceView[];
     // 説明文は loader の参照の一覧から引くので、読み直すたびに作り直す
     const references = draft.value.references.map(reference => toReferenceItem(reference, catalog));
-    const { model } = findCapability(ENGINE_OPTIONS, draft.value.engine as EngineSettings);
+    const generation = data.generation;
+    const engines = generation !== undefined ? toEngineOptions(generation.capabilities) : [];
+    const { engine: engineOption, model } = findCapability(engines, draft.value.engine as EngineSettings);
     const characters = [...new Set(catalog
         .map(reference => /^Library\/Characters\/([^/]+)\//.exec(reference.path)?.[1])
         .filter((name): name is string => name !== undefined))];
@@ -509,12 +556,81 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, mobi
 
     const limitProblems = getReferenceLimitProblems(references, model.referenceLimits);
     const promptLength = expandPromptDoc(draft.value.prompt as PromptDoc, references, blocks).length;
-    // 生成の機能をつなぐときは、ここの理由を外し、見積もりと onGenerate を差し込む
+    const isOverPromptLimit = model.promptMaxChars !== null && promptLength > model.promptMaxChars;
+    // 見積もりは保存済みの下書きで loader が作るので、手元の変更が保存されて読み直されるまでは「計算中」にする
+    const isDraftSaved = stableStringify(draft.value) === stableStringify(session.draft);
+    const quote = isDraftSaved === true ? generation?.estimate ?? null : null;
     const blockedReasons = [
         ...limitProblems,
-        ...(promptLength > model.promptMaxChars ? [`プロンプトが ${promptLength - model.promptMaxChars} 文字多すぎます`] : []),
-        GENERATION_NOT_CONNECTED_REASON,
+        ...(isOverPromptLimit === true ? [`プロンプトが ${promptLength - (model.promptMaxChars ?? 0)} 文字多すぎます`] : []),
+        // 手元で分かる問題がないときだけ、サーバーが見積もれなかった理由 (参照のファイルが見つからないなど) を出す
+        ...(limitProblems.length === 0 && isOverPromptLimit === false && isDraftSaved === true && generation?.estimateError !== undefined ? [generation.estimateError] : []),
     ];
+
+    /**
+     * いまの下書きを、画面に出している見積もりの金額で投入する
+     */
+    const generate = async () => {
+        if (quote === null) {
+            return;
+        }
+        const result = await generationOperation.run<TakeView>({ intent: 'generate', composition: draft.value, approvedEstimateJpy: quote.cost.estimatedJpy });
+        if (reportFailure(result) === false) {
+            return;
+        }
+        const take = result.result;
+        selectTake(take.id);
+        void showSnackbar('success', queuedMessage(take, quote.cost.estimatedJpy));
+    };
+
+    /**
+     * 待ち行列に積んだテイクについて、次に何が起きるかを伝える文を作る
+     *
+     * @param take 積んだテイク
+     * @param estimateJpy 承認した見積もり
+     * @returns スナックバーの文
+     */
+    const queuedMessage = (take: TakeView, estimateJpy: number): string => {
+        const takeEngine = take.engine as TakeView['engine'] | undefined;
+        const price = takeEngine !== undefined && takeEngine.engineId !== 'runway-unlimited' ? ` (約 ¥${formatJpy(estimateJpy)})` : '';
+        // 投入の処理がまだない Runway は、待ち行列に残ることをそのまま伝える
+        if (takeEngine !== undefined && takeEngine.engineId !== 'modelark') {
+            return `${takeName(take.number)} を待ち行列に積みました${price}。${engineLabel(takeEngine.engineId)} の自動操作がつながるまで、待ち行列で待ちます。`;
+        }
+        return `${takeName(take.number)} を待ち行列に積みました${price}。順番が来たら投入し、届いたらテイクの一覧に並びます。`;
+    };
+
+    /**
+     * テイクを大きく見る (URL もテイクの場所へ置き換える)
+     *
+     * @param takeId 見るテイク
+     */
+    const selectTake = (takeId: string) => {
+        currentTakeId.value = takeId;
+        // テイクを替えるたびに loader を走らせないよう、URL だけをテイクの場所へ置き換える
+        window.history.replaceState(window.history.state, '', `${sessionPath}/takes/${takeId}`);
+    };
+
+    // 完了した下書きのテイクを選んだら、本生成の見積もりを1回だけ問い合わせる
+    const currentTake = sessionTakes.find(take => take.id === currentTakeId.value);
+    const currentTakeEngine = currentTake?.engine as TakeView['engine'] | undefined;
+    const canFinalize = currentTake !== undefined && currentTake.status === 'completed' && currentTakeEngine?.draft === true && currentTake.job?.engineJobId !== undefined;
+    useEffect(() => {
+        if (canFinalize === false || currentTake === undefined || finalizeQuotes.peek().has(currentTake.id) === true) {
+            return;
+        }
+        const takeId = currentTake.id;
+        finalizeQuotes.value = new Map(finalizeQuotes.peek()).set(takeId, null);
+        void finalizeEstimateOperation.run<GenerationEstimate>({ intent: 'estimateGeneration', draftTakeID: takeId }).then((result) => {
+            // 見積もれない下書き (有効期限切れなど) は本生成を出さず、理由を伝える
+            if (result.ok === false) {
+                void showSnackbar('warning', `${takeName(currentTake.number)} は本生成できません。${result.error}`);
+                return;
+            }
+            finalizeQuotes.value = new Map(finalizeQuotes.peek()).set(takeId, result.result);
+        });
+    }, [canFinalize, currentTake, finalizeQuotes, finalizeEstimateOperation]);
+    const finalizeQuote = currentTake !== undefined ? finalizeQuotes.value.get(currentTake.id) ?? null : null;
 
     const editorPane = (
         <div className="flex h-full min-h-0 flex-col">
@@ -582,13 +698,14 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, mobi
                 onNotify={(level, text) => void showSnackbar(level, text)}
             />
             <GenerateBar
-                engines={ENGINE_OPTIONS}
+                engines={engines}
                 value={draft.value.engine as EngineSettings}
                 onChange={engine => updateDraft({ ...draft.value, engine })}
-                estimate={null}
-                budget={{ limitJpy: null, usedJpy: 0 }}
+                estimate={quote !== null ? toCostEstimate(quote.cost) : null}
+                budget={generation !== undefined ? toMonthlyBudget(generation.monthlyUsage) : { limitJpy: null, usedJpy: 0, committedJpy: 0 }}
                 blockedReasons={blockedReasons}
-                onGenerate={() => undefined}
+                isEstimatePending={isDraftSaved === false || (generation?.estimate === undefined && generation?.estimateError === undefined)}
+                onGenerate={generate}
             />
             <UploadModal
                 files={uploadFiles.value}
@@ -622,11 +739,7 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, mobi
         <TakePanel
             takes={takes}
             currentTakeId={currentTakeId.value}
-            onCurrentTakeChange={(takeId) => {
-                currentTakeId.value = takeId;
-                // テイクを替えるたびに loader を走らせないよう、URL だけをテイクの場所へ置き換える
-                window.history.replaceState(window.history.state, '', `${sessionPath}/takes/${takeId}`);
-            }}
+            onCurrentTakeChange={selectTake}
             layout={isDesktop === true ? 'desktop' : 'mobile'}
             onRate={async (takeIds: string[], axis: RatingAxis, value: RatingValue | null) => {
                 overrideTakes(takeIds, take => ({ ratings: { ...take.ratings, [axis]: value } }));
@@ -662,9 +775,24 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, mobi
                     void showSnackbar('error', `メモを保存できませんでした。${result.error}`);
                 }
             }}
-            // 本生成はエンジンのサーバー側ができたら、解像度ごとの見積もりと投入をつなぐ
-            finalizeOptions={[]}
-            onFinalize={() => undefined}
+            // 本生成の解像度はサーバーが決める (いまは 1080p) ので、見積もった1件だけを出す
+            finalizeOptions={canFinalize === true && finalizeQuote !== null ? [{
+                resolution: finalizeQuote.composition.engine.resolution,
+                estimateJpy: finalizeQuote.cost.estimatedJpy,
+                isBillable: engineOption.isBillable,
+            }] : []}
+            onFinalize={async (takeId) => {
+                if (finalizeQuote === null) {
+                    return;
+                }
+                const source = sessionTakes.find(take => take.id === takeId);
+                const result = await generationOperation.run<TakeView>({ intent: 'generate', draftTakeID: takeId, approvedEstimateJpy: finalizeQuote.cost.estimatedJpy });
+                if (reportFailure(result) === false) {
+                    return;
+                }
+                selectTake(result.result.id);
+                void showSnackbar('success', `${source !== undefined ? takeName(source.number) : '下書き'} を ${finalizeQuote.composition.engine.resolution} で本生成します。${queuedMessage(result.result, finalizeQuote.cost.estimatedJpy)}`);
+            }}
             onRestorePrompt={(takeId) => {
                 const take = sessionTakes.find(item => item.id === takeId);
                 const version = session.versions.find(item => item.version === take?.version);
