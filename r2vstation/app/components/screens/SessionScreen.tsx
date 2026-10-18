@@ -395,8 +395,8 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
 
     const saveTimerRef = useRef<number | null>(null);
     const isSavingRef = useRef(false);
-    // 何番目の保存か (後の保存に置き換えられた保存の結果を捨てるため)
-    const saveSequenceRef = useRef(0);
+    // 保存を求めた回数 (保存中に増えたら、前の保存が終わってから最新の内容をまとめて1回送る)
+    const saveRequestCountRef = useRef(0);
     const lastSavedKeyRef = useRef(stableStringify(session.draft));
     // テイクの操作は順に送る (同じ口で続けて送ると前の要求が打ち切られるため)
     const takeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -437,28 +437,33 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
 
     /**
      * いまの下書きを保存する
+     *
+     * 保存は1件ずつ順に送る。前の保存の途中で届いた編集は、前の保存が終わってから最新の内容で1回だけ送る。
+     * 並べて送ると、サーバーに遅れて届いた古い内容が新しい内容を上書きすることがあるため。
      */
     const flush = async () => {
         saveTimerRef.current = null;
-        const sending = draft.value;
-        const sequence = ++saveSequenceRef.current;
+        saveRequestCountRef.current += 1;
+        // 保存中なら、いまの保存が終わった後に送り直すので、求めた回数を増やすだけにする
+        if (isSavingRef.current === true) {
+            return;
+        }
         isSavingRef.current = true;
         try {
-            const result = await draftOperation.run({ intent: 'saveDraft', draft: sending });
-            // 後の保存に置き換えられた保存 (打ち切りを含む) は、次の保存が上書きするので結果を出さない
-            if (sequence !== saveSequenceRef.current || (result.ok === false && result.isSuperseded === true)) {
-                return;
-            }
-            if (result.ok === true) {
-                lastSavedKeyRef.current = stableStringify(sending);
-            } else if (saveTimerRef.current === null) {
-                void showSnackbar('error', `編集内容を保存できませんでした。${result.error}`);
-            }
+            let handledCount: number;
+            do {
+                handledCount = saveRequestCountRef.current;
+                const sending = draft.value;
+                const result = await draftOperation.run({ intent: 'saveDraft', draft: sending });
+                if (result.ok === true) {
+                    lastSavedKeyRef.current = stableStringify(sending);
+                } else if (saveRequestCountRef.current === handledCount && saveTimerRef.current === null) {
+                    // 続けて送る保存があるときは、その結果に任せて失敗を出さない
+                    void showSnackbar('error', `編集内容を保存できませんでした。${result.error}`);
+                }
+            } while (saveRequestCountRef.current !== handledCount);
         } finally {
-            // 保存中の印は、最後の保存が終わったときだけ外す
-            if (sequence === saveSequenceRef.current) {
-                isSavingRef.current = false;
-            }
+            isSavingRef.current = false;
         }
     };
     const flushRef = useRef(flush);
@@ -523,8 +528,10 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
             .filter(reference => draft.value.references.some(existing => isSameIdentity(existing.identity, reference.identity)) === false)
             .map(reference => ({ ...reference, refId: createUUID() }));
         // 参照を1件だけ使う作り方 (I2V) では、足した参照で置き換える
-        if (model.referenceLimits.total === 1 && fresh.length > 0) {
-            updateDraft({ ...draft.value, references: fresh.slice(-1) });
+        // 本文のチップは refId で参照を指すので、置き換える前の参照の refId を引き継いで対応を保つ
+        const replacing = fresh.at(-1);
+        if (model.referenceLimits.total === 1 && replacing !== undefined) {
+            updateDraft({ ...draft.value, references: [{ ...replacing, refId: draft.value.references[0]?.refId ?? replacing.refId }] });
             return;
         }
         updateDraft({ ...draft.value, references: [...draft.value.references, ...fresh] });

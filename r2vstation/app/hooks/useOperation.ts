@@ -4,8 +4,8 @@ import { useFetcher } from 'react-router';
 import type { SubmitTarget } from 'react-router';
 
 
-/** action が返す結果 (成功なら通知の文言と結果、失敗なら理由。同じ口の次の操作で打ち切られた要求は isSuperseded を付ける) */
-export type OperationResult<T = unknown> = { ok: true; message: string; result: T } | { ok: false; error: string; isSuperseded?: boolean };
+/** action が返す結果 (成功なら通知の文言と結果、失敗なら理由) */
+export type OperationResult<T = unknown> = { ok: true; message: string; result: T } | { ok: false; error: string };
 
 
 /**
@@ -40,7 +40,7 @@ export function useOperation(action?: string) {
      */
     const run = useCallback(<T = unknown>(body: Record<string, unknown> | FormData, actionOverride?: string): Promise<OperationResult<T>> => {
         // 前の要求は打ち切られるので、待っている側には打ち切りとして返す
-        pendingRef.current?.({ ok: false, error: '次の操作を受け付けたため、前の操作の結果は表示しません。', isSuperseded: true });
+        pendingRef.current?.({ ok: false, error: '次の操作を受け付けたため、前の操作の結果は表示しません。' });
         return new Promise((resolve) => {
             pendingRef.current = resolve as (result: OperationResult) => void;
             const isFormData = body instanceof FormData;
