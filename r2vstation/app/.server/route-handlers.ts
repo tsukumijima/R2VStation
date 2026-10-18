@@ -52,7 +52,13 @@ export async function sessionLoader(args: LoaderFunctionArgs) {
     if (!session) throw new Error('セッションが見つかりません。');
     const take = args.params.takeId ? session.takes.find((entry) => entry.id === args.params.takeId) : undefined;
     if (args.params.takeId && !take) throw new Error('テイクが見つかりません。');
-    return { ...data, session, take };
+    const { operations } = args.context.get(backgroundServicesContext);
+    let estimate: Awaited<ReturnType<typeof operations.estimateGeneration>> | undefined;
+    let estimateError: string | undefined;
+    // 編集途中の不完全な参照は画面全体の読み込みを止めず、生成欄へ理由を返す
+    try { estimate = await operations.estimateGeneration(data.project.id, session.id); }
+    catch (error) { estimateError = error instanceof Error ? error.message : String(error); }
+    return { ...data, session, take, generation: { capabilities: operations.generationCapabilities(), estimate, estimateError, monthlyUsage: await operations.monthlyUsage() } };
 }
 export type SessionLoaderData = Awaited<ReturnType<typeof sessionLoader>>;
 export type TakeLoaderData = SessionLoaderData;
@@ -84,6 +90,7 @@ export async function approvalsLoader({ context }: LoaderFunctionArgs) {
     return {
         reserved: entries.filter(({ take }) => take.status === 'reserved'),
         queued: entries.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? '')),
+        monthlyUsage: await operations.monthlyUsage(),
     };
 }
 export type ApprovalsLoaderData = Awaited<ReturnType<typeof approvalsLoader>>;
@@ -112,6 +119,27 @@ export async function operationsAction({ context, params, request }: ActionFunct
         let result: unknown;
         let message: string;
         switch (intent) {
+            case 'estimateGeneration':
+            case 'generate':
+            case 'reserveGeneration': {
+                const options = z.object({ composition: compositionSchema.optional(), approvedEstimateJpy: z.number().nonnegative().optional(), draftTakeID: z.string().uuid().optional() }).parse(body);
+                const targetProjectID = z.string().uuid().parse(body.projectID ?? projectID);
+                const targetSessionID = z.string().uuid().parse(body.sessionID ?? sessionID);
+                if (intent === 'estimateGeneration') {
+                    result = await operations.estimateGeneration(targetProjectID, targetSessionID, options.composition, options.draftTakeID); message = '現在の入力で見積もりました。';
+                } else if (intent === 'generate') {
+                    result = await operations.generate(targetProjectID, targetSessionID, options); message = '生成を待ち行列に追加しました。';
+                } else {
+                    result = await operations.reserveGeneration(targetProjectID, targetSessionID, options); message = '生成を承認待ちに予約しました。';
+                }
+                break;
+            }
+            case 'approveReservation':
+                result = await operations.approveReservation(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), z.string().uuid().parse(body.takeID), z.number().nonnegative().parse(body.approvedEstimateJpy)); message = '予約を承認し、待ち行列に追加しました。'; break;
+            case 'cancelGeneration':
+                result = await operations.cancelGeneration(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), z.string().uuid().parse(body.takeID)); message = '投入前の生成を取り消しました。'; break;
+            case 'reorderQueue':
+                result = await operations.reorderQueue(z.array(z.string().uuid()).parse(body.takeIDs)); message = '待ち行列を並べ替えました。'; break;
             case 'createProject':
                 result = await operations.createProject(z.string().parse(body.name)); message = '作品を作成しました。'; break;
             case 'openProjectFolder':

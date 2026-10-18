@@ -11,20 +11,23 @@ export const configSchema = z.object({
     }).prefault({}),
     runway: z.object({ userDataDir: z.string().default('data/runway-profile'), unlimitedEnabled: z.boolean().default(false) }).prefault({}),
     worker: z.object({ url: z.string().url().default('http://127.0.0.1:10601') }).prefault({}),
-    budget: z.object({ monthlyLimitJpy: z.number().nonnegative().nullable().default(null) }).prefault({}),
+    budget: z.object({
+        monthlyLimitJpy: z.number().nonnegative().nullable().default(null), defaultUsdJpy: z.number().positive().default(150),
+    }).prefault({}),
     cloudflaredPath: z.string().default('cloudflared'),
 });
 export type Config = z.infer<typeof configSchema>;
 
 /** 設定を検証し、ホームディレクトリと相対パスを展開する。
  * @param appRoot アプリのルート
+ * @param dataDirectory 設定とキャッシュの保存先
  * @returns 検証済みの設定
  */
-export async function readConfig(appRoot: string): Promise<Config> {
+export async function readConfig(appRoot: string, dataDirectory = path.join(appRoot, 'data')): Promise<Config> {
     let source: unknown = {};
     // 初回起動は既定値で扱い、構文エラーや権限エラーは利用者へ返す
     try {
-        source = JSON.parse(await readFile(path.join(appRoot, 'data/config.json'), 'utf8'));
+        source = JSON.parse(await readFile(path.join(dataDirectory, 'config.json'), 'utf8'));
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }

@@ -49,6 +49,8 @@ export const takeSchema = z.object({
     cost: z.object({
         estimatedJpy: z.number(), credits: z.number().optional(), usd: z.number().optional(), tokens: z.number().optional(),
         fxRate: z.number(), fxDate: z.string(), actualJpy: z.number().optional(),
+        fxSource: z.enum(['api', 'cache', 'default']).optional(), fxFetchedOn: z.string().optional(), note: z.string().optional(),
+        referenceVideoSeconds: z.number().optional(),
     }).optional(),
     approval: z.object({ approvedAt: z.string(), estimateJpy: z.number(), via: z.enum(['ui', 'mcp']) }).optional(),
     draftOf: z.string().uuid().optional(), ratings: ratingsSchema, memo: z.string(), createdAt: z.string(),

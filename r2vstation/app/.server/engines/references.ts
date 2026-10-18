@@ -1,0 +1,214 @@
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdir, readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+import express from 'express';
+import sharp from 'sharp';
+import { z } from 'zod';
+
+import { identify, resolveInside, sameFile, serialize, walk } from '~/.server/fs';
+
+import type { Server } from 'node:http';
+import type { Config } from '~/.server/config';
+import type { PreparedReference } from '~/.server/engines/adapter';
+import type { Composition } from '~/.server/schema';
+
+const execute = promisify(execFile);
+const durationSchema = z.object({ format: z.object({ duration: z.coerce.number().positive() }) });
+const videoSchema = z.object({ streams: z.array(z.object({
+    codec_type: z.string(), codec_name: z.string().optional(), width: z.number().optional(), height: z.number().optional(), avg_frame_rate: z.string().optional(),
+})) });
+
+/** 記録された身元から参照の現在地を探し、元ファイルの差し替えを検出する。
+ * @param root 作品のルート
+ * @param reference 記録された参照
+ * @returns 現在の参照と絶対パス
+ */
+export async function locateReference(root: string, reference: Composition['references'][number]) {
+    const candidates = [await resolveInside(root, reference.path)];
+    const copies: { reference: typeof reference; filePath: string }[] = [];
+    // 記録されたパスを最初に確認し、改名や移動の後だけ全体を探す
+    for (let index = 0; index < candidates.length; index++) {
+        const filePath = candidates[index];
+        try {
+            const identity = await identify(filePath);
+            if (identity.fingerprint === reference.identity.fingerprint) {
+                const located = { reference: { ...reference, identity, path: path.relative(root, filePath).split(path.sep).join('/') }, filePath };
+                if (sameFile(identity, reference.identity)) return located;
+                copies.push(located);
+            }
+        } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        if (index === 0) candidates.push(...(await walk(root)).filter((item) => item !== filePath));
+    }
+    // 別ボリュームへの移動など、ID が変わった場合は内容が一致する候補が1件のときだけ補完する
+    if (copies.length === 1) return copies[0];
+    throw new Error(`参照「${path.basename(reference.path)}」が見つからないか、内容が変わっています。参照を選び直してください。`);
+}
+
+/** 入力動画・音声の実際の尺を取得する。
+ * @param filePath メディアの絶対パス
+ * @returns 秒数
+ */
+export async function referenceDuration(filePath: string): Promise<number> {
+    const { stdout } = await execute('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', filePath], { windowsHide: true });
+    return durationSchema.parse(JSON.parse(stdout)).format.duration;
+}
+
+/** 投入に登録した動画だけを、専用の配信口と quick tunnel で公開する。 */
+export class ReferenceDelivery {
+    private server?: Server;
+    private child?: ChildProcess;
+    private completion?: Promise<void>;
+    private publicUrl = '';
+    private readonly token = randomBytes(32).toString('hex');
+
+    /**
+     * @param cloudflaredPath cloudflared の実行ファイルのパス
+     */
+    constructor(private readonly cloudflaredPath: string) {}
+
+    /** 配信口をループバックにだけ開き、トンネルの URL を待つ。
+     * @param files この投入で公開する動画の絶対パス
+     * @param signal サーバー終了時の中断通知
+     * @returns 各入力動画に対応する公開 URL
+     */
+    async start(files: string[], signal: AbortSignal): Promise<string[]> {
+        const app = express();
+        app.disable('x-powered-by');
+        // express のファイル配信を使い、登録したパス以外はすべて 404 にする
+        files.forEach((filePath, index) => app.get(`/${this.token}/${index}`, (_request, response) => response.sendFile(filePath)));
+        app.use((_request, response) => { response.sendStatus(404); });
+        try {
+            this.server = app.listen(0, '127.0.0.1');
+            await new Promise<void>((resolve, reject) => { this.server!.once('listening', resolve); this.server!.once('error', reject); });
+            const address = this.server.address();
+            if (!address || typeof address === 'string') throw new Error('参照動画の配信口を開けませんでした。');
+            const child = spawn(this.cloudflaredPath, ['tunnel', '--url', `http://127.0.0.1:${address.port}`, '--no-autoupdate'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+            this.child = child;
+            this.completion = new Promise<void>((resolve) => { child.once('close', () => resolve()); child.once('error', () => resolve()); });
+            let onAbort = () => {};
+            this.publicUrl = await new Promise<string>((resolve, reject) => {
+                let output = '';
+                const timeout = setTimeout(() => reject(new Error(`参照動画の公開 URL を取得できませんでした。${output.slice(-1500)}`)), 45000);
+                /** cloudflared の出力から割り当てられた URL を拾う。
+                 * @param chunk プロセスの出力
+                 */
+                const onData = (chunk: Buffer) => {
+                    output += chunk.toString();
+                    const match = output.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
+                    // URL の割り当て後、Cloudflare との接続も確立してから投入先へ渡す
+                    if (match && output.includes('Registered tunnel connection')) { clearTimeout(timeout); resolve(match[0]); }
+                };
+                child.stdout!.on('data', onData);
+                child.stderr!.on('data', onData);
+                child.once('error', (error) => { clearTimeout(timeout); reject(error); });
+                child.once('close', () => { clearTimeout(timeout); reject(new Error(`参照動画のトンネルが終了しました。${output.slice(-1500)}`)); });
+                onAbort = () => { clearTimeout(timeout); reject(signal.reason); };
+                signal.addEventListener('abort', onAbort, { once: true });
+                if (signal.aborted) onAbort();
+            }).finally(() => signal.removeEventListener('abort', onAbort));
+            // 新しいホスト名が名前解決でき、登録した参照を配信できるところまで待つ
+            const deadline = Date.now() + 45000;
+            let isReady = false;
+            let failure: unknown;
+            while (Date.now() < deadline) {
+                try {
+                    const response = await fetch(`${this.publicUrl}/${this.token}/0`, { method: 'HEAD', signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
+                    if (response.ok) { isReady = true; break; }
+                    failure = new Error(`Reference delivery returned ${response.status}`);
+                } catch (error) { signal.throwIfAborted(); failure = error; }
+                await delay(1000, undefined, { signal });
+            }
+            if (!isReady) throw new Error(`参照動画の公開 URL に接続できませんでした。${String(failure)}`);
+            console.log(`Reference tunnel started: ${child.pid}`);
+            return files.map((_file, index) => `${this.publicUrl}/${this.token}/${index}`);
+        } catch (error) { await this.close(); throw error; }
+    }
+
+    /** 自分で起動したトンネルと配信口を閉じ、子プロセスの終了を待つ。 */
+    async close(): Promise<void> {
+        if (this.child && this.child.exitCode === null) {
+            this.child.kill();
+            await this.completion;
+            console.log(`Reference tunnel stopped: ${this.child.pid}`);
+        }
+        this.child = undefined;
+        if (this.server) {
+            this.server.closeAllConnections();
+            await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+            this.server = undefined;
+        }
+    }
+}
+
+/** 元の参照を変更せず、画像と音声を data URI 、動画を公開 URL にする。
+ * @param config ファイルとトンネルの設定
+ * @param dataDirectory 派生画像と音声の保存先
+ * @param references 固定した参照の並び
+ * @param delivery この投入が所有する動画の配信口
+ * @param signal 終了通知
+ * @returns API に送る参照
+ */
+export async function prepareReferences(config: Config, dataDirectory: string, references: Composition['references'], delivery: ReferenceDelivery, signal: AbortSignal): Promise<PreparedReference[]> {
+    const directory = path.join(dataDirectory, 'cache/modelark');
+    await mkdir(directory, { recursive: true });
+    const prepared: PreparedReference[] = [];
+    const videos: string[] = [];
+    // 種類ごとの番号は元の並びを保ち、変換で順序を変えない
+    for (const reference of references) {
+        const { filePath } = await locateReference(config.projectsRoot, reference);
+        if (reference.kind === 'video') {
+            const { stdout } = await execute('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height,avg_frame_rate', '-of', 'json', filePath], { windowsHide: true, signal });
+            const info = videoSchema.parse(JSON.parse(stdout));
+            const video = info.streams.find((stream) => stream.codec_type === 'video');
+            const audio = info.streams.find((stream) => stream.codec_type === 'audio');
+            const [frames, seconds] = (video?.avg_frame_rate ?? '0/1').split('/').map(Number);
+            const fps = frames / seconds;
+            const width = video?.width ?? 0;
+            const height = video?.height ?? 0;
+            // ModelArk の公開仕様で受理される動画だけを、一時公開の対象にする
+            if (!['.mp4', '.mov'].includes(path.extname(filePath).toLowerCase()) || (await stat(filePath)).size > 200 * 1024 * 1024 ||
+                !['h264', 'hevc'].includes(video?.codec_name ?? '') || (audio && !['aac', 'mp3'].includes(audio.codec_name ?? '')) ||
+                !Number.isFinite(fps) || fps < 24 || fps > 60 || Math.min(width, height) < 300 || Math.max(width, height) > 6000 ||
+                width / height < 0.4 || width / height > 2.5 || width * height < 407696 || width * height > 8295044) {
+                throw new Error('参照動画を ModelArk 対応の MP4 / MOV にしてください。映像は H.264 / H.265、24〜60fps、短辺300ピクセル以上、200MB以下が必要です。');
+            }
+            videos.push(filePath); prepared.push({ kind: 'video', url: '' }); continue;
+        }
+        // API が対応する音声形式は再エンコードせず、そのまま data URI へ変換する
+        const extension = path.extname(filePath).toLowerCase();
+        if (reference.kind === 'audio' && ['.wav', '.mp3'].includes(extension)) {
+            const bytes = await readFile(filePath);
+            if (bytes.length > 15 * 1024 * 1024) throw new Error('参照音声は15MB以下にしてください。');
+            prepared.push({ kind: 'audio', url: `data:audio/${extension.slice(1)};base64,${bytes.toString('base64')}` });
+            continue;
+        }
+        const key = reference.identity.fingerprint + '-2048-jpeg85';
+        const destination = path.join(directory, key + (reference.kind === 'image' ? '.jpg' : '.mp3'));
+        // 同じ素材を同時に投入した場合も、キャッシュの作成を1回にまとめる
+        await serialize(destination, async () => {
+            try { await stat(destination); }
+            catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+                if (reference.kind === 'image') {
+                    const metadata = await sharp(filePath).metadata();
+                    if (!metadata.width || !metadata.height || Math.min(metadata.width, metadata.height) < 300 || metadata.width / metadata.height < 0.4 || metadata.width / metadata.height > 2.5) throw new Error('参照画像は短辺300ピクセル以上、縦横比 0.4〜2.5 の画像を選んでください。');
+                    await sharp(filePath).rotate().resize(2048, 2048, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toFile(destination);
+                } else {
+                    await execute('ffmpeg', ['-v', 'error', '-nostdin', '-threads', '1', '-i', filePath, '-vn', '-codec:a', 'libmp3lame', '-b:a', '192k', '-y', destination], { windowsHide: true, signal });
+                }
+            }
+        });
+        const bytes = await readFile(destination);
+        prepared.push({ kind: reference.kind, url: `data:${reference.kind === 'image' ? 'image/jpeg' : 'audio/mp3'};base64,${bytes.toString('base64')}` });
+    }
+    if (videos.length > 0) {
+        const urls = await delivery.start(videos, signal);
+        let index = 0;
+        for (const reference of prepared) if (reference.kind === 'video') reference.url = urls[index++];
+    }
+    return prepared;
+}

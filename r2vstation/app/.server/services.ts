@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { readConfig } from '~/.server/config';
+import { GenerationRunner } from '~/.server/generation';
 import { Operations } from '~/.server/operations';
 import { FileSync } from '~/.server/sync';
 
@@ -11,9 +12,14 @@ export type BackgroundServices = Awaited<ReturnType<typeof startServices>>;
  * @returns loader・action と共有する処理
  */
 export async function startServices(appRoot: string) {
-    const config = await readConfig(appRoot);
+    const dataDirectory = path.resolve(process.env.R2VSTATION_DATA_DIR ?? path.join(appRoot, 'data'));
+    const config = await readConfig(appRoot, dataDirectory);
     const sync = new FileSync(config.projectsRoot);
     try { await sync.start(); }
     catch (error) { await sync.close(); throw error; }
-    return { config, sync, operations: new Operations(config, sync), cacheDirectory: path.join(appRoot, 'data/cache/thumbnails') };
+    const operations = new Operations(config, sync, dataDirectory);
+    const generation = new GenerationRunner(operations, dataDirectory);
+    try { await generation.start(); }
+    catch (error) { await generation.close(); await sync.close(); throw error; }
+    return { config, sync, operations, generation, cacheDirectory: path.join(dataDirectory, 'cache/thumbnails') };
 }

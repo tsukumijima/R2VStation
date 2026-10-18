@@ -1,7 +1,13 @@
-export { approvalsLoader as loader } from '~/.server/route-handlers';
+import { ApprovalsScreen } from '~/components/screens/ApprovalsScreen';
+
+export { approvalsLoader as loader, operationsAction as action } from '~/.server/route-handlers';
 export type { ApprovalsLoaderData } from '~/.server/route-handlers';
 
-/** 承認画面の仮表示。
- * @returns 画面の起点
+/**
+ * 承認待ちと待ち行列
+ *
+ * @returns 画面
  */
-export default function ApprovalsPage() { return <main>承認待ち</main>; }
+export default function ApprovalsPage() {
+    return <ApprovalsScreen />;
+}

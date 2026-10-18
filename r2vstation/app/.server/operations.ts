@@ -6,6 +6,11 @@ import dayjs from 'dayjs';
 import { z } from 'zod';
 
 import { listProjects, listSessions, projectFolders, projectSubfolders, type ProjectEntry, type SessionEntry } from '~/.server/catalog';
+import { capabilities, engineCapabilities } from '~/.server/engines/capabilities';
+import { ModelArkAdapter } from '~/.server/engines/modelark';
+import { estimateCost, readExchangeRate } from '~/.server/engines/pricing';
+import { countPromptCharacters, expandPrompt } from '~/.server/engines/prompt';
+import { locateReference, referenceDuration } from '~/.server/engines/references';
 import { audioExtensions, identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON } from '~/.server/fs';
 import { blockContentSchema, blockSchema, compositionSchema, folderSchema, projectSchema, ratingChangeSchema, sessionSchema, type Composition, type PromptBlock, type Session, type Take } from '~/.server/schema';
 import { assertAbsent, type FileSync } from '~/.server/sync';
@@ -25,8 +30,216 @@ export class Operations {
     /**
      * @param config 検証済みの設定
      * @param sync プロセスが所有する追随処理
+     * @param dataDirectory 設定とキャッシュの保存先
      */
-    constructor(readonly config: Config, readonly sync: FileSync) {}
+    constructor(readonly config: Config, readonly sync: FileSync, readonly dataDirectory = path.resolve('data')) {}
+
+    /** 全作品からジョブを集める。待ち行列の正本も Session.json に置く。
+     * @returns 作品・セッション ID とテイク
+     */
+    async listGenerationTakes() {
+        const entries = [];
+        for (const project of (await this.listProjects()).projects) {
+            for (const session of await listSessions(await resolveInside(this.config.projectsRoot, project.path))) {
+                for (const take of session.data.takes) entries.push({ projectID: project.id, sessionID: session.data.id, take });
+            }
+        }
+        return entries;
+    }
+
+    /** 今月の実績と、既に承認した未完了分の見積もりを集計する。
+     * @param excludedTakeID 承認し直す予約の ID
+     * @returns 今月の利用額と上限
+     */
+    async monthlyUsage(excludedTakeID?: string) {
+        let actualJpy = 0;
+        let committedJpy = 0;
+        for (const { take } of await this.listGenerationTakes()) {
+            if (!take.cost || take.id === excludedTakeID) continue;
+            const chargedAt = take.job?.completedAt ?? take.job?.submittedAt ?? take.createdAt;
+            if (dayjs(chargedAt).isSame(dayjs(), 'month')) actualJpy += take.cost.actualJpy ?? 0;
+            // 月をまたいだ未完了分も、今後発生する支出として含める
+            if (['queued', 'submitting', 'generating'].includes(take.status) && take.cost.actualJpy === undefined) committedJpy += take.cost.estimatedJpy;
+        }
+        return { actualJpy, committedJpy, monthlyLimitJpy: this.config.budget.monthlyLimitJpy };
+    }
+
+    /** 入力と参照を検証し、画面が承認前に表示する見積もりを作る。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param composition 省略時は保存された編集内容
+     * @param draftTakeID 本生成の元となる下書き
+     * @returns 固定する入力、送信全文、文字数、能力と円見積もり
+     */
+    async estimateGeneration(projectID: string, sessionID: string, composition?: Composition, draftTakeID?: string) {
+        const session = (await this.openProject(projectID)).sessions.find((item) => item.id === sessionID);
+        if (!session) throw new Error('セッションが見つかりません。');
+        let sourceDraft: Take | undefined;
+        let input = compositionSchema.parse(composition ?? session.draft);
+        if (draftTakeID) {
+            sourceDraft = this.selectTakes(session, [draftTakeID])[0];
+            if (!sourceDraft.engine.draft || sourceDraft.status !== 'completed' || !sourceDraft.job?.engineJobId) throw new Error('完了した下書きのテイクを選んでください。');
+            if (sourceDraft.engine.engineId === 'modelark' && dayjs().diff(dayjs(sourceDraft.job.submittedAt), 'day') >= 7) throw new Error('下書きの有効期限7日を過ぎています。下書きを作り直してください。');
+            const version = session.versions.find((item) => item.version === sourceDraft!.version);
+            if (!version) throw new Error('下書きの版が見つかりません。');
+            input = structuredClone(version.composition);
+            input.engine = { ...sourceDraft.engine, draft: false, resolution: '1080p' };
+            input.references = sourceDraft.sentReferences ?? input.references;
+        }
+        const ability = capabilities(input.engine);
+        if (!ability.resolutions.includes(input.engine.resolution) || !ability.ratios.includes(input.engine.ratio) || !Number.isInteger(input.engine.duration) || input.engine.duration < ability.durations.min || input.engine.duration > ability.durations.max) throw new Error('解像度・縦横比・尺を選び直してください。');
+        if (input.engine.draft && !ability.supportsDraft) throw new Error('このモデルは下書きの生成に対応していません。');
+        // 下書きは API の固定解像度を記録し、指定値と実際の結果を揃える
+        if (input.engine.draft) input.engine.resolution = '480p';
+        const counts = { image: 0, video: 0, audio: 0 };
+        let videoSeconds = sourceDraft?.cost?.referenceVideoSeconds ?? 0;
+        let audioSeconds = 0;
+        const referenceIDs = new Set<string>();
+        for (const reference of input.references) {
+            if (referenceIDs.has(reference.refId)) throw new Error('参照の識別子が重複しています。参照を選び直してください。');
+            referenceIDs.add(reference.refId);
+            counts[reference.kind]++;
+            // 本生成は下書きの入力を再利用するため、既に送信した素材の再読込を必要としない
+            if (sourceDraft) continue;
+            const located = await locateReference(this.config.projectsRoot, reference);
+            Object.assign(reference, located.reference);
+            if (reference.kind !== 'image') {
+                const duration = await referenceDuration(located.filePath);
+                if (duration < 2 || duration > 15) throw new Error('参照動画・音声は1件2〜15秒にしてください。');
+                if (reference.kind === 'video') videoSeconds += duration;
+                else audioSeconds += duration;
+            }
+        }
+        if (counts.image > 9 || counts.video > 3 || counts.audio > 3 || input.references.length > 15 || videoSeconds > 15 || audioSeconds > 15) throw new Error('参照は画像9枚・動画3本・音声3本・合計15件まで、動画と音声はそれぞれ合計15秒までです。');
+        if (counts.audio > 0 && counts.image + counts.video === 0) throw new Error('音声の参照には画像か動画も追加してください。');
+        const format = input.engine.engineId === 'modelark' ? new ModelArkAdapter(this.config.modelark).formatReference : undefined;
+        const sentPrompt = sourceDraft?.sentPrompt ?? expandPrompt(input, await this.listBlocks(), format);
+        const characterCount = countPromptCharacters(sentPrompt);
+        if (ability.promptMaxChars !== null && characterCount > ability.promptMaxChars) throw new Error(`プロンプトは展開後${ability.promptMaxChars}文字以内にしてください。現在は${characterCount}文字です。`);
+        const fx = await readExchangeRate(this.dataDirectory, this.config.budget.defaultUsdJpy);
+        return { composition: input, sentPrompt, characterCount, capabilities: ability, cost: estimateCost(input.engine, videoSeconds, counts.image, fx) };
+    }
+
+    /** 人が画面で金額を確認した生成を待ち行列へ登録する。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param options 入力、承認額、本生成の元
+     * @returns 登録したテイク
+     */
+    async generate(projectID: string, sessionID: string, options: { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string } = {}): Promise<Take> {
+        return this.enqueueGeneration(projectID, sessionID, options, false);
+    }
+
+    /** MCP が使う予約を作る。ここからは有料・無料とも投入しない。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param options 入力と本生成の元
+     * @returns 承認待ちのテイク
+     */
+    async reserveGeneration(projectID: string, sessionID: string, options: { composition?: Composition; draftTakeID?: string } = {}): Promise<Take> {
+        return this.enqueueGeneration(projectID, sessionID, options, true);
+    }
+
+    /** 版・テイク・承認を1回の正本更新で記録する。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param options 入力と承認内容
+     * @param isReserved 予約だけで止めるか
+     * @returns 作成したテイク
+     */
+    private async enqueueGeneration(projectID: string, sessionID: string, options: { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string }, isReserved: boolean): Promise<Take> {
+        const quote = await this.estimateGeneration(projectID, sessionID, options.composition, options.draftTakeID);
+        return serialize(path.join(this.config.projectsRoot, '.generation-budget'), async () => {
+            if (!isReserved) await this.checkGenerationBudget(quote.cost.estimatedJpy, options.approvedEstimateJpy, quote.composition.engine.engineId !== 'runway-unlimited');
+            const id = randomUUID();
+            const updated = await this.changeSession(projectID, sessionID, (session) => {
+                const last = session.versions.at(-1);
+                const previousTake = session.takes.filter((take) => take.version === last?.version && take.origin === 'generated').at(-1);
+                // 定型文の元が編集された場合も、実際に送る全文が変われば新しい版にする
+                if (!last || JSON.stringify(last.composition) !== JSON.stringify(quote.composition) || (previousTake && previousTake.sentPrompt !== quote.sentPrompt)) session.versions.push({ version: (last?.version ?? 0) + 1, composition: quote.composition, createdAt: new Date().toISOString() });
+                const now = new Date().toISOString();
+                session.takes.push({
+                    id, version: session.versions.at(-1)!.version, number: Math.max(0, ...session.takes.map((take) => take.number)) + 1,
+                    status: isReserved ? 'reserved' : 'queued', origin: 'generated', engine: quote.composition.engine,
+                    sentPrompt: quote.sentPrompt, sentReferences: quote.composition.references, cost: quote.cost,
+                    approval: !isReserved && quote.composition.engine.engineId !== 'runway-unlimited' ? { approvedAt: now, estimateJpy: quote.cost.estimatedJpy, via: 'ui' } : undefined,
+                    queueKey: now + ':' + id, draftOf: options.draftTakeID,
+                    ratings: { video: null, audio: null }, memo: '', createdAt: now,
+                });
+            });
+            return updated.takes.find((take) => take.id === id)!;
+        });
+    }
+
+    /** 承認額と月の上限を確認する。複数の承認は呼び出し元で直列化する。
+     * @param estimateJpy 今回の見積もり
+     * @param approvedEstimateJpy 人が確認した金額
+     * @param needsApproval 課金のあるエンジンか
+     * @param excludedTakeID 承認する予約自身
+     */
+    private async checkGenerationBudget(estimateJpy: number, approvedEstimateJpy: number | undefined, needsApproval: boolean, excludedTakeID?: string): Promise<void> {
+        if (needsApproval && approvedEstimateJpy !== estimateJpy) throw new Error(`見積もりは約${estimateJpy}円です。現在の金額を確認して、もう一度生成を押してください。`);
+        const usage = await this.monthlyUsage(excludedTakeID);
+        if (estimateJpy > 0 && usage.monthlyLimitJpy !== null && usage.actualJpy + usage.committedJpy + estimateJpy > usage.monthlyLimitJpy) throw new Error(`今月の上限${usage.monthlyLimitJpy}円を超えるため投入できません。実績は${Math.ceil(usage.actualJpy)}円、投入済みの見積もりは${usage.committedJpy}円です。`);
+    }
+
+    /** 人が予約時の内容と金額を確認して投入を承認する。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param takeID 予約の ID
+     * @param approvedEstimateJpy 承認画面で確認した金額
+     * @returns 更新したセッション
+     */
+    async approveReservation(projectID: string, sessionID: string, takeID: string, approvedEstimateJpy: number): Promise<SessionView> {
+        return serialize(path.join(this.config.projectsRoot, '.generation-budget'), async () => {
+            const entry = (await this.listGenerationTakes()).find((item) => item.projectID === projectID && item.sessionID === sessionID && item.take.id === takeID);
+            if (!entry || entry.take.status !== 'reserved' || !entry.take.cost) throw new Error('承認待ちの予約を選んでください。');
+            await this.checkGenerationBudget(entry.take.cost.estimatedJpy, approvedEstimateJpy, entry.take.engine.engineId !== 'runway-unlimited', takeID);
+            return this.changeSession(projectID, sessionID, (session) => {
+                const take = this.selectTakes(session, [takeID])[0];
+                if (take.status !== 'reserved') throw new Error('この予約は既に処理されています。');
+                take.status = 'queued';
+                take.approval = { approvedAt: new Date().toISOString(), estimateJpy: approvedEstimateJpy, via: 'ui' };
+            });
+        });
+    }
+
+    /** まだ投入していない予約か待ち行列を取り消す。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param takeID 対象の ID
+     * @returns 更新したセッション
+     */
+    async cancelGeneration(projectID: string, sessionID: string, takeID: string): Promise<SessionView> {
+        return this.changeSession(projectID, sessionID, (session) => {
+            const take = this.selectTakes(session, [takeID])[0];
+            if (!['reserved', 'queued'].includes(take.status)) throw new Error('取り消せるのは承認待ちか投入前のテイクです。');
+            take.status = 'deleted'; delete take.queueKey;
+        });
+    }
+
+    /** 全作品の待ち行列を指定した順に並べる。
+     * @param takeIDs 待ち行列の全 ID を並べたもの
+     */
+    async reorderQueue(takeIDs: string[]): Promise<void> {
+        z.array(z.string().uuid()).parse(takeIDs);
+        await serialize(path.join(this.config.projectsRoot, '.generation-queue'), async () => {
+            const queued = (await this.listGenerationTakes()).filter(({ take }) => take.status === 'queued');
+            if (new Set(takeIDs).size !== queued.length || takeIDs.length !== queued.length || queued.some(({ take }) => !takeIDs.includes(take.id))) throw new Error('待ち行列が変わりました。一覧を読み直して並べ替えてください。');
+            for (const [index, id] of takeIDs.entries()) {
+                const entry = queued.find(({ take }) => take.id === id)!;
+                await this.changeSession(entry.projectID, entry.sessionID, (session) => {
+                    const take = this.selectTakes(session, [id])[0];
+                    if (take.status === 'queued') take.queueKey = String(index).padStart(12, '0');
+                });
+            }
+        });
+    }
+
+    /** 画面で選べるエンジンとモデルの能力を返す。
+     * @returns 能力の表
+     */
+    generationCapabilities() { return engineCapabilities; }
 
     /** 作品と作品として開ける既存フォルダを返す。
      * @returns 作品と候補の一覧
@@ -274,7 +487,7 @@ export class Operations {
      * @param change 更新処理
      * @returns 更新後の表示用データ
      */
-    private async changeSession(projectID: string, sessionID: string, change: (session: Session, directory: string) => void | Promise<void>): Promise<SessionView> {
+    async changeSession(projectID: string, sessionID: string, change: (session: Session, directory: string) => void | Promise<void>): Promise<SessionView> {
         const project = await this.findProject(projectID);
         await this.sync.scanProject(project.path);
         const directory = await resolveInside(this.config.projectsRoot, project.path);

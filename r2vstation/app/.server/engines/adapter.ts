@@ -1,0 +1,20 @@
+import type { capabilities, EngineSettings } from '~/.server/engines/capabilities';
+import type { estimateCost } from '~/.server/engines/pricing';
+import type { formatReference } from '~/.server/engines/prompt';
+import type { Composition, Take } from '~/.server/schema';
+
+export type PreparedReference = { kind: Composition['references'][number]['kind']; url: string };
+export type PollResult = {
+    status: 'queued' | 'running' | 'succeeded' | 'failed' | 'unknown';
+    videoUrl?: string; tokens?: number; error?: string;
+};
+/** 投入と結果の取得を、画面や常駐処理から独立させるアダプタ。 */
+export interface EngineAdapter {
+    id: EngineSettings['engineId'];
+    capabilities: typeof capabilities;
+    formatReference: typeof formatReference;
+    estimate: typeof estimateCost;
+    submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal): Promise<{ engineJobId: string }>;
+    poll(engineJobId: string, signal: AbortSignal): Promise<PollResult>;
+    download(url: string, destination: string, signal: AbortSignal): Promise<void>;
+}

@@ -8,7 +8,8 @@ import { tsImport } from 'tsx/esm/api';
 
 const BUILD_PATH = './dist/server/index.js';
 const IS_DEVELOPMENT = process.env.NODE_ENV === 'development';
-const PORT = 10600;
+// 既定は 10600 で、別の開発サーバーと並べて確かめるときだけ環境変数 PORT で変える
+const PORT = Number(process.env.PORT ?? 10600);
 
 const app = express();
 
@@ -61,6 +62,7 @@ const server = app.listen(PORT, '0.0.0.0', () => {
 // 自分のプロセスが終了するときに監視を解放する
 for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, async () => {
+        await backgroundServices.generation.close();
         await backgroundServices.sync.close();
         server.close();
         process.exit(0);

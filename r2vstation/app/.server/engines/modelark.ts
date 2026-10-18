@@ -1,0 +1,98 @@
+import { createWriteStream } from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+import { z } from 'zod';
+
+import { capabilities } from '~/.server/engines/capabilities';
+import { estimateCost } from '~/.server/engines/pricing';
+import { formatReference } from '~/.server/engines/prompt';
+
+import type { Config } from '~/.server/config';
+import type { EngineAdapter, PollResult, PreparedReference } from '~/.server/engines/adapter';
+import type { Take } from '~/.server/schema';
+
+const taskSchema = z.object({
+    id: z.string(), status: z.string().optional(),
+    content: z.object({ video_url: z.string().url().optional() }).optional(),
+    usage: z.object({ completion_tokens: z.number().nonnegative().optional() }).optional(),
+    error: z.object({ message: z.string() }).optional(),
+});
+const models = { 'seedance-2.5': 'dreamina-seedance-2-5-260628', 'seedance-2.0': 'dreamina-seedance-2-0-260128' };
+
+/** ModelArk のタスク API を呼ぶ。実行先は設定の baseUrl だけで決まる。 */
+export class ModelArkAdapter implements EngineAdapter {
+    readonly id = 'modelark';
+    readonly capabilities = capabilities;
+    /** ModelArk の番号表記は種類名と番号を続ける。
+     * @param kind 参照の種類
+     * @param number 種類ごとの番号
+     * @returns API が使う参照表記
+     */
+    readonly formatReference = (kind: Parameters<typeof formatReference>[0], number: number): string => formatReference(kind, number).replace(' ', '');
+    readonly estimate = estimateCost;
+
+    /**
+     * @param config ModelArk の接続設定
+     */
+    constructor(private readonly config: Config['modelark']) {}
+
+    /** 入力を API の content 配列へ変えて投入する。
+     * @param take 承認済みの固定入力
+     * @param references 送信可能な参照
+     * @param draftTaskID 本生成の元になる下書きのタスク ID
+     * @param signal 終了通知
+     * @returns 作成したタスクの ID
+     */
+    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal): Promise<{ engineJobId: string }> {
+        if (take.engine.model === 'h3') throw new Error('ModelArk では H3 を使えません。');
+        const content: Record<string, unknown>[] = [{ type: 'text', text: take.sentPrompt ?? '' }];
+        for (const reference of references) content.push({ type: `${reference.kind}_url`, [`${reference.kind}_url`]: { url: reference.url }, role: `reference_${reference.kind}` });
+        // 本生成では下書きのタスクだけを指定し、変更できない入力項目を再送しない
+        const body = draftTaskID ? { model: models[take.engine.model], content: [{ type: 'draft_task', draft_task: { id: draftTaskID } }], resolution: '1080p' } : {
+            model: models[take.engine.model], content, resolution: take.engine.draft ? '480p' : take.engine.resolution,
+            ratio: take.engine.ratio, duration: take.engine.duration, generate_audio: take.engine.generateAudio, draft: take.engine.draft || undefined,
+        };
+        const serialized = JSON.stringify(body);
+        if (Buffer.byteLength(serialized) > 64 * 1024 * 1024) throw new Error('参照を含む送信データが64MBを超えています。参照を減らしてください。');
+        const result = await this.request('', { method: 'POST', body: serialized, signal });
+        return { engineJobId: result.id };
+    }
+
+    /** タスクの現在の状態と結果 URL を取得する。
+     * @param engineJobId タスク ID
+     * @param signal 終了通知
+     * @returns 正規化した状態と実績トークン数
+     */
+    async poll(engineJobId: string, signal: AbortSignal): Promise<PollResult> {
+        const task = await this.request('/' + encodeURIComponent(engineJobId), { signal });
+        const status = task.status === 'queued' || task.status === 'running' || task.status === 'succeeded' ? task.status :
+            ['failed', 'cancelled', 'expired'].includes(task.status ?? '') ? 'failed' : 'unknown';
+        return { status, videoUrl: task.content?.video_url, tokens: task.usage?.completion_tokens, error: task.error?.message ?? (status === 'failed' ? `タスクの状態: ${task.status}` : undefined) };
+    }
+
+    /** 結果をメモリへ全量保持せず、一時ファイルへ保存する。
+     * @param url 結果の URL
+     * @param destination 保存先の一時ファイルのパス (未作成)
+     * @param signal 終了通知
+     */
+    async download(url: string, destination: string, signal: AbortSignal): Promise<void> {
+        const response = await fetch(url, { signal });
+        if (!response.ok || !response.body) throw new Error(`動画の取得に失敗しました (${response.status})。`);
+        await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), createWriteStream(destination, { flags: 'wx' }), { signal });
+    }
+
+    /** API の応答を検証し、失敗理由を呼び出し元へ返す。
+     * @param suffix タスク ID 部分
+     * @param init リクエストの設定
+     * @returns 検証済みのタスク
+     */
+    private async request(suffix: string, init: RequestInit) {
+        const response = await fetch(this.config.baseUrl.replace(/\/$/, '') + '/contents/generations/tasks' + suffix, {
+            ...init, headers: { Authorization: `Bearer ${this.config.apiKey}`, 'Content-Type': 'application/json' },
+            signal: AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(30000)]),
+        });
+        if (!response.ok) throw new Error(`ModelArk がリクエストを拒否しました (${response.status}): ${await response.text()}`);
+        return taskSchema.parse(await response.json());
+    }
+}
