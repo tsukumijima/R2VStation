@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 
-import { chromium, errors, type BrowserContext, type Locator, type Page } from 'playwright-core';
+import { chromium, errors, type BrowserContext, type Locator, type Page } from 'patchright';
 import { z } from 'zod';
 
 import { TransientPollError } from '~/.server/engines/adapter';
@@ -87,7 +87,7 @@ export class RunwayBrowser {
                 // 初めて使うときだけ専用プロファイルを開き、普段使いの Chrome へは接続しない
                 if (!this.context) {
                     this.context = await chromium.launchPersistentContext(this.config.runway.userDataDir, {
-                        channel: 'chrome', headless: false, colorScheme: 'dark', viewport: null,
+                        channel: 'chrome', headless: false, chromiumSandbox: true, colorScheme: 'dark', viewport: null,
                         args: ['--start-maximized'], acceptDownloads: true,
                     });
                     this.context.setDefaultTimeout(15000);
@@ -408,8 +408,7 @@ export class RunwayBrowser {
         await duration.press('Tab');
         await page.getByRole('dialog', { name: 'Duration', exact: true }).press('Escape');
         await page.getByRole('dialog', { name: 'Duration', exact: true }).waitFor({ state: 'hidden' });
-        const audio = page.getByRole('button', { name: 'Audio', exact: true });
-        if ((await audio.getAttribute('aria-pressed') === 'true') !== engine.generateAudio) await audio.click();
+        const audio = page.getByRole('toolbar', { name: 'Settings Toolbar' }).getByRole('button', { name: 'Audio', exact: true });
         setStep('references');
         // 前のテイクの参照を外し、同じ画面でも今回の参照だけを指定した順番で追加する
         const remove = page.getByRole('button', { name: /^Remove (Image|Video|Audio) \d+$/ });
@@ -420,6 +419,8 @@ export class RunwayBrowser {
                 .filter((button) => /^Remove (Image|Video|Audio) \d+$/.test(button.getAttribute('aria-label') ?? '')).length < previousCount, count);
         }
         const inputReferences = await this.addReferences(page, take, signal);
+        // 音声参照の追加で音声生成がオンになるため、全参照を追加してから指定値を適用する
+        if ((await audio.getAttribute('aria-pressed') === 'true') !== engine.generateAudio) await audio.click();
         setStep('prompt');
         await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill(take.sentPrompt ?? '');
         // 入力が保存されてセッションの URL が付くまで待ち、結果を別のセッションと取り違えない
@@ -582,9 +583,21 @@ export class RunwayBrowser {
         if (labels.length === 0) return references;
         const prompt = await this.readPrompt(page);
         const textbox = page.getByRole('textbox', { name: 'Prompt', exact: true });
+        const mentions = await textbox.locator('[data-reference][data-asset-id]').evaluateAll((chips) => chips.map((chip) => ({
+            label: chip.getAttribute('data-reference'), assetID: chip.getAttribute('data-asset-id'),
+        })));
+        let hasEditedPrompt = false;
         try {
-            // addReferences() と同じ入力方法と属性を使い、表示中の参照に番号から対応付ける
+            // 復元済みのチップを優先し、本文にない参照だけ一時入力で ID を確認する
             for (const label of labels) {
+                const mention = mentions.find((item) => item.label === label);
+                if (mention) {
+                    references.push({ label, assetID: z.string().uuid().parse(mention.assetID) });
+                    continue;
+                }
+                hasEditedPrompt = true;
+                // 同じ参照を続けて入力してもチップに変換されるよう、一度空にする
+                await textbox.fill('');
                 await textbox.fill(`${label} `);
                 const chip = page.locator('[data-reference]').filter({ hasText: label.slice(1) });
                 await chip.waitFor();
@@ -592,7 +605,7 @@ export class RunwayBrowser {
             }
         } finally {
             // 照合が終わったら、復元されたプロンプトの全文を元に戻す
-            await textbox.fill(prompt);
+            if (hasEditedPrompt) await textbox.fill(prompt);
         }
         return references;
     }

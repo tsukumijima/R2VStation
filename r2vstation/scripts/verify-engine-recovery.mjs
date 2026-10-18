@@ -4,7 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, truncate, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { chromium, errors } from 'playwright-core';
+import { chromium, errors } from 'patchright';
 import { register } from 'tsx/esm/api';
 
 const loader = register({ namespace: 'engine-recovery' });
@@ -134,7 +134,10 @@ try {
     const browser = new RunwayBrowser(refresh.config, refresh.data);
     browser.readPrompt = async () => prompt;
     const chipPage = {
-        getByRole: (role) => role === 'textbox' ? { fill: async (value) => { prompt = value; } } : { evaluateAll: async () => Object.keys(assetIDs) },
+        getByRole: (role) => role === 'textbox' ? {
+            fill: async (value) => { prompt = value; },
+            locator: () => ({ evaluateAll: async () => [{ label: '@Image 1', assetID: assetIDs['@Image 1'] }] }),
+        } : { evaluateAll: async () => Object.keys(assetIDs) },
         locator: () => ({ filter: () => ({ waitFor: async () => {}, getAttribute: async () => assetIDs[prompt.trim()] }) }),
     };
     const references = await browser.readReferenceAssetIDs(chipPage);

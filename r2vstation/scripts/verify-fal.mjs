@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import dayjs from 'dayjs';
-import { chromium } from 'playwright-core';
+import { chromium } from 'patchright';
 import { UNSAFE_decodeViaTurboStream as decode } from 'react-router';
 import sharp from 'sharp';
 import { register } from 'tsx/esm/api';
