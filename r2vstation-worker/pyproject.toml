@@ -1,0 +1,99 @@
+[project]
+name = "r2vstation-worker"
+version = "0.1.0"
+description = "R2VStation processing worker"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "fastapi>=0.128.0,<0.137.0",
+    "pydantic>=2.9.2,<2.10.0",
+    "pydantic-settings>=2.5.2,<2.6.0",
+    "taskipy>=1.14.0,<2.0.0",
+    "typer>=0.21.0,<1.0.0",
+    "uvicorn[standard]>=0.34.0,<1.0.0",
+    "uvloop>=0.21.0,<1.0.0; sys_platform == 'linux'",
+]
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.390,<2.0.0",
+    "ruff>=0.9.1,<1.0.0",
+]
+
+[tool.taskipy.tasks]
+serve = "python R2VStation-Worker.py"
+dev = "python R2VStation-Worker.py --reload"
+lint = "ruff check --fix . && pyright"
+format = "ruff format ."
+typecheck = "pyright"
+
+[tool.uv]
+package = false
+default-groups = ["dev"]
+exclude-newer = "1 week"
+
+[tool.ruff]
+# 1行の長さを最大120文字に設定
+line-length = 120
+# インデントの幅を4スペースに設定
+indent-width = 4
+# Python 3.13 を利用する
+target-version = "py313"
+# data/ ディレクトリは対象から除外する
+extend-exclude = ["data/"]
+
+[tool.ruff.lint]
+# flake8, pycodestyle, pyupgrade, isort, Ruff 固有のルールを使う
+select = ["F", "E", "W", "UP", "I", "RUF"]
+ignore = [
+    "E501",    # 1行の長さを超えている場合の警告を抑制
+    "E731",    # Do not assign a `lambda` expression, use a `def` を抑制
+    "RUF001",  # 全角記号など `ambiguous unicode character` も使いたいため
+    "RUF002",  # 全角記号など `ambiguous unicode character` も使いたいため
+    "RUF003",  # 全角記号など `ambiguous unicode character` も使いたいため
+]
+
+[tool.ruff.lint.isort]
+# インポートブロックの後に2行空ける
+lines-after-imports = 2
+
+[tool.ruff.format]
+# シングルクオートを使う
+quote-style = "single"
+# インデントにはスペースを使う
+indent-style = "space"
+
+[tool.pyright]
+# Python バージョンを指定
+pythonVersion = "3.13"
+# Pyright 実行時にワーカーの仮想環境を参照する
+venvPath = "."
+venv = ".venv"
+# TypeCheckingMode を strict に設定（VSCode の設定と同等）
+typeCheckingMode = "strict"
+# プロジェクトルートを指定
+pythonPlatform = "All"
+# インクルードするパッケージパス
+include = [
+    "app/",
+    "R2VStation-Worker.py",
+    "tests/",
+]
+# 除外するパス
+exclude = [
+    "**/__pycache__",
+    "**/.venv",
+    "**/node_modules",
+    "data/",
+    "logs/",
+]
+# VSCode の settings.json の diagnosticSeverityOverrides に対応する設定
+reportConstantRedefinition = "none"
+reportDeprecated = "warning"
+reportMissingTypeStubs = "none"
+reportPrivateImportUsage = "none"
+reportUnnecessaryComparison = "none"
+reportUnknownArgumentType = "none"
+reportUnknownMemberType = "none"
+reportUnknownVariableType = "none"
+reportUntypedFunctionDecorator = "none"
+reportUnusedFunction = "none"

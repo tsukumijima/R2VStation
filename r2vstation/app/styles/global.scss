@@ -1,0 +1,200 @@
+// Tailwind CSS の定義
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+// ***** Web フォントの定義 *****
+
+@font-face {
+    font-family: 'LINE Seed JP';
+    font-weight: 400;
+    font-display: swap;
+    src: url('/assets/fonts/LINESeedJP-Regular.woff2') format('woff2');
+}
+@font-face {
+    font-family: 'LINE Seed JP';
+    font-weight: 700;
+    font-display: swap;
+    src: url('/assets/fonts/LINESeedJP-Bold.woff2') format('woff2');
+}
+@font-face {
+    font-family: 'Twemoji';
+    font-weight: normal;
+    font-display: swap;
+    src: url('/assets/fonts/Twemoji.woff2') format('woff2');
+}
+
+// ***** ブラウザのデフォルトスタイルの上書き *****
+
+// Android でタップしたときのハイライトが出ないようにする
+* {
+    -webkit-tap-highlight-color: transparent;
+}
+
+// 選択時の色
+*::selection {
+    background-color: #41a2ec80;
+}
+
+// ***** SPA 全体に適用されるスタイル *****
+
+// 配色
+:root {
+    color-scheme: dark;
+    /* Tailwind の bg-{色}/{不透明度} と両立させるため、チャンネルはスペース区切り（rgb(R G B / A) 形式向け） */
+    --color-primary-dark: 23 142 232;
+    --color-primary: 65 162 236;
+    --color-primary-light: 130 201 255;
+    // 一覧の選択背景に使う専用色
+    --color-entry-current: 206 66% 32%;
+    --color-border: 59 62 67;
+    --color-border-light: 96 100 108;
+    --color-highlight: 250 239 141;
+    --background-dark: 32 35 39;
+    --background-normal: 42 46 51;
+    --background-light: 54 58 63;
+    --background-light-hover: 66 71 77;
+    --background-white: 255 255 255;
+    --background-white-blue: 242 251 255;
+    --text-normal: 251 238 234;
+    --text-light: 210 211 212;
+    --text-placeholder: 151 153 155;
+}
+
+// ページ遷移アニメーション (View Transitions API)
+::view-transition-old(root),
+::view-transition-new(root) {
+    animation-duration: 0.15s;
+    animation-timing-function: ease-out;
+}
+::view-transition-old(root) {
+    animation-name: app-view-fade-out;
+}
+::view-transition-new(root) {
+    animation-name: app-view-fade-in;
+}
+@keyframes app-view-fade-out {
+    to {
+        opacity: 0;
+    }
+}
+@keyframes app-view-fade-in {
+    from {
+        opacity: 0;
+    }
+}
+
+// 全体のスタイル
+html,
+body,
+#app {
+    min-height: 100vh;
+    min-height: 100dvh;
+}
+html {
+    overflow: hidden;
+    touch-action: manipulation;
+}
+
+// アプリケーションのルート
+body {
+    color: rgb(var(--text-normal));
+    background:
+        radial-gradient(circle at top right, rgba(65, 162, 236, 0.18), transparent 35%),
+        linear-gradient(180deg, rgb(var(--background-dark)) 0%, rgb(var(--background-normal)) 24%, rgb(var(--background-normal)) 100%);
+    font-family: 'LINE Seed JP', 'Twemoji', sans-serif;
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+
+    // Safari は Twemoji COLR をうまく描画できない？ので当面無効にする
+    @supports (-webkit-touch-callout: none) {
+        font-family: 'LINE Seed JP', sans-serif;
+    }
+}
+
+button,
+input {
+    font: inherit;
+}
+
+.scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--color-border-light)) transparent;
+}
+.scrollbar-thin::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+.scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+}
+.scrollbar-thin::-webkit-scrollbar-thumb {
+    background-color: rgb(var(--color-border-light));
+    border: 2px solid transparent;
+    border-radius: 9999px;
+    background-clip: content-box;
+}
+
+// スクロールはできるがスクロールバーは見せたくない領域用 (縦方向の余白を1pxも使わせない)
+.scrollbar-none {
+    scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+    display: none;
+}
+
+// 一覧行のフォーカス・チェック・ホバー色
+.entry-row--current {
+    background-color: hsl(var(--color-entry-current));
+    border-left-color: rgb(var(--color-primary));
+}
+.entry-row--checked {
+    background-color: hsl(var(--color-entry-current) / 0.42);
+}
+.entry-row--hoverable:hover {
+    background-color: hsl(var(--color-entry-current) / 0.26);
+}
+
+// ロード時のレイアウトシフトを防ぐ
+// ref: https://iconify.design/docs/iconify-icon/
+iconify-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1em;
+    min-height: 1em;
+}
+
+// ***** ユーティリティクラス *****
+
+// リンク用のスタイル
+.link {
+    color: rgb(var(--color-primary)) !important;
+    text-decoration: underline !important;
+    cursor: pointer;
+
+    &:visited {
+        color: rgb(var(--color-primary-dark)) !important;
+    }
+}
+
+// カーソルをポインターにする
+.cursor-pointer {
+    cursor: pointer;
+}
+
+// 1行に収まらないときに先頭側を「…」で省き、末尾を残す (相対パスのファイル名など、末尾が肝心な文字列向け)
+// 省略記号の位置は書字方向で決まるので箱だけを右→左にし、中身は <span dir="ltr"> で包んで文字の並びを保つ
+.truncate-start {
+    display: block;
+    overflow: hidden;
+    direction: rtl;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
