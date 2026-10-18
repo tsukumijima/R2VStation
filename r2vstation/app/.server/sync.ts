@@ -179,10 +179,9 @@ export class FileSync {
                     if (!take.file!.isIdentityPending && take.tile && !take.tile.isIdentityPending) {
                         const tilePath = await resolveInside(this.root, path.relative(this.root, path.join(session.path, take.tile.name)));
                         try {
-                            if (sameFile(take.tile.identity, await identify(tilePath))) {
-                                await recycle([tilePath]);
-                                delete take.tile;
-                            }
+                            // 別の画像に置き換わっていたら消さずに記録だけを外し、次の走査で読み直さない
+                            if (sameFile(take.tile.identity, await identify(tilePath))) await recycle([tilePath]);
+                            delete take.tile;
                         } catch (error) {
                             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
                             delete take.tile;
