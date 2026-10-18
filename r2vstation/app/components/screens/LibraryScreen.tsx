@@ -1,7 +1,7 @@
 import { Button, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Textarea } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { useLoaderData, useNavigate } from 'react-router';
 
 import { ConfirmModal } from '~/components/ConfirmModal';
@@ -13,7 +13,8 @@ import { UploadModal } from '~/components/UploadModal';
 import { showSnackbar } from '~/contexts/snackbar';
 import { useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
-import { LIBRARY_REFERENCE_KINDS, describeUploadDestination } from '~/stores/uploadDestination';
+import { useSaveUIState } from '~/hooks/useUIState';
+import { LIBRARY_REFERENCE_KINDS, adoptStoredUploadDestination, describeUploadDestination, rememberUploadDestination } from '~/stores/uploadDestination';
 import { expandBlockInlines } from '~/utils/PromptDoc';
 
 import styles from './LibraryScreen.module.scss';
@@ -21,7 +22,7 @@ import styles from './LibraryScreen.module.scss';
 import type { PromptBlockItem, ReferenceItem } from '~/components/GenerateViewModels';
 import type { OperationResult } from '~/hooks/useOperation';
 import type { LibraryLoaderData } from '~/routes/library';
-import type { UploadDestination } from '~/stores/uploadDestination';
+import type { StoredUploadDestination, UploadDestination } from '~/stores/uploadDestination';
 
 
 /**
@@ -70,7 +71,14 @@ export function LibraryScreen() {
     const descriptionTarget = useSignal<ReferenceItem | null>(null);
     const descriptionDraft = useSignal('');
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const saveUIState = useSaveUIState();
     useRevalidateOnChanges();
+
+    // 直前のアップロード先はサーバーの UI ステートが正本なので、読み直すたびに画面の既定へ取り込む
+    const storedUploadDestination = data.uiState.lastUploadDestination as StoredUploadDestination;
+    useEffect(() => {
+        adoptStoredUploadDestination(storedUploadDestination);
+    }, [storedUploadDestination]);
 
     const blocks = data.blocks.map(toBlockItem).sort((left, right) => left.name.localeCompare(right.name, 'ja'));
     const references = (data.references as Parameters<typeof toCatalogItem>[0][]).map(toCatalogItem);
@@ -361,6 +369,13 @@ export function LibraryScreen() {
                 canUseProject={false}
                 characters={characters.map(group => group.character).filter(character => character !== 'その他')}
                 onUpload={upload}
+                onRemember={(destination) => {
+                    const stored = rememberUploadDestination(destination, null);
+                    // ライブラリの画面では作品の参照を選べないので、保存するのはキャラクターの保存先だけ
+                    if (stored !== null) {
+                        saveUIState({ lastUploadDestination: stored });
+                    }
+                }}
                 onClose={() => {
                     uploadFiles.value = [];
                 }}

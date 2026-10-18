@@ -8,7 +8,6 @@ import {
     PROJECT_REFERENCE_KINDS,
     describeUploadDestination,
     lastUploadDestination,
-    rememberUploadDestination,
 } from '~/stores/uploadDestination';
 
 import type { UploadDestination } from '~/stores/uploadDestination';
@@ -36,6 +35,8 @@ interface UploadModalProps {
     characters: string[];
     /** 保存先を決めてアップロードする。終わるまでボタンを読み込み中にする */
     onUpload: (destination: UploadDestination) => Promise<void>;
+    /** 選んだ保存先を次の既定として覚える (サーバーの UI ステートへの保存は呼び出し側) */
+    onRemember: (destination: UploadDestination) => void;
     onClose: () => void;
 }
 
@@ -45,7 +46,7 @@ interface UploadModalProps {
  *
  * 種類を選ぶと保存先のフォルダが決まる。直前の選択を既定にするので、多くの場合はそのまま保存を押すだけで済む。
  */
-export function UploadModal({ files, canUseProject, characters, onUpload, onClose }: UploadModalProps) {
+export function UploadModal({ files, canUseProject, characters, onUpload, onRemember, onClose }: UploadModalProps) {
     const destination = useSignal<UploadDestination>(lastUploadDestination.value);
     const isUploading = useSignal(false);
 
@@ -71,7 +72,7 @@ export function UploadModal({ files, canUseProject, characters, onUpload, onClos
             return;
         }
         const chosen = current.scope === 'library' ? { ...current, character: current.character.trim() } : current;
-        rememberUploadDestination(chosen);
+        onRemember(chosen);
         isUploading.value = true;
         try {
             await onUpload(chosen);

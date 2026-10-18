@@ -1,0 +1,213 @@
+.materials {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    overflow: hidden;
+
+    &__body {
+        display: flex;
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+
+    &__browser {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        flex-shrink: 0;
+        min-width: 0;
+        border-right: 1px solid rgb(var(--color-border));
+        background: rgb(var(--background-dark) / 0.6);
+    }
+
+    &__compare {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-width: 0;
+        min-height: 0;
+    }
+
+    &__controls {
+        flex-shrink: 0;
+        width: 340px;
+        overflow-y: auto;
+        border-left: 1px solid rgb(var(--color-border));
+        background: rgb(var(--background-normal) / 0.5);
+
+        @media (max-width: 1279px) {
+            width: 300px;
+        }
+    }
+}
+
+.materials-mobile {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    overflow: hidden;
+
+    &__content {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+
+    &__process {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+    }
+
+    // スマホは入力と結果を上下に並べる高さを確保し、その下に設定を続ける
+    &__compare {
+        display: flex;
+        height: 460px;
+    }
+
+    &__tabs {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        flex-shrink: 0;
+        padding-bottom: env(safe-area-inset-bottom);
+        border-top: 1px solid rgb(var(--color-border));
+        background: rgb(var(--background-dark));
+    }
+
+    &__tab {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 2px;
+        padding: 6px 0 8px;
+        color: rgb(var(--text-placeholder));
+        font-size: 11px;
+        line-height: 1.3;
+
+        &--active {
+            color: rgb(var(--color-primary));
+        }
+    }
+}
+
+.material-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px;
+
+    &__section {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    &__heading {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        font-weight: 700;
+    }
+
+    &__count {
+        min-width: 20px;
+        padding: 0 6px;
+        border-radius: 9999px;
+        background: rgb(var(--background-light));
+        font-size: 11px;
+        line-height: 18px;
+        text-align: center;
+    }
+
+    &__description {
+        color: rgb(var(--text-placeholder));
+        font-size: 12px;
+        line-height: 1.6;
+    }
+
+    &__blocked {
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        line-height: 1.6;
+    }
+}
+
+.worker-offline {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: rgb(251 140 0 / 0.14);
+    color: #ffc27a;
+    font-size: 13px;
+    line-height: 1.6;
+
+    &__command {
+        display: block;
+        margin-top: 6px;
+        padding: 4px 8px;
+        border-radius: 6px;
+        background: rgb(0 0 0 / 0.35);
+        color: rgb(var(--text-normal));
+        font-family: ui-monospace, monospace;
+        user-select: all;
+    }
+}
+
+.job-actions {
+    padding: 10px 12px;
+    border: 1px solid rgb(var(--color-border-light));
+    border-radius: 8px;
+    background: rgb(var(--background-dark) / 0.6);
+}
+
+.job-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 4px 6px;
+    border-radius: 6px;
+    text-align: left;
+
+    &:hover {
+        background: hsl(var(--color-entry-current) / 0.26);
+    }
+
+    &--current {
+        background: hsl(var(--color-entry-current) / 0.6);
+
+        &:hover {
+            background: hsl(var(--color-entry-current) / 0.6);
+        }
+    }
+
+    &__thumbnail {
+        flex-shrink: 0;
+        width: 48px;
+        height: 32px;
+        border-radius: 4px;
+        object-fit: cover;
+        background: rgb(var(--background-dark));
+    }
+
+    &__status {
+        flex-shrink: 0;
+        color: rgb(var(--text-light));
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+
+        &--succeeded {
+            color: rgb(var(--color-primary-light));
+        }
+
+        &--failed {
+            color: #ff8a80;
+        }
+
+        &--cancelled {
+            color: rgb(var(--text-placeholder));
+        }
+    }
+}

@@ -33,9 +33,8 @@ export function ApprovalsScreen() {
     const operation = useOperation();
     useRevalidateOnChanges();
 
-    // loader は作品とセッションの名前を返さないので、名前は空のまま渡す (テイク番号を見出しにする)
     const entries = [...data.reserved, ...data.queued];
-    const items = entries.map(entry => toApprovalItem(entry.take, { projectName: '', sessionName: '' }));
+    const items = entries.map(entry => toApprovalItem(entry.take, { projectName: entry.projectName, sessionName: entry.sessionName }));
 
     /**
      * 失敗した操作の理由を出す

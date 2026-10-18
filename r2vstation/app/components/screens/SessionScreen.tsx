@@ -30,7 +30,8 @@ import { showSnackbar } from '~/contexts/snackbar';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
 import { useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
-import { describeUploadDestination } from '~/stores/uploadDestination';
+import { useSaveUIState } from '~/hooks/useUIState';
+import { adoptStoredUploadDestination, describeUploadDestination, rememberUploadDestination } from '~/stores/uploadDestination';
 import { expandPromptDoc, formatJpy, getReferenceLimitProblems } from '~/utils/PromptDoc';
 import { stableStringify } from '~/utils/stableStringify';
 import { createUUID } from '~/utils/uuid';
@@ -42,7 +43,7 @@ import type { PromptEditorHandle } from '~/components/PromptEditor';
 import type { DraftReference, GenerationData, GenerationEstimate, ReferenceView, SessionView, TakeView } from '~/components/screens/viewModels';
 import type { OperationResult } from '~/hooks/useOperation';
 import type { ProjectLoaderData } from '~/routes/projects.$projectId._index';
-import type { UploadDestination } from '~/stores/uploadDestination';
+import type { StoredUploadDestination, UploadDestination } from '~/stores/uploadDestination';
 
 
 /** 作品のホーム・セッション・テイクの route が受け取る loader のデータ */
@@ -91,10 +92,25 @@ function takeName(number: number): string {
 export function SessionScreen() {
     const data = useLoaderData() as SessionScreenData;
     const navigate = useNavigate();
-    const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
     const mobileTab = useSignal<MobileTab>(data.session !== undefined ? 'editor' : 'sessions');
     const operation = useOperation();
+    const saveUIState = useSaveUIState();
     useRevalidateOnChanges();
+
+    // 直前のアップロード先はサーバーの UI ステートが正本なので、読み直すたびに画面の既定へ取り込む
+    const storedUploadDestination = data.uiState.lastUploadDestination as StoredUploadDestination;
+    useEffect(() => {
+        adoptStoredUploadDestination(storedUploadDestination);
+    }, [storedUploadDestination]);
+
+    // 列の幅も UI ステートに残し、次回の起動でも同じ幅で開く
+    const shellLayout = {
+        sessionPaneWidthPx: data.uiState.columnWidths.session,
+        editorPaneWidthPx: data.uiState.columnWidths.editor,
+        onPaneWidthsCommit: (widths: { sessionPaneWidthPx: number; editorPaneWidthPx: number }) => {
+            saveUIState({ columnWidths: { session: widths.sessionPaneWidthPx, editor: widths.editorPaneWidthPx } });
+        },
+    };
 
     const projectId = data.project.id;
     const projectPath = `/projects/${projectId}`;
@@ -174,7 +190,7 @@ export function SessionScreen() {
 
     const sessionPane = (
         <SessionList
-            projects={[{ projectId, name: data.project.name }]}
+            projects={data.projects.map(project => ({ projectId: project.id, name: project.name }))}
             currentProjectId={projectId}
             onProjectChange={nextProjectId => navigate(`/projects/${nextProjectId}`)}
             onOpenProjects={() => navigate('/')}
@@ -186,15 +202,9 @@ export function SessionScreen() {
             }}
             onCreateSession={createSession}
             onRenameSession={renameSession}
-            approvalCount={approvalCount}
-            onOpenApprovals={() => {
-                // スマホはこの作品の承認待ちを下端のタブで出し、PC は全作品の承認待ちの画面へ移る
-                if (isDesktop === true) {
-                    navigate('/approvals');
-                } else {
-                    mobileTab.value = 'approvals';
-                }
-            }}
+            // 一覧の件数は全作品の承認待ちで、押すと全作品の承認待ちの画面を開く (スマホの「承認」タブはこの作品の分)
+            approvalCount={data.pendingApprovalCount}
+            onOpenApprovals={() => navigate('/approvals')}
             onOpenMaterials={() => navigate(`${projectPath}/materials`)}
             onOpenLibrary={() => navigate('/library')}
         />
@@ -234,7 +244,7 @@ export function SessionScreen() {
                 takePane={<div className="flex h-full items-center justify-center p-6 text-sm text-app-placeholder">セッションを開くと、ここにテイクが並びます。</div>}
                 approvalPane={approvalPane}
                 approvalCount={approvalCount}
-                onPaneWidthsCommit={() => undefined}
+                {...shellLayout}
                 mobileTab={mobileTab.value}
                 onMobileTabChange={(tab) => {
                     mobileTab.value = tab;
@@ -250,6 +260,10 @@ export function SessionScreen() {
             sessionPane={sessionPane}
             approvalPane={approvalPane}
             approvalCount={approvalCount}
+            shellLayout={shellLayout}
+            onRememberUpload={(destination) => {
+                saveUIState({ lastUploadDestination: rememberUploadDestination(destination, projectId) });
+            }}
             mobileTab={mobileTab.value}
             onMobileTabChange={(tab) => {
                 mobileTab.value = tab;
@@ -333,6 +347,10 @@ interface SessionWorkspaceProps {
     sessionPane: ReactNode;
     approvalPane: ReactNode;
     approvalCount: number;
+    /** 列の幅 (UI ステートの値と、変えたときの保存) */
+    shellLayout: { sessionPaneWidthPx?: number; editorPaneWidthPx?: number; onPaneWidthsCommit: (widths: { sessionPaneWidthPx: number; editorPaneWidthPx: number }) => void };
+    /** アップロードで選んだ保存先を UI ステートに覚える */
+    onRememberUpload: (destination: UploadDestination) => void;
     mobileTab: MobileTab;
     onMobileTabChange: (tab: MobileTab) => void;
 }
@@ -344,7 +362,7 @@ interface SessionWorkspaceProps {
  * 下書き (参照・プロンプト・生成の設定) は手元に持って即座に描き、少し待ってからまとめて保存する。
  * 読み直した下書きが手元の保存済みの内容と違うとき (エクスプローラーや MCP での変更) だけ、手元を置き換える。
  */
-function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, mobileTab, onMobileTabChange }: SessionWorkspaceProps) {
+function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shellLayout, onRememberUpload, mobileTab, onMobileTabChange }: SessionWorkspaceProps) {
     const { session, project } = data;
     // Session と表示用のテイクの交差型のままだと配列の操作で採否の項目が落ちるので、表示用のテイクの配列として扱う
     const sessionTakes = session.takes as TakeView[];
@@ -712,6 +730,7 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, mobi
                 canUseProject={true}
                 characters={characters}
                 onUpload={upload}
+                onRemember={onRememberUpload}
                 onClose={() => {
                     uploadFiles.value = [];
                 }}
@@ -821,7 +840,7 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, mobi
             takePane={takePane}
             approvalPane={approvalPane}
             approvalCount={approvalCount}
-            onPaneWidthsCommit={() => undefined}
+            {...shellLayout}
             mobileTab={mobileTab}
             onMobileTabChange={onMobileTabChange}
         />

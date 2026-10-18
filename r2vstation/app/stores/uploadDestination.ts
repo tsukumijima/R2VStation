@@ -7,50 +7,47 @@ export const PROJECT_REFERENCE_KINDS = ['Location', 'Look', 'Motion', 'Other'] a
 /** ライブラリのキャラクターの参照の種類 */
 export const LIBRARY_REFERENCE_KINDS = ['Capture', 'Face', 'Outfit', 'Sheet', 'Look'] as const;
 
-/** アップロードの保存先 */
+/** アップロードの保存先 (画面での形) */
 export type UploadDestination =
     | { scope: 'project'; kind: typeof PROJECT_REFERENCE_KINDS[number] }
     | { scope: 'library'; character: string; kind: typeof LIBRARY_REFERENCE_KINDS[number] };
 
-/** 直前の選択を覚えておくキー (サーバーの UI ステートができたら、そちらへ移す) */
-const STORAGE_KEY = 'r2vstation.uploadDestination';
+/** サーバーの UI ステートに保存する形 (作品の参照は作品の ID を持つ) */
+export type StoredUploadDestination =
+    | { projectID: string; kind: typeof PROJECT_REFERENCE_KINDS[number] }
+    | { character: string; kind: typeof LIBRARY_REFERENCE_KINDS[number] }
+    | null;
+
+/** 直前に選んだアップロードの保存先 (次のアップロードの既定にする)。正本はサーバーの UI ステート */
+export const lastUploadDestination = signal<UploadDestination>({ scope: 'project', kind: 'Other' });
 
 /**
- * 保存しておいた直前の選択を読む
+ * サーバーの UI ステートに保存されていた直前の保存先を、画面の既定として取り込む
  *
- * @returns 直前の選択 (なければ作品の Other)
+ * @param stored UI ステートの直前の保存先
  */
-function readStoredDestination(): UploadDestination {
-    try {
-        const stored = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? 'null') as UploadDestination | null;
-        // 読めた値が今の種類の一覧に合うときだけ使う
-        if (stored?.scope === 'project' && PROJECT_REFERENCE_KINDS.includes(stored.kind) === true) {
-            return stored;
-        }
-        if (stored?.scope === 'library' && LIBRARY_REFERENCE_KINDS.includes(stored.kind) === true && typeof stored.character === 'string') {
-            return stored;
-        }
-    } catch {
-        // 読めない値は捨てて既定に戻す
+export function adoptStoredUploadDestination(stored: StoredUploadDestination): void {
+    if (stored === null) {
+        return;
     }
-    return { scope: 'project', kind: 'Other' };
+    lastUploadDestination.value = 'projectID' in stored
+        ? { scope: 'project', kind: stored.kind }
+        : { scope: 'library', character: stored.character, kind: stored.kind };
 }
 
-/** 直前に選んだアップロードの保存先 (次のアップロードの既定にする) */
-export const lastUploadDestination = signal<UploadDestination>(typeof window !== 'undefined' ? readStoredDestination() : { scope: 'project', kind: 'Other' });
-
 /**
- * アップロードの保存先を覚える
+ * 画面で選んだ保存先を覚え、UI ステートに保存する形にする
  *
  * @param destination 選んだ保存先
+ * @param projectID いまの作品 (作品の参照を選んだときに記録する)
+ * @returns UI ステートに保存する形 (作品のない画面で作品の参照を選ぶことはないので、そのときは null)
  */
-export function rememberUploadDestination(destination: UploadDestination): void {
+export function rememberUploadDestination(destination: UploadDestination, projectID: string | null): StoredUploadDestination {
     lastUploadDestination.value = destination;
-    try {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(destination));
-    } catch {
-        // 保存できない環境では、この画面を開いている間だけ覚える
+    if (destination.scope === 'library') {
+        return { character: destination.character, kind: destination.kind };
     }
+    return projectID !== null ? { projectID, kind: destination.kind } : null;
 }
 
 /**

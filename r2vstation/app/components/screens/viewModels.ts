@@ -155,7 +155,7 @@ export function toReferenceItem(reference: DraftReference, catalog: readonly Ref
         name: basename(reference.path),
         thumbnailUrl,
         previewUrl: thumbnailUrl,
-        durationSec: null,
+        durationSec: found?.duration ?? null,
         description: found?.description ?? '',
         // 作品と Library のファイルの一覧にない参照は、消されたか動かされたもの
         isMissing: found === undefined,
@@ -178,7 +178,7 @@ export function toCatalogItem(reference: ReferenceView): ReferenceItem {
         name: reference.name,
         thumbnailUrl,
         previewUrl: thumbnailUrl,
-        durationSec: null,
+        durationSec: reference.duration ?? null,
         description: reference.description,
     };
 }
