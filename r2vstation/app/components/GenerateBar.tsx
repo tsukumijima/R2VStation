@@ -187,7 +187,8 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                     icon="solar:cpu-bolt-linear"
                     value={engine.engineId}
                     valueLabel={engine.label}
-                    options={engines.map(item => ({ key: item.engineId, label: item.label }))}
+                    // 投入の処理がないエンジンは選択肢に出したうえで、理由を添えて選べなくする
+                    options={engines.map(item => ({ key: item.engineId, label: item.label, description: item.unavailableReason ?? undefined, isDisabled: item.unavailableReason !== null }))}
                     isShrinkable
                     onSelect={engineId => update({ engineId: engineId as EngineSettings['engineId'] })}
                 />
@@ -226,7 +227,7 @@ interface SettingDropdownProps {
     value: string;
     /** ボタンに出す文言 (省略時は value) */
     valueLabel?: string;
-    options: { key: string; label: string }[];
+    options: { key: string; label: string; description?: string; isDisabled?: boolean }[];
     onSelect: (key: string) => void;
     /** 狭いときに文言を省略して縮めてよいか (エンジンとモデル) */
     isShrinkable?: boolean;
@@ -238,7 +239,8 @@ interface SettingDropdownProps {
  */
 function SettingDropdown({ ariaLabel, icon, value, valueLabel, options, onSelect, isShrinkable = false }: SettingDropdownProps) {
     return (
-        <Dropdown placement="top-start">
+        // 選べない理由の説明が長くても、狭い画面の外にはみ出さないようにする
+        <Dropdown placement="top-start" classNames={{ content: 'max-w-[calc(100vw-32px)]' }}>
             <DropdownTrigger>
                 <Button
                     size="sm"
@@ -256,10 +258,12 @@ function SettingDropdown({ ariaLabel, icon, value, valueLabel, options, onSelect
                 selectionMode="single"
                 disallowEmptySelection
                 selectedKeys={new Set([value])}
+                disabledKeys={options.filter(option => option.isDisabled === true).map(option => option.key)}
                 items={options}
+                itemClasses={{ description: 'whitespace-normal' }}
                 onAction={key => onSelect(String(key))}
             >
-                {option => <DropdownItem key={option.key}>{option.label}</DropdownItem>}
+                {option => <DropdownItem key={option.key} description={option.description}>{option.label}</DropdownItem>}
             </DropdownMenu>
         </Dropdown>
     );

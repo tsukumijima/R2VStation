@@ -2,7 +2,7 @@ import { useLoaderData, useNavigate } from 'react-router';
 
 import { ApprovalList } from '~/components/ApprovalList';
 import { ScreenHeader } from '~/components/screens/ScreenHeader';
-import { toApprovalItem, toMonthlyBudget } from '~/components/screens/viewModels';
+import { engineUnavailableReasons, toApprovalItem, toMonthlyBudget } from '~/components/screens/viewModels';
 import { showSnackbar } from '~/contexts/snackbar';
 import { useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
@@ -34,7 +34,10 @@ export function ApprovalsScreen() {
     useRevalidateOnChanges();
 
     const entries = [...data.reserved, ...data.queued];
-    const items = entries.map(entry => toApprovalItem(entry.take, { projectName: entry.projectName, sessionName: entry.sessionName }));
+    // 承認待ちの loader は能力の表を返さないので、返すようになるまでは投入の処理があるエンジンの前提で理由を決める
+    const capabilities = (data as { capabilities?: Parameters<typeof engineUnavailableReasons>[0] }).capabilities ?? null;
+    const unavailableReasons = engineUnavailableReasons(capabilities);
+    const items = entries.map(entry => toApprovalItem(entry.take, { projectName: entry.projectName, sessionName: entry.sessionName }, unavailableReasons));
 
     /**
      * 失敗した操作の理由を出す

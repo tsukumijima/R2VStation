@@ -118,6 +118,16 @@
         -webkit-line-clamp: 2;
     }
 
+    &__unavailable {
+        display: flex;
+        gap: 6px;
+        align-items: flex-start;
+        margin-top: 6px;
+        color: #ffc27a;
+        font-size: 12px;
+        line-height: 1.6;
+    }
+
     &__actions {
         display: flex;
         align-items: center;

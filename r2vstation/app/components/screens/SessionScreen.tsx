@@ -12,6 +12,7 @@ import { ReferencePanel } from '~/components/ReferencePanel';
 import { ReferencePickerModal } from '~/components/ReferencePickerModal';
 import {
     engineLabel,
+    engineUnavailableReasons,
     toApprovalItem,
     toBlockItem,
     toCatalogItem,
@@ -118,11 +119,13 @@ export function SessionScreen() {
     const projectPath = `/projects/${projectId}`;
     // 新しく作ったセッションが上に来るよう、作成日時の新しい順に並べる
     const sessions = [...data.sessions].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    // 投入の処理がないエンジン (Runway) の予約は承認できないので、その理由を一覧に出す
+    const unavailableReasons = engineUnavailableReasons(data.generation?.capabilities ?? null);
     // この作品の承認待ちと待ち行列 (待ち行列は投入の順に並べる)
     const pendingEntries = data.sessions
         .flatMap(session => session.takes
             .filter(take => take.status === 'reserved' || take.status === 'queued')
-            .map(take => ({ sessionId: session.id, take, item: toApprovalItem(take, { projectName: data.project.name, sessionName: session.name }) })))
+            .map(take => ({ sessionId: session.id, take, item: toApprovalItem(take, { projectName: data.project.name, sessionName: session.name }, unavailableReasons) })))
         .sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? ''));
     const pendingTakes = pendingEntries.map(entry => entry.item);
     const approvalCount = pendingTakes.filter(item => item.status === 'reserved').length;
@@ -587,7 +590,10 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
     const quote = isDraftSaved === true ? generation?.estimate ?? null : null;
     // 空のプロンプトでは生成しても意味のある結果にならず、課金だけが起きるので押せなくする
     const isPromptEmpty = expandPromptDoc(draft.value.prompt as PromptDoc, references, blocks).trim() === '';
+    const selectedEngine = engines.find(engine => engine.engineId === (draft.value.engine as EngineSettings).engineId);
     const blockedReasons = [
+        // 投入の処理がないエンジンが下書きに保存されていたときも、押せない理由を先に出す
+        ...(selectedEngine?.unavailableReason !== null && selectedEngine?.unavailableReason !== undefined ? [selectedEngine.unavailableReason] : []),
         ...(isPromptEmpty === true ? ['プロンプトを書くと生成できます'] : []),
         ...limitProblems,
         ...(isOverPromptLimit === true ? [`プロンプトが ${promptLength - (model.promptMaxChars ?? 0)} 文字多すぎます`] : []),

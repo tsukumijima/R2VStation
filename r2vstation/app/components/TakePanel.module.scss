@@ -171,6 +171,15 @@
     &--danger &__description {
         color: #ffb4b4;
     }
+
+    // 投入できたか分からないテイクは、失敗とも生成中とも違う注意の色にする
+    &--warning {
+        color: #ffc27a;
+    }
+
+    &--warning &__description {
+        color: #ffd9a8;
+    }
 }
 
 // ***** 評価と操作 *****
@@ -365,6 +374,10 @@
 
     &--failed &__status {
         color: #ffb4b4;
+    }
+
+    &--unknown &__status {
+        color: #ffc27a;
     }
 
     &__badges {

@@ -115,6 +115,8 @@ export interface EngineOption {
     /** 従量課金か (課金ありは生成ボタンが2段階になる) */
     isBillable: boolean;
     models: ModelCapability[];
+    /** 投入できない理由 (アダプタがまだないエンジン)。投入できるエンジンは null */
+    unavailableReason: string | null;
 }
 
 /** 現在の入力での見積もり */
@@ -183,6 +185,8 @@ export interface TakeItem {
     isDraft: boolean;
     /** 手で置いた動画のテイク (エンジン設定を持たない) か */
     isManual: boolean;
+    /** 投入の応答が失われ、エンジンが受け付けたか分からないまま止まっているか (自動では投入し直さない) */
+    isSubmissionUnknown: boolean;
     /** Rejected フォルダにあるか */
     isRejected: boolean;
     videoUrl: string | null;
@@ -225,5 +229,7 @@ export interface ApprovalItem {
     estimateJpy: number;
     /** どこから来た予約か */
     via: 'ui' | 'mcp';
+    /** 投入できない理由 (アダプタがまだないエンジンの予約)。投入できるなら null */
+    unavailableReason: string | null;
     createdAt: string;
 }

@@ -141,7 +141,7 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
                                         <Button
                                             size="sm"
                                             color="primary"
-                                            isDisabled={isOverBudget || isDisabled}
+                                            isDisabled={isOverBudget || isDisabled || item.unavailableReason !== null}
                                             isLoading={runningIds.value.has(item.takeId)}
                                             startContent={runningIds.value.has(item.takeId) === false ? <Icon icon="solar:videocamera-record-linear" width="18" /> : undefined}
                                             onPress={() => void approve(item.takeId)}
@@ -194,6 +194,12 @@ function ApprovalSummary({ item }: { item: ApprovalItem }) {
                 {item.isDraft === true && ' · Draft'} · {dayjs(item.createdAt).format('M/D HH:mm')}
             </div>
             <p className={styles['approval-item__prompt']}>{item.promptExcerpt}</p>
+            {item.unavailableReason !== null && (
+                <p className={styles['approval-item__unavailable']}>
+                    <Icon icon="solar:danger-triangle-linear" width="16" className="shrink-0" />
+                    {item.unavailableReason}取り消して、ModelArk で生成し直してください。
+                </p>
+            )}
         </div>
     );
 }

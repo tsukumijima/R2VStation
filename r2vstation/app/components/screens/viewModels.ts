@@ -30,6 +30,7 @@ export type DraftReference = SessionView['draft']['references'][number];
 export type ReferenceView = ProjectLoaderData['references'][number];
 export type BlockView = ProjectLoaderData['blocks'][number];
 export type GenerationData = SessionLoaderData['generation'];
+type CapabilityEntry = GenerationData['capabilities'][number];
 export type ReferenceAvailability = SessionView['referenceAvailability'][number];
 export type GenerationEstimate = NonNullable<GenerationData['estimate']>;
 type EstimateCost = GenerationEstimate['cost'];
@@ -54,11 +55,13 @@ const ENGINE_ORDER: EngineId[] = ['modelark', 'runway-unlimited', 'runway-credit
  * @returns エンジンごとの選択肢 (Unlimited だけが追加の料金なし)
  */
 export function toEngineOptions(capabilities: GenerationData['capabilities']): EngineOption[] {
+    const reasons = engineUnavailableReasons(capabilities);
     return ENGINE_ORDER
         .map(engineId => ({
             engineId,
             label: ENGINE_LABELS[engineId],
             isBillable: engineId !== 'runway-unlimited',
+            unavailableReason: reasons.get(engineId) ?? null,
             models: capabilities.filter(entry => entry.engineId === engineId).map((entry): ModelCapability => ({
                 model: entry.model,
                 label: modelLabel(entry.model),
@@ -72,6 +75,34 @@ export function toEngineOptions(capabilities: GenerationData['capabilities']): E
             })),
         }))
         .filter(engine => engine.models.length > 0);
+}
+
+/** 能力の表を受け取れない画面で使う、投入の処理がまだないエンジンの理由 (サーバーの能力の表と同じ判断) */
+const RUNWAY_NOT_CONNECTED_REASON = 'Runway の自動操作はまだつながっていないため、投入できません。';
+
+/**
+ * エンジンごとの、投入できない理由を求める
+ *
+ * サーバーの能力の表が「未接続」と返したエンジンは、その理由を使う。
+ * 能力の表を受け取れない画面 (承認待ちの loader は能力の表を返さない) では、投入の処理があるのは ModelArk だけという前提で決める。
+ *
+ * @param capabilities サーバーの能力の表 (受け取れない画面では null)
+ * @returns エンジンから理由への対応 (投入できるエンジンは含まない)
+ */
+export function engineUnavailableReasons(capabilities: readonly CapabilityEntry[] | null): Map<EngineId, string> {
+    const reasons = new Map<EngineId, string>();
+    for (const engineId of ENGINE_ORDER) {
+        // 能力の表があれば、そのエンジンのモデルがどれも未接続のときだけ理由を付ける
+        if (capabilities !== null) {
+            const entries = capabilities.filter(entry => entry.engineId === engineId);
+            if (entries.length > 0 && entries.every(entry => entry.isConnected === false)) {
+                reasons.set(engineId, entries.find(entry => entry.unavailableReason !== undefined)?.unavailableReason ?? RUNWAY_NOT_CONNECTED_REASON);
+            }
+        } else if (engineId !== 'modelark') {
+            reasons.set(engineId, RUNWAY_NOT_CONNECTED_REASON);
+        }
+    }
+    return reasons;
 }
 
 /**
@@ -210,7 +241,20 @@ export function toBlockItem(block: BlockView): PromptBlockItem {
  * @returns あれば true
  */
 function hasActiveTakes(session: SessionView): boolean {
-    return session.takes.some(take => ['reserved', 'queued', 'submitting', 'generating'].includes(take.status));
+    // 投入できたか分からずに止まっているテイクは、もう動いていないので「生成中」に数えない
+    return session.takes.some(take => ['reserved', 'queued', 'submitting', 'generating'].includes(take.status) && isSubmissionUnknown(take) === false);
+}
+
+/**
+ * 投入の応答が失われ、エンジンが受け付けたか分からないまま止まっているテイクか
+ *
+ * サーバーは二重課金を避けるため、このテイクを自動では投入し直さず、投入中のまま止める。
+ *
+ * @param take テイク
+ * @returns 止まっていれば true
+ */
+export function isSubmissionUnknown(take: Pick<TakeView, 'status' | 'job'>): boolean {
+    return take.status === 'submitting' && take.job?.error?.step === 'submit-unknown';
 }
 
 /**
@@ -251,6 +295,7 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[]): TakeItem
         duration: engine?.duration ?? 0,
         isDraft: engine?.draft ?? false,
         isManual: engine === undefined,
+        isSubmissionUnknown: isSubmissionUnknown(take),
         isRejected: take.isRejected,
         videoUrl: take.path !== undefined ? mediaUrl('files', take.path) : null,
         thumbnailUrl: take.path !== undefined ? mediaUrl('thumbnails', take.path) : null,
@@ -270,11 +315,17 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[]): TakeItem
  *
  * @param take テイク
  * @param names 作品とセッションの名前 (分からなければ空)
+ * @param unavailableReasons エンジンごとの投入できない理由
  * @returns 一覧の1件
  */
-export function toApprovalItem(take: TakeView | (Omit<TakeView, 'isRejected'> & { isRejected?: boolean }), names: { projectName: string; sessionName: string }): ApprovalItem {
+export function toApprovalItem(
+    take: TakeView | (Omit<TakeView, 'isRejected'> & { isRejected?: boolean }),
+    names: { projectName: string; sessionName: string },
+    unavailableReasons: ReadonlyMap<EngineId, string>,
+): ApprovalItem {
     const engine = take.engine as TakeView['engine'] | undefined;
     return {
+        unavailableReason: engine !== undefined ? unavailableReasons.get(engine.engineId) ?? null : null,
         takeId: take.id,
         status: take.status === 'queued' ? 'queued' : 'reserved',
         projectName: names.projectName,

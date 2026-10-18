@@ -162,7 +162,7 @@ export function TakePanel({
 
     // 生成中のテイクがある間だけ、経過時間を1秒ごとに進める
     useSignalEffect(() => {
-        const hasRunning = takesSignal.value.some(take => take.status === 'generating' || take.status === 'submitting');
+        const hasRunning = takesSignal.value.some(take => (take.status === 'generating' || take.status === 'submitting') && take.isSubmissionUnknown === false);
         if (hasRunning === false) {
             return;
         }
@@ -588,6 +588,17 @@ function PreviewStage({ take, mode, now }: { take: TakeItem | null; mode: 'playe
     if (take.status === 'queued') {
         return <StageMessage icon="solar:hourglass-linear" title="待ち行列で順番を待っています" description="生成の枠が空くと自動で投入します。" />;
     }
+    // 投入できたか分からずに止まったテイクは、回る印を出さずに、エンジン側の履歴を確かめるよう案内する
+    if (take.isSubmissionUnknown === true) {
+        return (
+            <StageMessage
+                icon="solar:question-circle-linear"
+                tone="warning"
+                title="投入できたか分かりません"
+                description={`${take.error?.message ?? '投入の応答を受け取れず、エンジンが受け付けたかを確認できません。エンジン側の履歴を確認してください。'}同じ内容を生成し直すと、二重に課金されることがあります。`}
+            />
+        );
+    }
     if (take.status === 'submitting' || take.status === 'generating') {
         return (
             <StageMessage
@@ -620,9 +631,9 @@ function PreviewStage({ take, mode, now }: { take: TakeItem | null; mode: 'playe
 /**
  * プレビューの領域に出す状態の表示
  */
-function StageMessage({ icon, title, description, tone }: { icon: string; title: string; description?: string; tone?: 'danger' }) {
+function StageMessage({ icon, title, description, tone }: { icon: string; title: string; description?: string; tone?: 'danger' | 'warning' }) {
     return (
-        <div className={[styles['stage-message'], tone === 'danger' ? styles['stage-message--danger'] : ''].join(' ')}>
+        <div className={[styles['stage-message'], tone !== undefined ? styles[`stage-message--${tone}`] : ''].join(' ')}>
             <Icon icon={icon} width="40" />
             <p className="font-bold">{title}</p>
             {description !== undefined && <p className={styles['stage-message__description']}>{description}</p>}
@@ -885,7 +896,9 @@ function TakeListItem({ take, mode, now, isSelected, isCurrent, onClick, onOpenM
         switch (take.status) {
             case 'reserved': return { icon: 'solar:checklist-minimalistic-linear', label: '承認待ち' };
             case 'queued': return { icon: 'solar:hourglass-linear', label: '待ち行列' };
-            case 'submitting': return { icon: 'svg-spinners:ring-resize', label: '投入中' };
+            case 'submitting': return take.isSubmissionUnknown === true
+                ? { icon: 'solar:question-circle-linear', label: '投入不明' }
+                : { icon: 'svg-spinners:ring-resize', label: '投入中' };
             case 'generating': return { icon: 'svg-spinners:ring-resize', label: take.submittedAt !== null ? formatElapsed(take.submittedAt, now) : '生成中' };
             case 'failed': return { icon: 'solar:danger-triangle-linear', label: '失敗' };
             default: return null;
@@ -904,6 +917,7 @@ function TakeListItem({ take, mode, now, isSelected, isCurrent, onClick, onOpenM
                 isSelected === true ? styles['take-item--selected'] : '',
                 take.isRejected === true ? styles['take-item--rejected'] : '',
                 take.status === 'failed' ? styles['take-item--failed'] : '',
+                take.isSubmissionUnknown === true ? styles['take-item--unknown'] : '',
             ].join(' ')}
             onClick={onClick}
             onKeyDown={() => undefined}
