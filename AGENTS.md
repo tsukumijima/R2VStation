@@ -24,6 +24,8 @@ R2VStation は、動画生成 AI (主に Seedance) で映像作品を作るた�
   - 画面を変更した時は、必ず実装した画面が動作しているか確認すること
 - Worker (GPU マシンで動かす Python サーバー) は `r2vstation-worker/` 以下で `uv run task serve` 。ポートは 10601
   - Worker は常駐させず、使うときだけ手動で起動する。使わない間に GPU のメモリを占有しないため
+  - Worker は当面 NVIDIA GPU を持つ Linux マシンでだけ動かす。依存の導入・lint・型検査・実行もそのマシンで行い、アプリを動かす Windows 機には Worker の依存を入れない
+  - Worker の依存はビルド済みの wheel がある版だけを使う。導入時にソースからのビルドが必要になる版に固定しない
 - yarn は `r2vstation/` 以下に移動した状態で実行すること。ルートディレクトリには Node.js 関連のパッケージ管理ファイルは配置していない
 - Worker では uv を使っているので、python コマンドは必ず全て `uv run` 経由で実行する
 - **常駐処理は `r2vstation/server.js` で1回だけ起動する**。Runway の自動操作・生成の完了待ち・フォルダの監視・トンネルの管理のような、モジュールの読み込み時から動き続ける処理を route や `.server/` の import の副作用で始めてはいけない。Vite がサーバー側のコードを差し替えるたびに古い処理が止まらずに残り、保存するたびに同じ処理が増えるためである。常駐処理は `getLoadContext` を通して loader・action・MCP に渡し、そのコードを変えたときはプロセスを再起動して反映させる
