@@ -314,5 +314,5 @@ class MaterialProcessor:
         else:
             output = folder / 'result.mp4'
             audio = source if isinstance(options, SAMOptions) and options.should_keep_audio is True else None
-            self.media.encode_h264_mp4(composited, output, fps, audio)
+            self.media.encode_h264_mp4(composited, output, fps, color, audio)
         return [output, *extras]

@@ -303,6 +303,7 @@ class MediaProcessor:
         frames_folder: Path,
         output_path: Path,
         fps: float,
+        background_color: tuple[int, int, int],
         audio_source: str | Path | None = None,
     ) -> None:
         """
@@ -312,6 +313,7 @@ class MediaProcessor:
             frames_folder (Path): RGB PNG 連番のディレクトリ
             output_path (Path): 出力 MP4 パス
             fps (float): 出力 fps
+            background_color (tuple[int, int, int]): MP4 の余白に使う背景色
             audio_source (str | Path | None): 音声を引き継ぐ入力動画 (None で無音)
         """
 
@@ -331,10 +333,12 @@ class MediaProcessor:
         else:
             command.append('-an')
         # yuv420p の寸法を偶数にそろえ、奇数の場合は右端と下端に最大1ピクセルの余白を足す
+        ## 余白はフレームの合成に使った背景色で塗る
+        pad_color = f'0x{background_color[0]:02x}{background_color[1]:02x}{background_color[2]:02x}'
         command.extend(
             [
                 '-vf',
-                'pad=ceil(iw/2)*2:ceil(ih/2)*2',
+                f'pad=ceil(iw/2)*2:ceil(ih/2)*2:color={pad_color}',
                 '-c:v',
                 'libx264',
                 '-crf',
