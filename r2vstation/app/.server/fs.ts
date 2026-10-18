@@ -1,0 +1,157 @@
+import { createHash } from 'node:crypto';
+import { mkdir, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+
+import trash from 'trash';
+import writeFileAtomic from 'write-file-atomic';
+import { z } from 'zod';
+
+import type { FileIdentity } from '~/.server/schema';
+
+const pending = new Map<string, Promise<unknown>>();
+export const videoExtensions = new Set(['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v']);
+export const imageExtensions = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp']);
+export const audioExtensions = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac']);
+
+/** 同じパスの読み取りから書き込みまでを直列に実行する。
+ * @param filePath 排他対象の絶対パス
+ * @param operation 正本を操作する処理
+ * @returns 操作の結果
+ */
+export async function serialize<T>(filePath: string, operation: () => Promise<T>): Promise<T> {
+    const key = path.resolve(filePath).toLowerCase();
+    const previous = pending.get(key) ?? Promise.resolve();
+    const result = previous.catch(() => undefined).then(operation);
+    pending.set(key, result);
+    try {
+        return await result;
+    } finally {
+        // 後続があれば、その処理が終わるまで列を保持する
+        if (pending.get(key) === result) pending.delete(key);
+    }
+}
+
+/** JSON を読み、スキーマで検証する。
+ * @param filePath JSON の絶対パス
+ * @param schema 正本のスキーマ
+ * @returns 検証済みの値
+ */
+export async function readJSON<T>(filePath: string, schema: z.ZodType<T>): Promise<T> {
+    return schema.parse(JSON.parse(await readFile(filePath, 'utf8')));
+}
+
+/** 検証した JSON を一時ファイルから置き換える。呼び出し元で serialize を使う。
+ * @param filePath JSON の絶対パス
+ * @param schema 正本のスキーマ
+ * @param value 保存する値
+ */
+export async function writeJSON<T>(filePath: string, schema: z.ZodType<T>, value: T): Promise<void> {
+    await mkdir(path.dirname(filePath), { recursive: true });
+    await writeFileAtomic(filePath, JSON.stringify(schema.parse(value), null, 4) + '\n');
+}
+
+/** ファイル ID と、サイズ・先頭・中間・末尾の指紋を取得する。
+ * @param filePath 対象の絶対パス
+ * @returns ファイルの身元
+ */
+export async function identify(filePath: string): Promise<FileIdentity> {
+    const info = await stat(filePath, { bigint: true });
+    const size = Number(info.size);
+    const hash = createHash('sha256').update(String(size));
+    const handle = await open(filePath, 'r');
+    try {
+        // 小さいファイルも同じ3地点の規則で読み、全体読み込みの量を一定にする
+        for (const offset of [0, Math.max(0, Math.floor(size / 2) - 32768), Math.max(0, size - 65536)]) {
+            const buffer = Buffer.alloc(Math.min(65536, size - offset));
+            const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+            hash.update(buffer.subarray(0, bytesRead));
+        }
+    } finally {
+        await handle.close();
+    }
+    return { ino: String(info.ino), dev: String(info.dev), size, fingerprint: hash.digest('hex') };
+}
+
+/** ファイル ID の一致を判定する。
+ * @param left 記録された身元
+ * @param right 現在の身元
+ * @returns 同じ実体なら true
+ */
+export function sameFile(left: FileIdentity, right: FileIdentity): boolean {
+    return left.ino === right.ino && left.dev === right.dev;
+}
+
+/** ルート内のパスを返す。既存の祖先の実パスまで確認する。
+ * @param root 許可するルート
+ * @param relativePath ルートからの相対パス
+ * @returns 検証済みの絶対パス
+ */
+export async function resolveInside(root: string, relativePath: string): Promise<string> {
+    const target = path.resolve(root, relativePath);
+    const rootPath = await realpath(root);
+    assertInside(root, target);
+    let ancestor = target;
+    // 新規ファイルでは、最初に存在する親までさかのぼってリンク先を確かめる
+    while (true) {
+        try {
+            assertInside(rootPath, await realpath(ancestor));
+            return target;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            ancestor = path.dirname(ancestor);
+        }
+    }
+}
+
+/** パスがルート内か検証する。
+ * @param root 許可するルート
+ * @param target 対象の絶対パス
+ */
+function assertInside(root: string, target: string): void {
+    const relative = path.relative(root, target);
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+        throw new Error('作品フォルダの外は指定できません。');
+    }
+}
+
+/** 人が付ける名前を1階層のファイル名として検証する。
+ * @param name 入力された名前
+ * @returns 検証済みの名前
+ */
+export function validateName(name: string): string {
+    return z.string().trim().min(1).refine((value) =>
+        !/[<>:"/\\|?*]/.test(value) && ![...value].some((character) => character.charCodeAt(0) < 32) && !/[. ]$/.test(value) &&
+        !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value) && value !== '..',
+    '名前に使用できない文字が含まれています。').parse(name);
+}
+
+/** リンクをたどらずにフォルダ配下のファイルを列挙する。
+ * @param directory 起点の絶対パス
+ * @returns ファイルの絶対パス一覧
+ */
+export async function walk(directory: string): Promise<string[]> {
+    let entries;
+    try {
+        entries = await readdir(directory, { withFileTypes: true });
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw error;
+    }
+    const files: string[] = [];
+    // シンボリックリンクとジャンクションを走査対象から外す
+    for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue;
+        const entryPath = path.join(directory, entry.name);
+        if (entry.isDirectory()) files.push(...await walk(entryPath));
+        else if (entry.isFile()) files.push(entryPath);
+    }
+    return files;
+}
+
+/** Windows を含む OS のごみ箱へ送る。
+ * @param filePaths 削除する絶対パス一覧
+ */
+export async function recycle(filePaths: string[]): Promise<void> {
+    await trash(filePaths, { glob: false });
+}
+

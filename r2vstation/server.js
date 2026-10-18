@@ -1,6 +1,9 @@
+import { fileURLToPath } from 'node:url';
+
 import compression from 'compression';
 import express from 'express';
 import morgan from 'morgan';
+import { tsImport } from 'tsx/esm/api';
 
 
 const BUILD_PATH = './dist/server/index.js';
@@ -10,8 +13,9 @@ const PORT = 10600;
 const app = express();
 
 // 常駐処理はここでプロセスごとに1回だけ起動し、Vite のモジュール再読み込みから切り離す
-// 監視や生成の完了待ちを追加するときは、このオブジェクトに起動済みのインスタンスを格納する
-const backgroundServices = {};
+// tsx で通常の Node モジュールとして読み、Vite の再読み込みから独立させる
+const { startServices } = await tsImport('./app/.server/services.ts', import.meta.url);
+const backgroundServices = await startServices(fileURLToPath(new URL('.', import.meta.url)));
 app.use((_request, response, next) => {
     response.locals.backgroundServices = backgroundServices;
     next();
@@ -26,7 +30,11 @@ if (IS_DEVELOPMENT) {
             server: { middlewareMode: true },
         }),
     );
-    app.use(viteDevServer.middlewares);
+    // ファイル配信 API の検証は route が受け持ち、Vite の静的配信を通さずに渡す
+    app.use((request, response, next) => {
+        if (request.path.startsWith('/api/') || request.path === '/mcp') return next();
+        return viteDevServer.middlewares(request, response, next);
+    });
     app.use(async (request, response, next) => {
         try {
             const source = await viteDevServer.ssrLoadModule('./server/app.ts');
@@ -46,6 +54,15 @@ if (IS_DEVELOPMENT) {
     app.use(express.static('dist/client', { maxAge: '1h' }));
     app.use(await import(BUILD_PATH).then((module) => module.app));
 }
-app.listen(PORT, '0.0.0.0', () => {
+const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server is running on http://0.0.0.0:${PORT}`);
 });
+
+// 自分のプロセスが終了するときに監視を解放する
+for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, async () => {
+        await backgroundServices.sync.close();
+        server.close();
+        process.exit(0);
+    });
+}

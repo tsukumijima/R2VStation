@@ -1,0 +1,149 @@
+import { z } from 'zod';
+
+import { blockContentSchema, compositionSchema, ratingChangeSchema } from '~/.server/schema';
+import { backgroundServicesContext } from '~/context';
+
+import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
+
+/** loader・action の失敗を画面から読める応答へ変える。
+ * @param operation リクエストの処理
+ * @returns 結果か理由を含む応答
+ */
+export async function respond<T>(operation: () => Promise<T>): Promise<T | Response> {
+    try { return await operation(); }
+    catch (error) {
+        console.error('Request failed', error);
+        const message = error instanceof Error ? error.message : '処理に失敗しました。もう一度お試しください。';
+        const code = (error as NodeJS.ErrnoException).code;
+        const status = code === 'ENOENT' ? 404 : code === 'EACCES' ? 403 : 400;
+        return Response.json({ ok: false, error: message }, { status });
+    }
+}
+
+/** 作品一覧を返す。
+ * @param args loader の引数
+ * @returns 一覧データ
+ */
+export async function projectsLoader({ context }: LoaderFunctionArgs) {
+    return context.get(backgroundServicesContext).operations.listProjects();
+}
+export type ProjectsLoaderData = Awaited<ReturnType<typeof projectsLoader>>;
+
+/** 作品・セッション一覧と参照・ブロックを返す。
+ * @param args loader の引数
+ * @returns 作品画面のデータ
+ */
+export async function projectLoader({ context, params, request }: LoaderFunctionArgs) {
+    const { operations } = context.get(backgroundServicesContext);
+    const projectID = z.string().uuid().parse(params.projectId);
+    const data = await operations.openProject(projectID);
+    const references = await operations.searchReferences(new URL(request.url).searchParams.get('q') ?? '', projectID);
+    return { ...data, references, blocks: await operations.listBlocks() };
+}
+export type ProjectLoaderData = Awaited<ReturnType<typeof projectLoader>>;
+
+/** 選んだセッションとテイクを返す。
+ * @param args loader の引数
+ * @returns 生成画面のデータ
+ */
+export async function sessionLoader(args: LoaderFunctionArgs) {
+    const data = await projectLoader(args);
+    const session = data.sessions.find((entry) => entry.id === args.params.sessionId);
+    if (!session) throw new Error('セッションが見つかりません。');
+    const take = args.params.takeId ? session.takes.find((entry) => entry.id === args.params.takeId) : undefined;
+    if (args.params.takeId && !take) throw new Error('テイクが見つかりません。');
+    return { ...data, session, take };
+}
+export type SessionLoaderData = Awaited<ReturnType<typeof sessionLoader>>;
+export type TakeLoaderData = SessionLoaderData;
+export type MaterialsLoaderData = ProjectLoaderData;
+
+/** 共有ライブラリの参照と定型文ブロックを返す。
+ * @param args loader の引数
+ * @returns ライブラリのデータ
+ */
+export async function libraryLoader({ context, request }: LoaderFunctionArgs) {
+    const { operations } = context.get(backgroundServicesContext);
+    return { references: await operations.searchReferences(new URL(request.url).searchParams.get('q') ?? ''), blocks: await operations.listBlocks() };
+}
+export type LibraryLoaderData = Awaited<ReturnType<typeof libraryLoader>>;
+
+/** 全作品の承認待ちと待ち行列を正本から集める。
+ * @param args loader の引数
+ * @returns 承認待ちと待ち行列
+ */
+export async function approvalsLoader({ context }: LoaderFunctionArgs) {
+    const { operations } = context.get(backgroundServicesContext);
+    const entries = [];
+    for (const project of (await operations.listProjects()).projects) {
+        const { sessions } = await operations.openProject(project.id);
+        for (const session of sessions) {
+            for (const take of session.takes) entries.push({ projectID: project.id, sessionID: session.id, take });
+        }
+    }
+    return {
+        reserved: entries.filter(({ take }) => take.status === 'reserved'),
+        queued: entries.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? '')),
+    };
+}
+export type ApprovalsLoaderData = Awaited<ReturnType<typeof approvalsLoader>>;
+
+/** action の入力を検証し、共有する操作関数へ渡す。
+ * JSON の intent か、アップロード用 FormData の intent を受け取る。
+ * @param args action の引数
+ * @returns 操作結果と成功通知に使える文言
+ */
+export async function operationsAction({ context, params, request }: ActionFunctionArgs) {
+    return respond(async () => {
+        const { operations } = context.get(backgroundServicesContext);
+        const projectID = params.projectId ?? '';
+        const sessionID = params.sessionId ?? '';
+        if (request.headers.get('content-type')?.startsWith('multipart/form-data')) {
+            const form = await request.formData();
+            z.literal('uploadReference').parse(form.get('intent'));
+            const file = form.get('file');
+            if (!(file instanceof File)) throw new Error('アップロードするファイルを選んでください。');
+            const kind = z.string().parse(form.get('kind'));
+            const destination = projectID ? { projectID, kind } : { character: z.string().parse(form.get('character')), kind };
+            return { ok: true, message: '参照を追加しました。', result: await operations.uploadReference(destination, file.name, new Uint8Array(await file.arrayBuffer())) };
+        }
+        const body = z.record(z.string(), z.unknown()).parse(await request.json());
+        const intent = z.string().parse(body.intent);
+        let result: unknown;
+        let message: string;
+        switch (intent) {
+            case 'createProject':
+                result = await operations.createProject(z.string().parse(body.name)); message = '作品を作成しました。'; break;
+            case 'openProjectFolder':
+                result = await operations.openProjectFolder(z.string().parse(body.path)); message = '作品として開きました。'; break;
+            case 'createMissingFolders':
+                result = await operations.createMissingFolders(projectID); message = '足りないフォルダを作成しました。'; break;
+            case 'createSession':
+                result = await operations.createSession(projectID, z.string().parse(body.name ?? ''), body.draft === undefined ? undefined : compositionSchema.parse(body.draft)); message = 'セッションを作成しました。'; break;
+            case 'renameSession':
+                result = await operations.renameSession(projectID, sessionID, z.string().parse(body.name)); message = 'セッションの名前を変更しました。'; break;
+            case 'saveDraft':
+                result = await operations.saveDraft(projectID, sessionID, compositionSchema.parse(body.draft)); message = '編集内容を保存しました。'; break;
+            case 'recordVersion':
+                result = await operations.recordVersion(projectID, sessionID, compositionSchema.parse(body.composition)); message = '版を記録しました。'; break;
+            case 'rateTakes':
+                result = await operations.rateTakes(projectID, sessionID, z.array(z.string().uuid()).parse(body.takeIDs), ratingChangeSchema.parse(body.ratings)); message = 'テイクの評価を変更しました。'; break;
+            case 'saveTakeMemo':
+                result = await operations.saveTakeMemo(projectID, sessionID, z.string().uuid().parse(body.takeID), z.string().parse(body.memo)); message = 'テイクのメモを保存しました。'; break;
+            case 'setRejected':
+                result = await operations.setRejected(projectID, sessionID, z.array(z.string().uuid()).parse(body.takeIDs), z.boolean().parse(body.isRejected)); message = body.isRejected ? 'テイクを不採用にしました。' : 'テイクを採用に戻しました。'; break;
+            case 'undoTakeOperation':
+                result = await operations.undoTakeOperation(projectID, sessionID); message = '直前の操作を元に戻しました。'; break;
+            case 'saveReferenceDescription':
+                result = await operations.saveReferenceDescription(z.string().parse(body.path), z.string().parse(body.description)); message = '参照の説明を保存しました。'; break;
+            case 'createBlock':
+                result = await operations.createBlock(z.string().parse(body.name), blockContentSchema.parse(body.content)); message = '定型文ブロックを作成しました。'; break;
+            case 'editBlock':
+                result = await operations.editBlock(z.string().uuid().parse(body.blockID), z.string().parse(body.name), blockContentSchema.parse(body.content)); message = '定型文ブロックを更新しました。'; break;
+            case 'deleteBlock':
+                result = await operations.deleteBlock(z.string().uuid().parse(body.blockID)); message = '定型文ブロックをごみ箱に移しました。'; break;
+            default: throw new Error('指定した操作が見つかりません。');
+        }
+        return { ok: true, message, result };
+    });
+}

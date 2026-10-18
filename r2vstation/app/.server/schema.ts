@@ -1,0 +1,89 @@
+import { z } from 'zod';
+
+const relativePathSchema = z.string().min(1).refine((value) =>
+    !/^[\\/]|^[a-z]:/i.test(value) && !value.split(/[/\\]/).includes('..'),
+'作品フォルダ内の相対パスを指定してください。');
+export const identitySchema = z.object({
+    ino: z.string(), dev: z.string(), size: z.number().nonnegative(), fingerprint: z.string(),
+});
+export const engineSchema = z.object({
+    engineId: z.enum(['modelark', 'runway-unlimited', 'runway-credits']),
+    model: z.enum(['seedance-2.5', 'seedance-2.0', 'h3']),
+    resolution: z.string(), ratio: z.string(), duration: z.number(),
+    generateAudio: z.boolean(), draft: z.boolean(),
+});
+export const referenceSchema = z.object({
+    refId: z.string().uuid(), identity: identitySchema, path: relativePathSchema, kind: z.enum(['image', 'video', 'audio']),
+});
+export const inlineSchema = z.union([
+    z.object({ type: z.literal('text'), text: z.string() }),
+    z.object({ type: z.literal('ref'), refId: z.string().uuid() }),
+    z.object({ type: z.literal('ref'), identity: identitySchema, path: relativePathSchema }),
+]);
+export const blockContentSchema = z.object({ paragraphs: z.array(z.array(inlineSchema)) });
+export const compositionSchema = z.object({
+    engine: engineSchema,
+    references: z.array(referenceSchema),
+    prompt: z.object({ segments: z.array(z.union([
+        z.object({ type: z.literal('text'), paragraphs: z.array(z.array(inlineSchema)) }),
+        z.object({ type: z.literal('block'), blockId: z.string().uuid() }),
+    ])) }),
+});
+export const ratingsSchema = z.object({
+    video: z.union([z.literal(1), z.literal(2), z.literal(3), z.null()]),
+    audio: z.union([z.literal(1), z.literal(2), z.literal(3), z.null()]),
+});
+export const ratingChangeSchema = ratingsSchema.partial().refine((value) => Object.keys(value).length > 0, '変更する評価を指定してください。');
+const fileSchema = z.object({ name: relativePathSchema, identity: identitySchema });
+export const takeSchema = z.object({
+    id: z.string().uuid(), version: z.number().int().nonnegative(), number: z.number().int().positive(),
+    status: z.enum(['reserved', 'queued', 'submitting', 'generating', 'completed', 'failed', 'deleted']),
+    origin: z.enum(['generated', 'manual']), engine: engineSchema,
+    sentPrompt: z.string().optional(), sentReferences: z.array(referenceSchema).optional(),
+    file: fileSchema.optional(), tile: fileSchema.optional(),
+    job: z.object({
+        engineJobId: z.string().optional(), submittedAt: z.string().optional(), completedAt: z.string().optional(),
+        error: z.object({ step: z.string(), message: z.string(), screenshot: z.string().optional() }).optional(),
+    }).optional(),
+    queueKey: z.string().optional(),
+    cost: z.object({
+        estimatedJpy: z.number(), credits: z.number().optional(), usd: z.number().optional(), tokens: z.number().optional(),
+        fxRate: z.number(), fxDate: z.string(), actualJpy: z.number().optional(),
+    }).optional(),
+    approval: z.object({ approvedAt: z.string(), estimateJpy: z.number(), via: z.enum(['ui', 'mcp']) }).optional(),
+    draftOf: z.string().uuid().optional(), ratings: ratingsSchema, memo: z.string(), createdAt: z.string(),
+});
+export const projectSchema = z.object({
+    schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), createdAt: z.string(),
+});
+export const sessionSchema = z.object({
+    schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), createdAt: z.string(),
+    draft: compositionSchema,
+    versions: z.array(z.object({ version: z.number().int().positive(), createdAt: z.string(), composition: compositionSchema })),
+    takes: z.array(takeSchema),
+    // 取り消す前の値だけを残し、現在の採否はファイルの置き場所から求める
+    undo: z.object({ takes: z.array(z.object({
+        id: z.string().uuid(), ratings: ratingsSchema, memo: z.string(),
+        file: fileSchema.optional(), tile: fileSchema.optional(),
+    })) }).optional(),
+});
+export const folderSchema = z.object({
+    schemaVersion: z.literal(1), files: z.array(z.object({
+        identity: identitySchema, name: z.string(), description: z.string().optional(),
+        derivedFrom: z.object({
+            identity: identitySchema, name: z.string(),
+            tool: z.enum(['rmbg-image', 'rmbg-video', 'matanyone', 'sam-cutout', 'tile']),
+            settings: z.record(z.string(), z.unknown()), createdAt: z.string(),
+        }).optional(),
+    })),
+});
+export const blockSchema = z.object({
+    schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), content: blockContentSchema, updatedAt: z.string(),
+});
+export type FileIdentity = z.infer<typeof identitySchema>;
+export type Composition = z.infer<typeof compositionSchema>;
+export type Project = z.infer<typeof projectSchema>;
+export type Session = z.infer<typeof sessionSchema>;
+export type Take = z.infer<typeof takeSchema>;
+export type Folder = z.infer<typeof folderSchema>;
+export type PromptBlock = z.infer<typeof blockSchema>;
