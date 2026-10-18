@@ -7,9 +7,8 @@ import { createReadableStreamFromReadable } from '@react-router/node';
 import mime from 'mime-types';
 import parseRange from 'range-parser';
 import sharp from 'sharp';
-import writeFileAtomic from 'write-file-atomic';
 
-import { identify, imageExtensions, resolveInside, serialize, videoExtensions } from '~/.server/fs';
+import { identify, imageExtensions, replaceFile, resolveInside, serialize, videoExtensions } from '~/.server/fs';
 
 /** 配信ストリームを操作層と共有し、Windows の改名前に読み取りハンドルを解放する。 */
 export class MediaAccess {
@@ -133,7 +132,7 @@ export async function serveThumbnail(root: string, cacheDirectory: string, relat
         const currentIdentity = access ? await access.read(filePath, () => identify(filePath)) : await identify(filePath);
         if (currentIdentity.fingerprint !== identity.fingerprint) throw new Error('素材が変わりました。一覧を読み直してください。');
         await mkdir(cacheDirectory, { recursive: true });
-        await writeFileAtomic(cachePath, output);
+        await replaceFile(cachePath, output);
         return output;
     });
     return new Response(new Uint8Array(image), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-cache' } });

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import trash from 'trash';
 import writeFileAtomic from 'write-file-atomic';
@@ -47,7 +48,26 @@ export async function readJSON<T>(filePath: string, schema: z.ZodType<T>): Promi
  */
 export async function writeJSON<T>(filePath: string, schema: z.ZodType<T>, value: T): Promise<void> {
     await mkdir(path.dirname(filePath), { recursive: true });
-    await writeFileAtomic(filePath, JSON.stringify(schema.parse(value), null, 4) + '\n');
+    await replaceFile(filePath, JSON.stringify(schema.parse(value), null, 4) + '\n');
+}
+
+/** 一時ファイルに書いてから置き換える。置き換え先を別の処理が読んでいる間の拒否は、待って書き直す。
+ * @param filePath 置き換えるファイルの絶対パス
+ * @param data 書き込む内容
+ */
+export async function replaceFile(filePath: string, data: string | Buffer): Promise<void> {
+    // Windows では置き換え先を開いている処理があると rename が EPERM になるので、読み込みが終わるまで最大5秒待つ
+    // https://github.com/isaacs/node-graceful-fs/blob/main/polyfills.js
+    const startedAt = Date.now();
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await writeFileAtomic(filePath, data);
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code ?? '';
+            if (!['EPERM', 'EACCES', 'EBUSY'].includes(code) || Date.now() - startedAt > 5000) throw error;
+            await delay(Math.min(attempt * 10, 100));
+        }
+    }
 }
 
 /** ファイル ID と、サイズ・先頭・中間・末尾の指紋を取得する。
