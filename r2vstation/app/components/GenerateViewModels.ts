@@ -5,6 +5,8 @@
  * サーバーの正本の型ではないので、loader で正本からこの形へ詰め替えて部品へ渡す。
  */
 
+import type { SessionLoaderData } from '~/routes/projects.$projectId.sessions.$sessionId';
+
 
 /** ファイルの身元 (設計書 2.1)。参照の同一性の判定にだけ使う */
 export interface FileIdentity {
@@ -78,8 +80,12 @@ export interface PromptBlockItem {
 
 // ***** エンジンと見積もり *****
 
-export type EngineId = 'modelark' | 'runway-unlimited' | 'runway-credits';
-export type ModelId = 'seedance-2.5' | 'seedance-2.0' | 'h3';
+/** サーバーの能力の表の1件 (エンジンとモデルの組) */
+type CapabilityEntry = SessionLoaderData['generation']['capabilities'][number];
+
+/** エンジンとモデルの識別子は、サーバーの能力の表に合わせる (エンジンやモデルが増えても画面の型を直さずに済む) */
+export type EngineId = CapabilityEntry['engineId'];
+export type ModelId = CapabilityEntry['model'];
 
 /** 生成の設定 (Composition.engine) */
 export interface EngineSettings {
@@ -95,12 +101,20 @@ export interface EngineSettings {
 /** モデルの能力 (エンジンとの組み合わせごと) */
 export interface ModelCapability {
     model: ModelId;
-    /** 表示名 (Seedance 2.5 など) */
+    /** 表示名 (Seedance 2.5・H3 Max T2V など) */
     label: string;
+    /** 同じモデルの作り方違いをまとめる名前 (minimax/h3-max など。作り方が分かれないモデルは model と同じ) */
+    family: string;
+    /** モデルの表示名 (作り方を含まない。H3 Max など) */
+    familyLabel: string;
+    /** 作り方 (R2V・T2V・I2V)。作り方が分かれないモデルは null */
+    mode: { id: string; label: string; description: string } | null;
     resolutions: string[];
     ratios: string[];
     durations: { min: number; max: number };
     supportsAudio: boolean;
+    /** 音声を切る設定がなく、必ず音声つきで生成するか (音の切り替えをオンに固定する) */
+    isAudioAlwaysOn: boolean;
     supportsDraft: boolean;
     /** 展開後の文字数の上限 (上限が公表されていないエンジンは null) */
     promptMaxChars: number | null;

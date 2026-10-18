@@ -71,7 +71,10 @@
     }
 
     &__estimate {
+        display: inline-flex;
+        align-items: center;
         flex: 0 1 auto;
+        gap: 4px;
         padding: 0 6px;
         overflow: hidden;
         color: rgb(var(--text-light));

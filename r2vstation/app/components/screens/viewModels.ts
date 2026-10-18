@@ -35,15 +35,12 @@ export type ReferenceAvailability = SessionView['referenceAvailability'][number]
 export type GenerationEstimate = NonNullable<GenerationData['estimate']>;
 type EstimateCost = GenerationEstimate['cost'];
 
-/** エンジンの表示名 */
-const ENGINE_LABELS: Record<EngineId, string> = {
-    'modelark': 'ModelArk',
-    'runway-unlimited': 'Runway Unlimited',
-    'runway-credits': 'Runway クレジット',
+/** 作り方の表示名と説明 (モデルの識別子の末尾の xxx-to-video) */
+const MODEL_MODES: Partial<Record<string, { label: string; description: string }>> = {
+    'reference-to-video': { label: 'R2V', description: '参照の画像・動画・音声から作ります' },
+    'text-to-video': { label: 'T2V', description: 'プロンプトの文だけから作ります。参照は使いません' },
+    'image-to-video': { label: 'I2V', description: '1枚の画像を動かして作ります' },
 };
-
-/** 選択肢に並べるエンジンの順 */
-const ENGINE_ORDER: EngineId[] = ['modelark', 'runway-unlimited', 'runway-credits'];
 
 
 // ***** エンジンと見積もり *****
@@ -52,54 +49,50 @@ const ENGINE_ORDER: EngineId[] = ['modelark', 'runway-unlimited', 'runway-credit
  * サーバーの能力の表を、生成バーのエンジンの選択肢にまとめる
  *
  * @param capabilities loader が返すエンジンとモデルの組ごとの能力
- * @returns エンジンごとの選択肢 (Unlimited だけが追加の料金なし)
+ * @returns エンジンごとの選択肢
  */
 export function toEngineOptions(capabilities: GenerationData['capabilities']): EngineOption[] {
     const reasons = engineUnavailableReasons(capabilities);
-    return ENGINE_ORDER
-        .map(engineId => ({
-            engineId,
-            label: ENGINE_LABELS[engineId],
-            isBillable: engineId !== 'runway-unlimited',
-            unavailableReason: reasons.get(engineId) ?? null,
-            models: capabilities.filter(entry => entry.engineId === engineId).map((entry): ModelCapability => ({
-                model: entry.model,
-                label: modelLabel(entry.model),
-                resolutions: entry.resolutions,
-                ratios: entry.ratios,
-                durations: entry.durations,
-                supportsAudio: entry.supportsAudio,
-                supportsDraft: entry.supportsDraft,
-                promptMaxChars: entry.promptMaxChars,
-                referenceLimits: entry.referenceLimits,
-            })),
-        }))
-        .filter(engine => engine.models.length > 0);
+    // エンジンは能力の表に出てくる順に並べる
+    return [...new Set(capabilities.map(entry => entry.engineId))]
+        .map((engineId) => {
+            const entries = capabilities.filter(entry => entry.engineId === engineId);
+            return {
+                engineId,
+                label: entries[0].engineLabel,
+                isBillable: entries[0].isBillable,
+                unavailableReason: reasons.get(engineId) ?? null,
+                models: entries.map((entry): ModelCapability => ({
+                    model: entry.model,
+                    label: entry.modelLabel,
+                    ...describeModel(entry.model, entry.modelLabel),
+                    resolutions: entry.resolutions,
+                    ratios: entry.ratios,
+                    durations: entry.durations,
+                    supportsAudio: entry.supportsAudio,
+                    isAudioAlwaysOn: entry.isAudioAlwaysOn,
+                    supportsDraft: entry.supportsDraft,
+                    promptMaxChars: entry.promptMaxChars,
+                    referenceLimits: entry.referenceLimits,
+                })),
+            };
+        });
 }
-
-/** 能力の表を受け取れない画面で使う、投入の処理がまだないエンジンの理由 (サーバーの能力の表と同じ判断) */
-const RUNWAY_NOT_CONNECTED_REASON = 'Runway の自動操作はまだつながっていないため、投入できません。';
 
 /**
  * エンジンごとの、投入できない理由を求める
  *
- * サーバーの能力の表が「未接続」と返したエンジンは、その理由を使う。
- * 能力の表を受け取れない画面 (承認待ちの loader は能力の表を返さない) では、投入の処理があるのは ModelArk だけという前提で決める。
+ * サーバーの能力の表で、そのエンジンのモデルがどれも未接続のときだけ理由を付ける。
  *
- * @param capabilities サーバーの能力の表 (受け取れない画面では null)
+ * @param capabilities サーバーの能力の表
  * @returns エンジンから理由への対応 (投入できるエンジンは含まない)
  */
-export function engineUnavailableReasons(capabilities: readonly CapabilityEntry[] | null): Map<EngineId, string> {
+export function engineUnavailableReasons(capabilities: readonly CapabilityEntry[]): Map<EngineId, string> {
     const reasons = new Map<EngineId, string>();
-    for (const engineId of ENGINE_ORDER) {
-        // 能力の表があれば、そのエンジンのモデルがどれも未接続のときだけ理由を付ける
-        if (capabilities !== null) {
-            const entries = capabilities.filter(entry => entry.engineId === engineId);
-            if (entries.length > 0 && entries.every(entry => entry.isConnected === false)) {
-                reasons.set(engineId, entries.find(entry => entry.unavailableReason !== undefined)?.unavailableReason ?? RUNWAY_NOT_CONNECTED_REASON);
-            }
-        } else if (engineId !== 'modelark') {
-            reasons.set(engineId, RUNWAY_NOT_CONNECTED_REASON);
+    for (const engineId of new Set(capabilities.map(entry => entry.engineId))) {
+        const entries = capabilities.filter(entry => entry.engineId === engineId);
+        if (entries.every(entry => entry.isConnected === false)) {
+            reasons.set(engineId, entries.find(entry => entry.unavailableReason !== undefined)?.unavailableReason ?? `${entries[0].engineLabel} はまだつながっていないため、投入できません。`);
         }
     }
     return reasons;
@@ -134,23 +127,35 @@ export function toMonthlyBudget(usage: GenerationData['monthlyUsage']): MonthlyB
 }
 
 /**
- * エンジンの表示名を返す
+ * テイクのエンジン設定に対応する、能力の表の1件を探す
  *
- * @param engineId エンジン
- * @returns 表示名
+ * @param capabilities サーバーの能力の表
+ * @param engine テイクのエンジン設定
+ * @returns 能力の表の1件 (表にない組み合わせは undefined)
  */
-export function engineLabel(engineId: EngineId): string {
-    return ENGINE_LABELS[engineId];
+export function findCapabilityEntry(capabilities: readonly CapabilityEntry[], engine: Pick<CapabilityEntry, 'engineId' | 'model'>): CapabilityEntry | undefined {
+    return capabilities.find(entry => entry.engineId === engine.engineId && entry.model === engine.model);
 }
 
 /**
- * モデルの表示名を返す
+ * モデルの識別子を、モデルの名前と作り方に分ける
+ *
+ * fal のモデルは minimax/h3-max/text-to-video のように、末尾に作り方 (xxx-to-video) を持つ。
+ * サーバーの表示名は「H3 Max T2V」のように作り方を含むので、末尾の作り方を外した部分をモデルの名前にする。
  *
  * @param model モデル
- * @returns 表示名
+ * @param label サーバーが返すモデルの表示名
+ * @returns モデルの名前・表示名と、作り方 (作り方が分かれないモデルは null)
  */
-export function modelLabel(model: ModelId): string {
-    return { 'seedance-2.5': 'Seedance 2.5', 'seedance-2.0': 'Seedance 2.0', 'h3': 'H3' }[model];
+function describeModel(model: ModelId, label: string): Pick<ModelCapability, 'family' | 'familyLabel' | 'mode'> {
+    const match = /^(.+)\/([a-z]+-to-video)$/.exec(model);
+    if (match === null) {
+        return { family: model, familyLabel: label, mode: null };
+    }
+    const mode = MODEL_MODES[match[2]];
+    const modeLabel = mode?.label ?? match[2];
+    const familyLabel = label.endsWith(` ${modeLabel}`) === true ? label.slice(0, -modeLabel.length - 1) : label;
+    return { family: match[1], familyLabel, mode: { id: match[2], label: modeLabel, description: mode?.description ?? '' } };
 }
 
 
@@ -278,18 +283,21 @@ export function toSessionItem(session: SessionView): SessionItem {
  *
  * @param take テイク
  * @param takes 同じセッションのテイク (本生成の元の番号を引くため)
+ * @param capabilities サーバーの能力の表 (エンジンとモデルの表示名を引くため)
  * @returns 部品の形
  */
-export function toTakeItem(take: TakeView, takes: readonly TakeView[]): TakeItem {
+export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilities: readonly CapabilityEntry[]): TakeItem {
     // 手で置いた動画のテイクはエンジン設定を持たないので、設定の項目は空にして「手動で追加」と出す
     const engine = take.engine as TakeView['engine'] | undefined;
+    // いまの能力の表にない組み合わせ (以前のモデルなど) は、識別子をそのまま出す
+    const entry = engine !== undefined ? findCapabilityEntry(capabilities, engine) : undefined;
     return {
         takeId: take.id,
         number: take.number,
         version: take.version,
         status: take.status === 'deleted' ? 'failed' : take.status,
-        modelLabel: engine !== undefined ? modelLabel(engine.model) : '',
-        engineLabel: engine !== undefined ? engineLabel(engine.engineId) : '手動で追加',
+        modelLabel: engine !== undefined ? entry?.modelLabel ?? engine.model : '',
+        engineLabel: engine !== undefined ? entry?.engineLabel ?? engine.engineId : '手動で追加',
         resolution: engine?.resolution ?? '',
         ratio: engine?.ratio ?? '',
         duration: engine?.duration ?? 0,
@@ -315,25 +323,26 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[]): TakeItem
  *
  * @param take テイク
  * @param names 作品とセッションの名前 (分からなければ空)
- * @param unavailableReasons エンジンごとの投入できない理由
+ * @param capabilities サーバーの能力の表 (表示名と、投入できない理由を引くため)
  * @returns 一覧の1件
  */
 export function toApprovalItem(
     take: TakeView | (Omit<TakeView, 'isRejected'> & { isRejected?: boolean }),
     names: { projectName: string; sessionName: string },
-    unavailableReasons: ReadonlyMap<EngineId, string>,
+    capabilities: readonly CapabilityEntry[],
 ): ApprovalItem {
     const engine = take.engine as TakeView['engine'] | undefined;
+    const entry = engine !== undefined ? findCapabilityEntry(capabilities, engine) : undefined;
     return {
-        unavailableReason: engine !== undefined ? unavailableReasons.get(engine.engineId) ?? null : null,
+        unavailableReason: engine !== undefined ? engineUnavailableReasons(capabilities).get(engine.engineId) ?? null : null,
         takeId: take.id,
         status: take.status === 'queued' ? 'queued' : 'reserved',
         projectName: names.projectName,
         sessionName: names.sessionName,
         takeNumber: take.number,
         // 承認待ちと待ち行列は生成のテイクなので、エンジン設定がある前提で読む (ないときは空にする)
-        engineLabel: engine !== undefined ? engineLabel(engine.engineId) : '手動で追加',
-        modelLabel: engine !== undefined ? modelLabel(engine.model) : '',
+        engineLabel: engine !== undefined ? entry?.engineLabel ?? engine.engineId : '手動で追加',
+        modelLabel: engine !== undefined ? entry?.modelLabel ?? engine.model : '',
         resolution: engine?.resolution ?? '',
         ratio: engine?.ratio ?? '',
         duration: engine?.duration ?? 0,

@@ -48,6 +48,39 @@ $grid-gap: 6px;
         font-size: 12px;
     }
 
+    // 参照を使わない作り方では、追加の代わりにそのことを欄の高さいっぱいに出す
+    &__unused {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 8px 16px;
+        color: rgb(var(--text-placeholder));
+        font-size: 12px;
+        line-height: 1.6;
+        text-align: center;
+    }
+
+    &--grid &__unused {
+        height: $grid-row-height * 2 + $grid-gap + 16px;
+    }
+
+    &--row &__unused {
+        flex-direction: row;
+        height: 84px;
+        text-align: left;
+    }
+
+    &__hint {
+        display: flex;
+        gap: 6px;
+        padding: 6px 12px;
+        color: rgb(var(--text-light));
+        font-size: 12px;
+        line-height: 1.5;
+    }
+
     &__problems {
         display: flex;
         gap: 6px;

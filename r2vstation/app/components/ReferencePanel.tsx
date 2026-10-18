@@ -96,6 +96,11 @@ export function ReferencePanel({
 
     const labels = useComputed(() => computeReferenceLabels(orderedReferences.value));
     const problems = getReferenceLimitProblems(references, limits);
+    // 参照を使わない作り方 (T2V) では追加を出さず、そのことを欄に出す
+    const usesReferences = limits.total > 0;
+    // 受け付ける種類だけを選べるようにし、1件だけの作り方 (I2V) では1件ずつ選ばせる
+    const acceptedKinds = (['image', 'video', 'audio'] as const).filter(kind => limits[kind] > 0);
+    const isSingleImage = limits.total === 1 && limits.image === 1;
 
     const sensors = useSensors(
         useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
@@ -152,8 +157,8 @@ export function ReferencePanel({
                 isDropTarget.value === true ? styles['reference-panel--drop-target'] : '',
             ].join(' ')}
             onDragOver={(event) => {
-                // ファイルを持ってきたときだけ受け付ける (並べ替えのドラッグは dnd-kit が扱う)
-                if (event.dataTransfer.types.includes('Files') === true) {
+                // ファイルを持ってきたときだけ受け付ける (並べ替えのドラッグは dnd-kit が扱う)。参照を使わない作り方では受け付けない
+                if (usesReferences === true && event.dataTransfer.types.includes('Files') === true) {
                     event.preventDefault();
                     isDropTarget.value = true;
                 }
@@ -162,78 +167,95 @@ export function ReferencePanel({
                 isDropTarget.value = false;
             }}
             onDrop={(event) => {
-                if (event.dataTransfer.files.length > 0) {
+                if (usesReferences === true && event.dataTransfer.files.length > 0) {
                     event.preventDefault();
                     onUploadFiles([...event.dataTransfer.files]);
                 }
                 isDropTarget.value = false;
             }}
         >
-            <div className={`${styles['reference-panel__items']} scrollbar-thin`}>
-                {/* 参照が多くて欄がスクロールしても押せるように、追加は格子の先頭に置く */}
-                <Dropdown placement="bottom-start">
-                    <DropdownTrigger>
-                        <Button
-                            variant="flat"
-                            className={`${styles['reference-panel__add']} h-full`}
-                            aria-label="参照を追加"
-                            startContent={<Icon icon="solar:add-square-linear" width="24" />}
+            {usesReferences === false && references.length === 0 ? (
+                <div className={styles['reference-panel__unused']} role="note">
+                    <Icon icon="solar:text-square-linear" width="26" />
+                    <span>このモードでは参照を使いません。プロンプトの文だけから作ります。</span>
+                </div>
+            ) : (
+                <div className={`${styles['reference-panel__items']} scrollbar-thin`}>
+                    {/* 参照が多くて欄がスクロールしても押せるように、追加は格子の先頭に置く */}
+                    {usesReferences === true && (
+                        <Dropdown placement="bottom-start">
+                            <DropdownTrigger>
+                                <Button
+                                    variant="flat"
+                                    className={`${styles['reference-panel__add']} h-full`}
+                                    aria-label="参照を追加"
+                                    startContent={<Icon icon="solar:add-square-linear" width="24" />}
+                                >
+                                    追加
+                                </Button>
+                            </DropdownTrigger>
+                            <DropdownMenu
+                                aria-label="参照の追加のしかた"
+                                onAction={(key) => {
+                                    if (key === 'upload') {
+                                        fileInputRef.current?.click();
+                                    } else {
+                                        onPickFromFolder();
+                                    }
+                                }}
+                            >
+                                <DropdownItem key="upload" description={isSingleImage === true ? '動かす画像を1枚選んで作品に保存します' : '画像・動画・音声を選んで作品に保存します'} startContent={<Icon icon="solar:upload-linear" width="20" />}>
+                                    ファイルをアップロード
+                                </DropdownItem>
+                                <DropdownItem key="folder" description="作品と Library にあるファイルから選びます" startContent={<Icon icon="solar:folder-open-linear" width="20" />}>
+                                    フォルダから選ぶ
+                                </DropdownItem>
+                            </DropdownMenu>
+                        </Dropdown>
+                    )}
+                    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+                        <SortableContext
+                            items={orderedReferences.value.map(reference => reference.refId)}
+                            strategy={layout === 'grid' ? rectSortingStrategy : horizontalListSortingStrategy}
                         >
-                            追加
-                        </Button>
-                    </DropdownTrigger>
-                    <DropdownMenu
-                        aria-label="参照の追加のしかた"
-                        onAction={(key) => {
-                            if (key === 'upload') {
-                                fileInputRef.current?.click();
-                            } else {
-                                onPickFromFolder();
+                            {orderedReferences.value.map(reference => (
+                                <ReferenceTile
+                                    key={reference.refId}
+                                    reference={reference}
+                                    label={labels.value.get(reference.refId) ?? ''}
+                                    onInsert={() => onInsertIntoPrompt(reference.refId)}
+                                    onOpenMenu={(position) => {
+                                        menu.value = { refId: reference.refId, position };
+                                    }}
+                                />
+                            ))}
+                        </SortableContext>
+                    </DndContext>
+                    <input
+                        ref={fileInputRef}
+                        type="file"
+                        multiple={limits.total > 1}
+                        accept={acceptedKinds.map(kind => `${kind}/*`).join(',')}
+                        className="hidden"
+                        onChange={(event) => {
+                            const files = [...(event.target.files ?? [])];
+                            // 同じファイルを続けて選んでも change が起きるように空にする
+                            event.target.value = '';
+                            if (files.length > 0) {
+                                onUploadFiles(files);
                             }
                         }}
-                    >
-                        <DropdownItem key="upload" description="画像・動画・音声を選んで作品に保存します" startContent={<Icon icon="solar:upload-linear" width="20" />}>
-                            ファイルをアップロード
-                        </DropdownItem>
-                        <DropdownItem key="folder" description="作品と Library にあるファイルから選びます" startContent={<Icon icon="solar:folder-open-linear" width="20" />}>
-                            フォルダから選ぶ
-                        </DropdownItem>
-                    </DropdownMenu>
-                </Dropdown>
-                <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-                    <SortableContext
-                        items={orderedReferences.value.map(reference => reference.refId)}
-                        strategy={layout === 'grid' ? rectSortingStrategy : horizontalListSortingStrategy}
-                    >
-                        {orderedReferences.value.map(reference => (
-                            <ReferenceTile
-                                key={reference.refId}
-                                reference={reference}
-                                label={labels.value.get(reference.refId) ?? ''}
-                                onInsert={() => onInsertIntoPrompt(reference.refId)}
-                                onOpenMenu={(position) => {
-                                    menu.value = { refId: reference.refId, position };
-                                }}
-                            />
-                        ))}
-                    </SortableContext>
-                </DndContext>
-                <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    accept="image/*,video/*,audio/*"
-                    className="hidden"
-                    onChange={(event) => {
-                        const files = [...(event.target.files ?? [])];
-                        // 同じファイルを続けて選んでも change が起きるように空にする
-                        event.target.value = '';
-                        if (files.length > 0) {
-                            onUploadFiles(files);
-                        }
-                    }}
-                />
-            </div>
+                    />
+                </div>
+            )}
+
+            {/* 1枚の画像を動かす作り方 (I2V) では、まだ画像がないときに何を足せばよいかを出す */}
+            {isSingleImage === true && references.length === 0 && (
+                <div className={styles['reference-panel__hint']} role="note">
+                    <Icon icon="solar:info-circle-linear" width="16" className="mt-0.5 shrink-0" />
+                    <span>このモードでは画像を1枚だけ使います。動かす画像を追加してください。</span>
+                </div>
+            )}
 
             {/* 上限を超えているときだけ、何が何件超えたかを出す */}
             {problems.length > 0 && (

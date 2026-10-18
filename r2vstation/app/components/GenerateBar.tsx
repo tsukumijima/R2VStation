@@ -57,7 +57,8 @@ export function normalizeEngineSettings(engines: readonly EngineOption[], settin
         resolution: model.resolutions.includes(settings.resolution) ? settings.resolution : model.resolutions[0],
         ratio: model.ratios.includes(settings.ratio) ? settings.ratio : model.ratios[0],
         duration: Math.min(model.durations.max, Math.max(model.durations.min, settings.duration)),
-        generateAudio: model.supportsAudio === true ? settings.generateAudio : false,
+        // 音声を切る設定がないモデルは、音声つきに固定する
+        generateAudio: model.isAudioAlwaysOn === true ? true : model.supportsAudio === true ? settings.generateAudio : false,
         draft: model.supportsDraft === true ? settings.draft : false,
     };
 }
@@ -85,6 +86,12 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
     if (engine.isBillable === true && budget.limitJpy !== null && estimate !== null && spentJpy + estimate.jpy > budget.limitJpy) {
         reasons.push(`今月の上限 ¥${formatJpy(budget.limitJpy)} を超えるため生成できません (実績 ¥${formatJpy(budget.usedJpy)}・投入済み ¥${formatJpy(budget.committedJpy)})`);
     }
+    // 作り方 (R2V・T2V・I2V) が分かれるモデルは、モデルの名前と作り方を別々に選ぶ
+    const families = [...new Map(engine.models.map(item => [item.family, item])).values()];
+    const modes = engine.models.filter(item => item.family === model.family);
+    const notes = estimate?.note !== null && estimate?.note !== undefined && engine.isBillable === true
+        ? estimate.note.split(/(?<=。)\s*/).filter(note => note !== '')
+        : [];
     const durations = Array.from({ length: model.durations.max - model.durations.min + 1 }, (_, index) => model.durations.min + index);
     const estimateText = estimate === null
         ? (isEstimatePending === true ? '計算中' : '見積もれません')
@@ -99,7 +106,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                 : estimate.fxSource === 'default' || estimate.fxDate === null || estimate.fxDate === ''
                     ? `相場を取得できないため、設定の既定値 1 USD = ${estimate.fxRate?.toFixed(2) ?? '-'} 円で換算しています`
                     : `1 USD = ${estimate.fxRate?.toFixed(2) ?? '-'} 円 (${dayjs(estimate.fxDate).format('YYYY/M/D')} の相場${estimate.fxFetchedOn !== null ? `、${dayjs(estimate.fxFetchedOn).format('YYYY/M/D')} に取得` : ''})`,
-        ...(estimate?.note !== null && estimate?.note !== undefined && estimate.note !== '' && engine.isBillable === true ? [estimate.note] : []),
+        ...notes,
         budget.limitJpy !== null
             ? `今月の実績 ¥${formatJpy(budget.usedJpy)}・投入済み ¥${formatJpy(budget.committedJpy)} / 上限 ¥${formatJpy(budget.limitJpy)}`
             : `今月の実績 ¥${formatJpy(budget.usedJpy)}・投入済み ¥${formatJpy(budget.committedJpy)} (上限なし)`,
@@ -150,7 +157,16 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                     options={durations.map(duration => ({ key: String(duration), label: `${duration} 秒` }))}
                     onSelect={duration => update({ duration: Number(duration) })}
                 />
-                {model.supportsAudio === true && (
+                {/* 音声を切る設定がないモデルは切り替えを出さず、音声つきに固定であることを理由とともに出す */}
+                {model.isAudioAlwaysOn === true ? (
+                    <Tooltip content="このモデルは必ず音声つきで生成します。音声を切る設定はありません">
+                        <span className={`${styles['generate-bar__draft-resolution']} text-primary`} tabIndex={0} aria-label="音: 必ず音声つき">
+                            <Icon icon="solar:volume-loud-linear" width="18" />
+                            音
+                            <Icon icon="solar:lock-keyhole-minimalistic-linear" width="14" className="text-app-placeholder" />
+                        </span>
+                    </Tooltip>
+                ) : model.supportsAudio === true && (
                     <Tooltip content={value.generateAudio === true ? '音も生成します。押すと映像だけにします' : '映像だけを生成します。押すと音も生成します'}>
                         <Button
                             size="sm"
@@ -195,15 +211,39 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                 <SettingDropdown
                     ariaLabel="モデル"
                     icon="solar:stars-linear"
-                    value={model.model}
-                    valueLabel={model.label}
-                    options={engine.models.map(item => ({ key: item.model, label: item.label }))}
+                    value={model.family}
+                    valueLabel={model.familyLabel}
+                    options={families.map(item => ({
+                        key: item.family,
+                        label: item.familyLabel,
+                        // 作り方が分かれるモデルは、選べる作り方を添える
+                        description: item.mode !== null ? engine.models.filter(entry => entry.family === item.family).map(entry => entry.mode?.label).join('・') : undefined,
+                    }))}
                     isShrinkable
-                    onSelect={modelId => update({ model: modelId as EngineSettings['model'] })}
+                    onSelect={(family) => {
+                        // モデルを替えても、同じ作り方があればそれを保つ
+                        const candidates = engine.models.filter(item => item.family === family);
+                        const next = candidates.find(item => item.mode?.id === model.mode?.id) ?? candidates[0];
+                        update({ model: next.model });
+                    }}
                 />
+                {model.mode !== null && (
+                    <SettingDropdown
+                        ariaLabel="作り方"
+                        icon="solar:routing-2-linear"
+                        value={model.model}
+                        valueLabel={model.mode.label}
+                        options={modes.map(item => ({ key: item.model, label: item.mode?.label ?? item.label, description: item.mode?.description }))}
+                        onSelect={modelId => update({ model: modelId as EngineSettings['model'] })}
+                    />
+                )}
                 <div className={styles['generate-bar__submit']}>
                     <Tooltip content={<div className="leading-[1.6]">{estimateTooltip.map(line => <p key={line}>{line}</p>)}</div>} placement="top">
-                        <span className={styles['generate-bar__estimate']} tabIndex={0}>{estimateText}</span>
+                        <span className={styles['generate-bar__estimate']} tabIndex={0}>
+                            {/* 割引や参照の料金などの注記があるときは、ツールチップに注記があることを印で示す */}
+                            {notes.length > 0 && <Icon icon="solar:info-circle-linear" width="16" className="shrink-0" />}
+                            <span className="truncate">{estimateText}</span>
+                        </span>
                     </Tooltip>
                     <TwoStepButton
                         isTwoStep={engine.isBillable}

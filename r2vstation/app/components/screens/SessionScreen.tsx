@@ -11,8 +11,7 @@ import { PromptEditor } from '~/components/PromptEditor';
 import { ReferencePanel } from '~/components/ReferencePanel';
 import { ReferencePickerModal } from '~/components/ReferencePickerModal';
 import {
-    engineLabel,
-    engineUnavailableReasons,
+    findCapabilityEntry,
     toApprovalItem,
     toBlockItem,
     toCatalogItem,
@@ -119,13 +118,13 @@ export function SessionScreen() {
     const projectPath = `/projects/${projectId}`;
     // 新しく作ったセッションが上に来るよう、作成日時の新しい順に並べる
     const sessions = [...data.sessions].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-    // 投入の処理がないエンジン (Runway) の予約は承認できないので、その理由を一覧に出す
-    const unavailableReasons = engineUnavailableReasons(data.generation?.capabilities ?? null);
+    // 表示名と、つながっていないエンジンの予約を承認できない理由は、サーバーの能力の表から引く
+    const capabilities = data.generation?.capabilities ?? [];
     // この作品の承認待ちと待ち行列 (待ち行列は投入の順に並べる)
     const pendingEntries = data.sessions
         .flatMap(session => session.takes
             .filter(take => take.status === 'reserved' || take.status === 'queued')
-            .map(take => ({ sessionId: session.id, take, item: toApprovalItem(take, { projectName: data.project.name, sessionName: session.name }, unavailableReasons) })))
+            .map(take => ({ sessionId: session.id, take, item: toApprovalItem(take, { projectName: data.project.name, sessionName: session.name }, capabilities) })))
         .sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? ''));
     const pendingTakes = pendingEntries.map(entry => entry.item);
     const approvalCount = pendingTakes.filter(item => item.status === 'reserved').length;
@@ -396,6 +395,8 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
 
     const saveTimerRef = useRef<number | null>(null);
     const isSavingRef = useRef(false);
+    // 何番目の保存か (後の保存に置き換えられた保存の結果を捨てるため)
+    const saveSequenceRef = useRef(0);
     const lastSavedKeyRef = useRef(stableStringify(session.draft));
     // テイクの操作は順に送る (同じ口で続けて送ると前の要求が打ち切られるため)
     const takeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -440,17 +441,24 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
     const flush = async () => {
         saveTimerRef.current = null;
         const sending = draft.value;
+        const sequence = ++saveSequenceRef.current;
         isSavingRef.current = true;
         try {
             const result = await draftOperation.run({ intent: 'saveDraft', draft: sending });
-            // 打ち切られた保存は次の保存が上書きするので、失敗として出さない
+            // 後の保存に置き換えられた保存 (打ち切りを含む) は、次の保存が上書きするので結果を出さない
+            if (sequence !== saveSequenceRef.current || (result.ok === false && result.isSuperseded === true)) {
+                return;
+            }
             if (result.ok === true) {
                 lastSavedKeyRef.current = stableStringify(sending);
             } else if (saveTimerRef.current === null) {
                 void showSnackbar('error', `編集内容を保存できませんでした。${result.error}`);
             }
         } finally {
-            isSavingRef.current = false;
+            // 保存中の印は、最後の保存が終わったときだけ外す
+            if (sequence === saveSequenceRef.current) {
+                isSavingRef.current = false;
+            }
         }
     };
     const flushRef = useRef(flush);
@@ -514,6 +522,11 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
         const fresh = added
             .filter(reference => draft.value.references.some(existing => isSameIdentity(existing.identity, reference.identity)) === false)
             .map(reference => ({ ...reference, refId: createUUID() }));
+        // 参照を1件だけ使う作り方 (I2V) では、足した参照で置き換える
+        if (model.referenceLimits.total === 1 && fresh.length > 0) {
+            updateDraft({ ...draft.value, references: fresh.slice(-1) });
+            return;
+        }
         updateDraft({ ...draft.value, references: [...draft.value.references, ...fresh] });
     };
 
@@ -558,7 +571,7 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
 
     const takes = sessionTakes
         .filter(take => take.status !== 'deleted')
-        .map(take => ({ ...toTakeItem(take, sessionTakes), ...takeOverrides.value.get(take.id) }));
+        .map(take => ({ ...toTakeItem(take, sessionTakes, generation?.capabilities ?? []), ...takeOverrides.value.get(take.id) }));
 
     /**
      * テイクの見た目を先に変える
@@ -591,14 +604,19 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
     // 空のプロンプトでは生成しても意味のある結果にならず、課金だけが起きるので押せなくする
     const isPromptEmpty = expandPromptDoc(draft.value.prompt as PromptDoc, references, blocks).trim() === '';
     const selectedEngine = engines.find(engine => engine.engineId === (draft.value.engine as EngineSettings).engineId);
+    const localProblems = [
+        ...(isPromptEmpty === true ? ['プロンプトを書くと生成できます'] : []),
+        ...limitProblems,
+        // 1枚の画像を動かす作り方 (I2V) は、画像がないと生成できない
+        ...(model.mode?.id === 'image-to-video' && references.every(reference => reference.kind !== 'image') ? ['動かす画像を参照に1枚追加すると生成できます'] : []),
+        ...(isOverPromptLimit === true ? [`プロンプトが ${promptLength - (model.promptMaxChars ?? 0)} 文字多すぎます`] : []),
+    ];
     const blockedReasons = [
         // 投入の処理がないエンジンが下書きに保存されていたときも、押せない理由を先に出す
         ...(selectedEngine?.unavailableReason !== null && selectedEngine?.unavailableReason !== undefined ? [selectedEngine.unavailableReason] : []),
-        ...(isPromptEmpty === true ? ['プロンプトを書くと生成できます'] : []),
-        ...limitProblems,
-        ...(isOverPromptLimit === true ? [`プロンプトが ${promptLength - (model.promptMaxChars ?? 0)} 文字多すぎます`] : []),
+        ...localProblems,
         // 手元で分かる問題がないときだけ、サーバーが見積もれなかった理由 (参照のファイルが見つからないなど) を出す
-        ...(isPromptEmpty === false && limitProblems.length === 0 && isOverPromptLimit === false && isDraftSaved === true && generation?.estimateError !== undefined ? [generation.estimateError] : []),
+        ...(localProblems.length === 0 && isDraftSaved === true && generation?.estimateError !== undefined ? [generation.estimateError] : []),
     ];
 
     /**
@@ -626,11 +644,9 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
      */
     const queuedMessage = (take: TakeView, estimateJpy: number): string => {
         const takeEngine = take.engine as TakeView['engine'] | undefined;
-        const price = takeEngine !== undefined && takeEngine.engineId !== 'runway-unlimited' ? ` (約 ¥${formatJpy(estimateJpy)})` : '';
-        // 投入の処理がまだない Runway は、待ち行列に残ることをそのまま伝える
-        if (takeEngine !== undefined && takeEngine.engineId !== 'modelark') {
-            return `${takeName(take.number)} を待ち行列に積みました${price}。${engineLabel(takeEngine.engineId)} の自動操作がつながるまで、待ち行列で待ちます。`;
-        }
+        // 課金のないエンジン (Runway Unlimited) では金額を出さない
+        const isBillable = takeEngine !== undefined && findCapabilityEntry(generation?.capabilities ?? [], takeEngine)?.isBillable !== false;
+        const price = isBillable === true ? ` (約 ¥${formatJpy(estimateJpy)})` : '';
         return `${takeName(take.number)} を待ち行列に積みました${price}。順番が来たら投入し、届いたらテイクの一覧に並びます。`;
     };
 
@@ -756,7 +772,8 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
             />
             <ReferencePickerModal
                 isOpen={isPickerOpen.value}
-                references={catalog.map(toCatalogItem)}
+                // いまの作り方で使えない種類 (I2V の動画・音声など) は選ぶ面に出さない
+                references={catalog.map(toCatalogItem).filter(reference => model.referenceLimits[reference.kind] > 0)}
                 // 選んだ状態は、身元で引き当てた現在地で示す
                 selectedPaths={new Set(references.filter(item => item.isMissing === false).map(item => item.path))}
                 onToggle={(reference: ReferenceItem) => {
@@ -819,7 +836,7 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
                 resolution: finalizeQuote.composition.engine.resolution,
                 estimateJpy: finalizeQuote.cost.estimatedJpy,
                 // 課金は本生成で実際に投入するエンジン (下書きのテイクのエンジン) で決める。編集中のエンジンの設定では決めない
-                isBillable: finalizeQuote.composition.engine.engineId !== 'runway-unlimited',
+                isBillable: finalizeQuote.capabilities.isBillable,
             }] : []}
             onFinalize={async (takeId) => {
                 if (finalizeQuote === null) {

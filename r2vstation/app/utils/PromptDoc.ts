@@ -156,14 +156,27 @@ export function getReferenceLimitProblems(references: readonly ReferenceItem[], 
     const imageCount = countOf('image');
     const videoCount = countOf('video');
     const audioCount = countOf('audio');
+    // 参照を使わない作り方 (T2V) では、件数を並べずにそのことだけを書く
+    if (limits.total === 0) {
+        return references.length > 0 ? ['このモードでは参照を使いません'] : [];
+    }
     // 件数の上限は種類ごとと合計の両方で調べ、何を何件外せばよいかを書く
-    if (imageCount > limits.image) {
+    if (limits.image === 0 && imageCount > 0) {
+        problems.push(`このモードでは画像を使えません (${imageCount} 枚)`);
+    }
+    if (limits.video === 0 && videoCount > 0) {
+        problems.push(`このモードでは動画を使えません (${videoCount} 本)`);
+    }
+    if (limits.audio === 0 && audioCount > 0) {
+        problems.push(`このモードでは音声を使えません (${audioCount} 本)`);
+    }
+    if (imageCount > limits.image && limits.image > 0) {
         problems.push(`画像が ${imageCount - limits.image} 枚多すぎます (${imageCount}/${limits.image})`);
     }
-    if (videoCount > limits.video) {
+    if (videoCount > limits.video && limits.video > 0) {
         problems.push(`動画が ${videoCount - limits.video} 本多すぎます (${videoCount}/${limits.video})`);
     }
-    if (audioCount > limits.audio) {
+    if (audioCount > limits.audio && limits.audio > 0) {
         problems.push(`音声が ${audioCount - limits.audio} 本多すぎます (${audioCount}/${limits.audio})`);
     }
     if (references.length > limits.total) {
@@ -171,10 +184,10 @@ export function getReferenceLimitProblems(references: readonly ReferenceItem[], 
     }
     const videoSeconds = secondsOf('video');
     const audioSeconds = secondsOf('audio');
-    if (videoSeconds > limits.videoTotalSec) {
+    if (videoSeconds > limits.videoTotalSec && limits.videoTotalSec > 0) {
         problems.push(`動画の合計が ${formatSeconds(videoSeconds)} 秒で、上限の ${limits.videoTotalSec} 秒を超えています`);
     }
-    if (audioSeconds > limits.audioTotalSec) {
+    if (audioSeconds > limits.audioTotalSec && limits.audioTotalSec > 0) {
         problems.push(`音声の合計が ${formatSeconds(audioSeconds)} 秒で、上限の ${limits.audioTotalSec} 秒を超えています`);
     }
     return problems;
