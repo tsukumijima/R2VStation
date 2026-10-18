@@ -160,7 +160,7 @@ export class FileSync {
             for (const file of files.filter((entry) => !used.has(entry))) {
                 file.session.data.takes.push({
                     id: crypto.randomUUID(), number: Math.max(0, ...file.session.data.takes.map((take) => take.number)) + 1,
-                    version: 0, status: 'completed', origin: 'manual', engine: file.session.data.draft.engine,
+                    version: 0, status: 'completed', origin: 'manual',
                     file: { name: path.relative(file.session.path, file.path).split(path.sep).join('/'), identity: file.identity },
                     ratings: { video: null, audio: null }, memo: '', createdAt: new Date().toISOString(),
                 });

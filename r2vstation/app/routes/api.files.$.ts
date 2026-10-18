@@ -10,5 +10,9 @@ import type { LoaderFunctionArgs } from 'react-router';
  * @returns Range 対応の応答
  */
 export async function loader({ context, params, request }: LoaderFunctionArgs) {
-    return respond(() => serveFile(context.get(backgroundServicesContext).config.projectsRoot, params['*'] ?? '', request));
+    const { config, operations } = context.get(backgroundServicesContext);
+    const query = new URL(request.url).searchParams;
+    return respond(() => query.has('materialJobID')
+        ? operations.materials.result(query.get('materialJobID') ?? '', query.get('file') ?? '', request)
+        : serveFile(config.projectsRoot, params['*'] ?? '', request, operations.media));
 }

@@ -61,19 +61,57 @@ export class GenerationRunner {
 
     /** 全作品から投入候補と再開対象を選び、1テイクにつき1つの処理を起動する。 */
     private async dispatch(): Promise<void> {
+        await this.operations.materials.refresh();
         const entries = await this.operations.listGenerationTakes();
+        // 手動追加も、生成した動画と同じタイル生成の待ち行列に入れる
+        for (const entry of entries.filter(({ take }) => take.status === 'completed' && take.file && !take.tile && take.job?.error?.step !== 'manual-tile')) {
+            if (this.abort.signal.aborted || this.running.has(entry.take.id)) continue;
+            const job = this.manualTile(entry).catch((error) => console.error('Manual tile job failed', error));
+            this.running.set(entry.take.id, job);
+            void job.finally(() => this.running.delete(entry.take.id));
+        }
         const running = entries.filter(({ take }) => ['submitting', 'generating'].includes(take.status));
         const queued = entries.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? ''));
         const selected = selectNextTakes(queued.map(({ take }) => take), running.map(({ take }) => take));
         const candidates = [...running, ...queued.filter(({ take }) => selected.includes(take))];
         for (const entry of candidates) {
             if (this.abort.signal.aborted || this.running.has(entry.take.id)) continue;
-            const adapter = this.adapters.find((item) => item.id === entry.take.engine.engineId);
+            const adapter = this.adapters.find((item) => item.id === entry.take.engine?.engineId);
             // Runway は後続の工程でアダプタを登録するまで、正本の待ち行列に残す
             if (!adapter) continue;
             const job = this.run(entry, adapter).catch((error) => console.error('Generation job failed', error));
             this.running.set(entry.take.id, job);
             void job.finally(() => this.running.delete(entry.take.id));
+        }
+    }
+
+    /** 手動追加された動画の保存先でタイルを作り、同じテイクへ記録する。
+     * @param entry タイルがないテイク
+     */
+    private async manualTile(entry: GenerationEntry): Promise<void> {
+        try {
+            await this.operations.changeSession(entry.projectID, entry.sessionID, async (session, directory) => {
+                const take = session.takes.find((item) => item.id === entry.take.id);
+                if (!take?.file || take.tile || take.status !== 'completed' || this.abort.signal.aborted) return;
+                const source = await resolveInside(this.operations.config.projectsRoot, path.relative(this.operations.config.projectsRoot, path.join(directory, take.file.name)));
+                const destination = path.join(path.dirname(source), path.parse(source).name + '_tile.jpg');
+                await assertAbsent(destination);
+                const cache = path.join(this.dataDirectory, 'cache/tiles');
+                await mkdir(cache, { recursive: true });
+                const temporary = await mkdtemp(path.join(cache, 'tile-'));
+                try {
+                    const tilePath = path.join(temporary, 'tile.jpg');
+                    await TileGenerator.generate(source, tilePath);
+                    await copyFile(tilePath, destination, constants.COPYFILE_EXCL);
+                    take.tile = { name: path.relative(directory, destination).split(path.sep).join('/'), identity: await identify(destination) };
+                } finally { await rm(temporary, { recursive: true }); }
+            });
+        } catch (error) {
+            if (this.abort.signal.aborted) return;
+            await this.operations.changeSession(entry.projectID, entry.sessionID, (session) => {
+                const take = session.takes.find((item) => item.id === entry.take.id);
+                if (take && !take.tile) take.job = { ...take.job, error: { step: 'manual-tile', message: error instanceof Error ? error.message : String(error) } };
+            });
         }
     }
 
@@ -88,12 +126,13 @@ export class GenerationRunner {
         let temporary: string | undefined;
         let take = entry.take;
         try {
+            if (!take.engine) throw new Error('生成テイクのエンジン設定がありません。');
             if (take.status === 'queued') {
                 // 状態の確認と変更を正本のロック内で行い、取り消しとの競合を解決する
                 const session = await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
                     if (target.status !== 'queued') return;
-                    if (target.engine.engineId !== 'runway-unlimited' && !target.approval) throw new Error('課金のある投入の承認が記録されていません。');
+                    if (target.engine?.engineId !== 'runway-unlimited' && !target.approval) throw new Error('課金のある投入の承認が記録されていません。');
                     target.status = 'submitting';
                 });
                 take = session.takes.find((item) => item.id === take.id)!;
@@ -125,7 +164,7 @@ export class GenerationRunner {
                     target.job = { ...target.job, completedAt: new Date().toISOString() };
                     if (target.cost && result.tokens !== undefined) {
                         target.cost.tokens = result.tokens;
-                        target.cost.usd = result.tokens / 1_000_000 * modelarkTokenPrice(target.engine, (target.cost.referenceVideoSeconds ?? 0) > 0);
+                        target.cost.usd = result.tokens / 1_000_000 * modelarkTokenPrice(target.engine!, (target.cost.referenceVideoSeconds ?? 0) > 0);
                         target.cost.actualJpy = target.cost.usd * target.cost.fxRate;
                     }
                 });
@@ -144,6 +183,7 @@ export class GenerationRunner {
                 step = 'import';
                 await this.operations.changeSession(entry.projectID, entry.sessionID, async (data, directory) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
+                    if (!target.engine) throw new Error('生成テイクのエンジン設定がありません。');
                     const modelName = target.engine.model === 'h3' ? 'H3' : target.engine.model === 'seedance-2.5' ? 'Seedance2.5' : 'Seedance2.0';
                     const name = `Take${String(target.number).padStart(2, '0')}_${modelName}${target.engine.draft ? '_draft' : ''}`;
                     const destination = await resolveInside(this.operations.config.projectsRoot, path.relative(this.operations.config.projectsRoot, path.join(directory, name + '.mp4')));
@@ -180,6 +220,7 @@ export class GenerationRunner {
     /** 新しい投入を止め、通信とトンネルの終了を待つ。 */
     async close(): Promise<void> {
         this.abort.abort();
+        this.operations.materials.close();
         if (this.timer) clearTimeout(this.timer);
         await this.tick;
         await Promise.allSettled(this.running.values());

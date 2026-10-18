@@ -1,0 +1,319 @@
+import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { copyFile, readdir, rm } from 'node:fs/promises';
+import path from 'node:path';
+
+import dayjs from 'dayjs';
+import { z } from 'zod';
+
+import { listProjects } from '~/.server/catalog';
+import { locateReference } from '~/.server/engines/references';
+import { identify, imageExtensions, readJSON, recycle, resolveInside, serialize, validateName, videoExtensions, walk, writeJSON } from '~/.server/fs';
+import { serveFile, type MediaAccess } from '~/.server/media';
+import { folderSchema, identitySchema } from '~/.server/schema';
+import { WorkerClient, workerJobSchema, workerOptionsSchema } from '~/.server/worker';
+
+import type { Config } from '~/.server/config';
+import type { FileSync } from '~/.server/sync';
+
+const materialJobSchema = z.object({
+    id: z.string().uuid(), projectID: z.string().uuid(), createdAt: z.string(), updatedAt: z.string(),
+    input: z.object({ path: z.string(), identity: identitySchema, kind: z.enum(['image', 'video']) }),
+    initialCutout: z.object({ path: z.string(), identity: identitySchema }).optional(),
+    options: workerOptionsSchema, worker: workerJobSchema,
+    files: z.array(z.object({ name: z.string(), url: z.string() })).default([]),
+});
+type MaterialJob = z.infer<typeof materialJobSchema>;
+const terminalStatuses = new Set(['succeeded', 'failed', 'cancelled']);
+const tools = {
+    'image-rmbg': { suffix: '_rmbg', provenance: 'rmbg-image' },
+    'video-rmbg': { suffix: '_rmbg', provenance: 'rmbg-video' },
+    matanyone2: { suffix: '_matte', provenance: 'matanyone' },
+    sam3: { suffix: '_cutout', provenance: 'sam-cutout' },
+    'sam3-preview': { suffix: '_cutout', provenance: 'sam-cutout' },
+} as const;
+
+/** 素材ツールの実行・一時結果・保存操作を受け持つ。進捗の確認は、生成ジョブの常駐処理から呼び出す。 */
+export class Materials {
+    private readonly client: WorkerClient;
+    private readonly cacheDirectory: string;
+    private readonly abort = new AbortController();
+
+    /**
+     * @param config 作品ルートと Worker の接続先
+     * @param sync 正本の変更通知
+     * @param media 読み取りとフォルダ変更の調整
+     * @param dataDirectory アプリのデータ保存先
+     */
+    constructor(private readonly config: Config, private readonly sync: FileSync, private readonly media: MediaAccess, dataDirectory: string) {
+        this.client = new WorkerClient(config.worker.url);
+        this.cacheDirectory = path.join(dataDirectory, 'cache/materials');
+    }
+
+    /** 作品と Library の画像・動画を、フォルダの相対パスとともに列挙する。
+     * @param projectID 作品 ID
+     * @returns 入力候補の素材
+     */
+    async inputs(projectID: string) {
+        const project = (await listProjects(this.config.projectsRoot)).projects.find((entry) => entry.id === projectID);
+        // 入力の範囲を、開いている作品と共有素材に限定する
+        if (!project) throw new Error('作品が見つかりません。');
+        const inputs = [];
+        // フォルダ構成をパスに残し、画面で素材の置き場所を判別できるようにする
+        for (const owner of [project.path, 'Library']) {
+            const root = await resolveInside(this.config.projectsRoot, owner);
+            for (const filePath of await walk(root)) {
+                const extension = path.extname(filePath).toLowerCase();
+                const kind = imageExtensions.has(extension) ? 'image' : videoExtensions.has(extension) ? 'video' : undefined;
+                if (!kind) continue;
+                inputs.push({ path: this.relative(filePath), name: path.basename(filePath), folder: this.relative(path.dirname(filePath)), kind, identity: await identify(filePath) });
+            }
+        }
+        return inputs;
+    }
+
+    /** 入力を Worker へ送り、以後の進捗取得に必要な状態を一時領域へ残す。
+     * @param projectID 操作中の作品 ID
+     * @param relativePath 作品か Library に保存済みの入力
+     * @param options ツールと設定
+     * @param initialCutoutPath 保存済みの初期マスクの相対パス
+     * @returns 受け付けたジョブ
+     */
+    async execute(projectID: string, relativePath: string, options: z.input<typeof workerOptionsSchema>, initialCutoutPath?: string): Promise<MaterialJob> {
+        // 画面に列挙する素材と同じ範囲から入力を選ぶ
+        const input = (await this.inputs(projectID)).find((entry) => entry.path === relativePath);
+        if (!input) throw new Error('作品か Library の画像・動画を選んでください。');
+        const valid = workerOptionsSchema.parse(options);
+        if ((valid.tool === 'image-rmbg') !== (input.kind === 'image')) throw new Error('画像には画像の背景除去を、動画には動画のツールを選んでください。');
+        const filePath = await resolveInside(this.config.projectsRoot, relativePath);
+        let initialCutout: string | undefined;
+        let initialCutoutIdentity: z.infer<typeof identitySchema> | undefined;
+        // MatAnyone2 の初期マスクも、保存済みの素材の身元を記録する
+        if (initialCutoutPath) {
+            const mask = (await this.inputs(projectID)).find((entry) => entry.path === initialCutoutPath && entry.kind === 'image');
+            if (!mask || valid.tool !== 'matanyone2') throw new Error('初期マスクには作品か Library の画像を選んでください。');
+            initialCutout = await resolveInside(this.config.projectsRoot, initialCutoutPath);
+            initialCutoutIdentity = mask.identity;
+        }
+        const id = randomUUID();
+        // アップロード中は作品ごとの排他を保持し、送信完了後にフォルダを変更できるようにする
+        const worker = await this.media.read(filePath, async () => {
+            input.identity = await identify(filePath);
+            return this.client.create(filePath, valid, this.abort.signal, initialCutout);
+        });
+        const now = new Date().toISOString();
+        const job = materialJobSchema.parse({ id, projectID, createdAt: now, updatedAt: now, input,
+            initialCutout: initialCutoutPath ? { path: initialCutoutPath, identity: initialCutoutIdentity } : undefined,
+            options: valid, worker, files: [] });
+        await serialize(this.jobPath(id), () => writeJSON(this.jobPath(id), materialJobSchema, job));
+        this.sync.notify();
+        return job;
+    }
+
+    /** Worker の稼働状態を返す。
+     * @returns Worker の状態
+     */
+    async health() { return this.client.health(); }
+
+    /** 一時領域の正本から、実行中と完了したジョブを読み出す。
+     * @param projectID 作品で絞り込む場合の ID
+     * @returns 新しい順のジョブ
+     */
+    async list(projectID?: string): Promise<MaterialJob[]> {
+        let names: string[];
+        // 初回の実行前は一時領域がまだないため、空の一覧を返す
+        try { names = await readdir(this.cacheDirectory); }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            return [];
+        }
+        const jobs: MaterialJob[] = [];
+        // 保存や破棄と重なって消えた一時記録は、次の一覧からも外す
+        for (const name of names) {
+            if (!z.string().uuid().safeParse(name).success) continue;
+            try {
+                const job = await readJSON(this.jobPath(name), materialJobSchema);
+                if (!projectID || job.projectID === projectID) jobs.push(job);
+            } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        }
+        return jobs.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    }
+
+    /** 生成ジョブの常駐処理から呼び出し、進捗取得・結果の受け取り・期限を過ぎた一時結果の削除を実行する。 */
+    async refresh(): Promise<void> {
+        // 前回の通信が終わってから次のジョブを確認する
+        for (const entry of await this.list()) {
+            if (this.abort.signal.aborted) return;
+            await serialize(this.jobPath(entry.id), async () => {
+                let job: MaterialJob;
+                try { job = await readJSON(this.jobPath(entry.id), materialJobSchema); }
+                catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+                // 保存されていない完了結果は、最後の更新から24時間で一時領域ごと破棄する
+                if (terminalStatuses.has(job.worker.status) && dayjs().diff(dayjs(job.updatedAt), 'hour', true) >= 24) {
+                    await this.remove(job);
+                    this.sync.notify();
+                    return;
+                }
+                if (terminalStatuses.has(job.worker.status) && (job.worker.status !== 'succeeded' || job.files.length > 0)) return;
+                const previous = JSON.stringify(job);
+                // Worker の成功だけでは保存可能とせず、結果ファイルをすべて受け取る
+                try {
+                    job.worker = await this.client.progress(job.worker.id, this.abort.signal);
+                    if (job.worker.status === 'succeeded') {
+                        for (const file of job.worker.files) {
+                            const name = validateName(file.name);
+                            const destination = path.join(path.dirname(this.jobPath(job.id)), name);
+                            await this.client.download(job.worker.id, name, destination, this.abort.signal);
+                            job.files.push({ name, url: `/api/files/_?materialJobID=${job.id}&file=${encodeURIComponent(name)}` });
+                        }
+                        if (job.files.length === 0) throw new Error('Worker から結果が返りませんでした。もう一度実行してください。');
+                    }
+                } catch (error) {
+                    if (this.abort.signal.aborted) return;
+                    job.worker.status = 'failed';
+                    job.worker.error = error instanceof Error ? error.message : String(error);
+                    job.files = [];
+                }
+                // 進捗が変わったときに記録し、接続中の画面へ再取得を通知する
+                if (previous !== JSON.stringify(job)) {
+                    job.updatedAt = new Date().toISOString();
+                    await writeJSON(this.jobPath(job.id), materialJobSchema, job);
+                    this.sync.notify();
+                }
+            });
+        }
+    }
+
+    /** Worker に取り消しを要求する。
+     * @param projectID 操作中の作品
+     * @param jobID アプリのジョブ ID
+     * @returns 取消要求後の状態
+     */
+    async cancel(projectID: string, jobID: string): Promise<MaterialJob> {
+        return serialize(this.jobPath(jobID), async () => {
+            const job = await this.find(projectID, jobID);
+            job.worker = await this.client.cancel(job.worker.id, this.abort.signal);
+            job.updatedAt = new Date().toISOString();
+            await writeJSON(this.jobPath(job.id), materialJobSchema, job);
+            this.sync.notify();
+            return job;
+        });
+    }
+
+    /** 保存前の結果を配信する。
+     * @param jobID アプリのジョブ ID
+     * @param name 結果ファイル名
+     * @param request 配信リクエスト
+     * @returns 結果ファイルの応答
+     */
+    async result(jobID: string, name: string, request: Request): Promise<Response> {
+        return serialize(this.jobPath(jobID), async () => {
+            const job = await readJSON(this.jobPath(jobID), materialJobSchema);
+            if (!job.files.some((file) => file.name === name)) throw new Error('結果が見つかりません。ジョブの状態を確認してください。');
+            return serveFile(this.cacheDirectory, path.join(job.id, name), request, this.media);
+        });
+    }
+
+    /** 入力の現在地の隣へ結果を保存し、身元と処理内容を来歴に残す。
+     * @param projectID 操作中の作品
+     * @param jobID アプリのジョブ ID
+     * @param name 複数の結果がある場合のファイル名
+     * @returns 保存したファイルのパスと身元
+     */
+    async save(projectID: string, jobID: string, name?: string) {
+        return serialize(this.jobPath(jobID), async () => {
+            const job = await this.find(projectID, jobID);
+            const file = name ? job.files.find((entry) => entry.name === name) : job.files.find((entry) => entry.name.startsWith('result.'));
+            // 一時結果が揃っていることを確認してから、入力の改名や移動を身元で追う
+            if (job.worker.status !== 'succeeded' || !file) throw new Error('処理が完了した結果を選んでください。');
+            const located = await locateReference(this.config.projectsRoot, { ...job.input, refId: job.id });
+            const owner = located.reference.path.split('/')[0];
+            const result = await serialize(path.join(this.config.projectsRoot, owner), async () => {
+                const inputPath = await resolveInside(this.config.projectsRoot, located.reference.path);
+                const inputIdentity = await identify(inputPath);
+                if (inputIdentity.fingerprint !== job.input.identity.fingerprint) throw new Error('元の素材が変わっています。現在の素材で処理し直してください。');
+                const tool = tools[job.options.tool];
+                const parent = path.dirname(inputPath);
+                const metadataPath = path.join(parent, 'R2VStation.Folder.json');
+                return serialize(metadataPath, async () => {
+                    let folder;
+                    // フォルダ内の説明や既存の来歴に、今回の出力を追記する
+                    try { folder = await readJSON(metadataPath, folderSchema); }
+                    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; folder = folderSchema.parse({ schemaVersion: 1, files: [] }); }
+                    let destination = '';
+                    // 作成そのものを排他的に行い、外から同名ファイルが追加されても次の番号を選ぶ
+                    for (let number = 1; ; number++) {
+                        destination = path.join(parent, path.parse(inputPath).name + tool.suffix + (number === 1 ? '' : `-${String(number).padStart(2, '0')}`) + path.extname(file.name));
+                        try { await copyFile(path.join(path.dirname(this.jobPath(job.id)), file.name), destination, constants.COPYFILE_EXCL); break; }
+                        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+                    }
+                    // 保存した出力の身元を記録し、セッションの追随処理でも派生物として扱う
+                    try {
+                        const identity = await identify(destination);
+                        folder.files.push({ name: path.basename(destination), identity, derivedFrom: {
+                            identity: inputIdentity, name: path.basename(inputPath), tool: tool.provenance,
+                            settings: { ...job.options, ...(job.initialCutout ? { initialCutout: job.initialCutout } : {}) }, createdAt: new Date().toISOString(),
+                        } });
+                        await writeJSON(metadataPath, folderSchema, folder);
+                        return { path: this.relative(destination), identity };
+                    } catch (error) {
+                        // 来歴を書けなかった出力はごみ箱へ移し、一時結果から保存をやり直せるようにする
+                        await recycle([destination]);
+                        throw error;
+                    }
+                });
+            });
+            await this.remove(job);
+            this.sync.notify();
+            return result;
+        });
+    }
+
+    /** 完了・失敗・取消済みの一時結果を破棄する。
+     * @param projectID 操作中の作品
+     * @param jobID アプリのジョブ ID
+     */
+    async discard(projectID: string, jobID: string): Promise<void> {
+        await serialize(this.jobPath(jobID), async () => {
+            const job = await this.find(projectID, jobID);
+            if (!terminalStatuses.has(job.worker.status)) throw new Error('実行中の処理は、取り消してから破棄してください。');
+            await this.remove(job);
+            this.sync.notify();
+        });
+    }
+
+    /** 結果の配信を閉じてから、このジョブの一時領域を除去する。
+     * @param job 削除するジョブ
+     */
+    private async remove(job: MaterialJob): Promise<void> {
+        const directory = path.dirname(this.jobPath(job.id));
+        await this.media.release(directory);
+        await rm(directory, { recursive: true });
+    }
+
+    /** 作品に属するジョブだけを取得する。
+     * @param projectID 操作中の作品
+     * @param jobID ジョブ ID
+     * @returns 一時領域のジョブ
+     */
+    private async find(projectID: string, jobID: string): Promise<MaterialJob> {
+        const job = await readJSON(this.jobPath(jobID), materialJobSchema);
+        if (job.projectID !== projectID) throw new Error('この作品のジョブを選んでください。');
+        return job;
+    }
+
+    /** 一時記録の保存先を求める。
+     * @param id ジョブ ID
+     * @returns JSON の絶対パス
+     */
+    private jobPath(id: string): string { return path.join(this.cacheDirectory, z.string().uuid().parse(id), 'job.json'); }
+
+    /** 作品ルートからの相対パスへそろえる。
+     * @param filePath 絶対パス
+     * @returns 相対パス
+     */
+    private relative(filePath: string): string { return path.relative(this.config.projectsRoot, filePath).split(path.sep).join('/'); }
+
+    /** サーバー終了時に、この操作層の通信を中断する。 */
+    close(): void { this.abort.abort(); }
+}

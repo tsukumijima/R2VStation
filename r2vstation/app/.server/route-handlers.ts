@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
 import { blockContentSchema, compositionSchema, ratingChangeSchema } from '~/.server/schema';
+import { uiStateChangeSchema } from '~/.server/ui-state';
+import { workerOptionsSchema } from '~/.server/worker';
 import { backgroundServicesContext } from '~/context';
 
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
@@ -25,7 +27,8 @@ export async function respond<T>(operation: () => Promise<T>): Promise<T | Respo
  * @returns 一覧データ
  */
 export async function projectsLoader({ context }: LoaderFunctionArgs) {
-    return context.get(backgroundServicesContext).operations.listProjects();
+    const { operations } = context.get(backgroundServicesContext);
+    return { ...await operations.listProjects(), ...await operations.navigation(), uiState: await operations.readUIState() };
 }
 export type ProjectsLoaderData = Awaited<ReturnType<typeof projectsLoader>>;
 
@@ -38,7 +41,8 @@ export async function projectLoader({ context, params, request }: LoaderFunction
     const projectID = z.string().uuid().parse(params.projectId);
     const data = await operations.openProject(projectID);
     const references = await operations.searchReferences(new URL(request.url).searchParams.get('q') ?? '', projectID);
-    return { ...data, references, blocks: await operations.listBlocks() };
+    const uiState = await operations.saveUIState({ lastProjectID: projectID });
+    return { ...data, ...await operations.navigation(), references, blocks: await operations.listBlocks(), uiState };
 }
 export type ProjectLoaderData = Awaited<ReturnType<typeof projectLoader>>;
 
@@ -62,7 +66,17 @@ export async function sessionLoader(args: LoaderFunctionArgs) {
 }
 export type SessionLoaderData = Awaited<ReturnType<typeof sessionLoader>>;
 export type TakeLoaderData = SessionLoaderData;
-export type MaterialsLoaderData = ProjectLoaderData;
+
+/** 素材ツールの入力候補、Worker の起動状態、一時ジョブを返す。
+ * @param args loader の引数
+ * @returns 素材ツール画面のデータ
+ */
+export async function materialsLoader(args: LoaderFunctionArgs) {
+    const data = await projectLoader(args);
+    const { materials } = args.context.get(backgroundServicesContext).operations;
+    return { ...data, materials: await materials.inputs(data.project.id), worker: await materials.health(), jobs: await materials.list(data.project.id) };
+}
+export type MaterialsLoaderData = Awaited<ReturnType<typeof materialsLoader>>;
 
 /** 共有ライブラリの参照と定型文ブロックを返す。
  * @param args loader の引数
@@ -70,7 +84,7 @@ export type MaterialsLoaderData = ProjectLoaderData;
  */
 export async function libraryLoader({ context, request }: LoaderFunctionArgs) {
     const { operations } = context.get(backgroundServicesContext);
-    return { references: await operations.searchReferences(new URL(request.url).searchParams.get('q') ?? ''), blocks: await operations.listBlocks() };
+    return { references: await operations.searchReferences(new URL(request.url).searchParams.get('q') ?? ''), blocks: await operations.listBlocks(), ...await operations.navigation(), uiState: await operations.readUIState() };
 }
 export type LibraryLoaderData = Awaited<ReturnType<typeof libraryLoader>>;
 
@@ -84,13 +98,14 @@ export async function approvalsLoader({ context }: LoaderFunctionArgs) {
     for (const project of (await operations.listProjects()).projects) {
         const { sessions } = await operations.openProject(project.id);
         for (const session of sessions) {
-            for (const take of session.takes) entries.push({ projectID: project.id, sessionID: session.id, take });
+            for (const take of session.takes) entries.push({ projectID: project.id, projectName: project.name, sessionID: session.id, sessionName: session.name, take });
         }
     }
     return {
         reserved: entries.filter(({ take }) => take.status === 'reserved'),
         queued: entries.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? '')),
         monthlyUsage: await operations.monthlyUsage(),
+        ...await operations.navigation(), uiState: await operations.readUIState(),
     };
 }
 export type ApprovalsLoaderData = Awaited<ReturnType<typeof approvalsLoader>>;
@@ -111,7 +126,8 @@ export async function operationsAction({ context, params, request }: ActionFunct
             const file = form.get('file');
             if (!(file instanceof File)) throw new Error('アップロードするファイルを選んでください。');
             const kind = z.string().parse(form.get('kind'));
-            const destination = projectID ? { projectID, kind } : { character: z.string().parse(form.get('character')), kind };
+            const isLibrary = form.get('scope') === 'library';
+            const destination = projectID && !isLibrary ? { projectID, kind } : { character: z.string().parse(form.get('character')), kind };
             return { ok: true, message: '参照を追加しました。', result: await operations.uploadReference(destination, file.name, new Uint8Array(await file.arrayBuffer())) };
         }
         const body = z.record(z.string(), z.unknown()).parse(await request.json());
@@ -119,6 +135,18 @@ export async function operationsAction({ context, params, request }: ActionFunct
         let result: unknown;
         let message: string;
         switch (intent) {
+            case 'saveUIState':
+                result = await operations.saveUIState(uiStateChangeSchema.parse(body.state)); message = '表示の設定を保存しました。'; break;
+            case 'readUIState':
+                result = await operations.readUIState(); message = '表示の設定を読み込みました。'; break;
+            case 'executeMaterial':
+                result = await operations.materials.execute(z.string().uuid().parse(body.projectID ?? projectID), z.string().parse(body.path), workerOptionsSchema.parse(body.options), z.string().optional().parse(body.initialCutoutPath)); message = '素材の処理を開始しました。'; break;
+            case 'cancelMaterial':
+                result = await operations.materials.cancel(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.jobID)); message = '素材の処理の取り消しを要求しました。'; break;
+            case 'saveMaterial':
+                result = await operations.materials.save(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.jobID), z.string().optional().parse(body.name)); message = '処理した素材を入力の隣に保存しました。'; break;
+            case 'discardMaterial':
+                result = await operations.materials.discard(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.jobID)); message = '処理した素材の一時結果を破棄しました。'; break;
             case 'estimateGeneration':
             case 'generate':
             case 'reserveGeneration': {

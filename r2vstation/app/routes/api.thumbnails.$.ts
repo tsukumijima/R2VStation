@@ -11,5 +11,5 @@ import type { LoaderFunctionArgs } from 'react-router';
  */
 export async function loader({ context, params }: LoaderFunctionArgs) {
     const services = context.get(backgroundServicesContext);
-    return respond(() => serveThumbnail(services.config.projectsRoot, services.cacheDirectory, params['*'] ?? ''));
+    return respond(() => serveThumbnail(services.config.projectsRoot, services.cacheDirectory, params['*'] ?? '', services.operations.media));
 }

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createReadStream } from 'node:fs';
+import { createReadStream, type ReadStream } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -11,13 +11,69 @@ import writeFileAtomic from 'write-file-atomic';
 
 import { identify, imageExtensions, resolveInside, serialize, videoExtensions } from '~/.server/fs';
 
+/** 配信ストリームを操作層と共有し、Windows の改名前に読み取りハンドルを解放する。 */
+export class MediaAccess {
+    private readonly streams = new Map<ReadStream, string>();
+
+    /**
+     * @param root 作品ルート
+     */
+    constructor(private readonly root: string) {}
+
+    /** 作品ごとに、読み取り処理とフォルダの変更を直列に実行する。
+     * @param filePath 読み取るファイル
+     * @param operation 読み取り処理
+     * @returns 処理結果
+     */
+    async read<T>(filePath: string, operation: () => Promise<T>): Promise<T> {
+        const owner = path.relative(this.root, filePath).split(path.sep)[0];
+        return serialize(path.join(this.root, owner), operation);
+    }
+
+    /** 配信中の読み取りを登録する。
+     * @param stream 配信ストリーム
+     * @param filePath 配信元
+     */
+    track(stream: ReadStream, filePath: string): void {
+        this.streams.set(stream, filePath);
+        stream.once('close', () => this.streams.delete(stream));
+    }
+
+    /** 改名するフォルダ配下の配信を閉じ、OS のハンドル解放まで待つ。
+     * @param directory 改名元のフォルダ
+     */
+    async release(directory: string): Promise<void> {
+        for (const [stream, filePath] of this.streams) {
+            const relative = path.relative(directory, filePath);
+            if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) continue;
+            const closed = new Promise<void>((resolve) => stream.once('close', resolve));
+            stream.destroy();
+            await closed;
+        }
+    }
+}
+
 /** ルート内のファイルを Range・HEAD 対応で返す。
  * @param root 作品ルート
  * @param relativePath 対象の相対パス
  * @param request HTTP リクエスト
+ * @param access 操作層と共有する読み取りの管理
  * @returns ファイルの応答
  */
-export async function serveFile(root: string, relativePath: string, request: Request): Promise<Response> {
+export async function serveFile(root: string, relativePath: string, request: Request, access?: MediaAccess): Promise<Response> {
+    const filePath = path.resolve(root, relativePath);
+    if (access) return access.read(filePath, () => fileResponse(root, relativePath, request, access));
+    return fileResponse(root, relativePath, request);
+}
+
+/** 検証したファイルから応答を作る。
+ * @param root 配信ルート
+ * @param relativePath 相対パス
+ * @param request HTTP リクエスト
+ * @param access 配信ハンドルの登録先
+ * @returns ファイルの応答
+ */
+async function fileResponse(root: string, relativePath: string, request: Request, access?: MediaAccess): Promise<Response> {
     const filePath = await resolveInside(root, relativePath);
     const info = await stat(filePath);
     if (!info.isFile()) throw new Error('ファイルを選んでください。');
@@ -43,6 +99,7 @@ export async function serveFile(root: string, relativePath: string, request: Req
     }
     if (request.method === 'HEAD' || info.size === 0) return new Response(null, { status, headers });
     const stream = createReadStream(filePath, { start, end });
+    access?.track(stream, filePath);
     const abort = () => stream.destroy();
     request.signal.addEventListener('abort', abort, { once: true });
     stream.once('close', () => request.signal.removeEventListener('abort', abort));
@@ -53,9 +110,11 @@ export async function serveFile(root: string, relativePath: string, request: Req
  * @param root 作品ルート
  * @param cacheDirectory キャッシュ先
  * @param relativePath 対象の相対パス
+ * @param access 操作層と共有する読み取りの管理
  * @returns JPEG の応答
  */
-export async function serveThumbnail(root: string, cacheDirectory: string, relativePath: string): Promise<Response> {
+export async function serveThumbnail(root: string, cacheDirectory: string, relativePath: string, access?: MediaAccess): Promise<Response> {
+    if (access) return access.read(path.resolve(root, relativePath), () => serveThumbnail(root, cacheDirectory, relativePath));
     const filePath = await resolveInside(root, relativePath);
     const identity = await identify(filePath);
     const cachePath = path.join(cacheDirectory, `${identity.fingerprint}.jpg`);

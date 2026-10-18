@@ -1,4 +1,4 @@
-export { projectLoader as loader, operationsAction as action } from '~/.server/route-handlers';
+export { materialsLoader as loader, operationsAction as action } from '~/.server/route-handlers';
 export type { MaterialsLoaderData } from '~/.server/route-handlers';
 
 /** 素材ツール画面の仮表示。

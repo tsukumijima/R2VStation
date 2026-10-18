@@ -1,0 +1,139 @@
+import { createWriteStream, openAsBlob } from 'node:fs';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+import { z } from 'zod';
+
+const videoOptions = {
+    output_format: z.enum(['Transparent WebP', 'Transparent APNG', 'H.264 MP4']).default('Transparent WebP'),
+    mp4_background: z.enum(['BB (Blue Background)', 'GB (Green Background)', 'RB (Red Background)']).default('GB (Green Background)'),
+};
+export const workerOptionsSchema = z.discriminatedUnion('tool', [
+    z.strictObject({ tool: z.literal('image-rmbg') }),
+    z.strictObject({
+        tool: z.literal('video-rmbg'), ...videoOptions,
+        temporal_stability: z.number().min(0).max(0.9).default(0.32),
+        edge_stability: z.number().min(0).max(0.9).default(0.42),
+        small_object_stability: z.number().min(0).max(0.9).default(0.55),
+        small_object_max_area: z.number().int().min(0).max(20000).default(1800),
+    }),
+    z.strictObject({
+        tool: z.literal('matanyone2'), ...videoOptions,
+        initial_mask_mode: z.enum(['Auto', 'Alpha channel', 'White foreground', 'Black foreground']).default('Auto'),
+        warmup_frames: z.number().int().min(1).max(30).default(10),
+        erode_kernel: z.number().int().min(0).max(30).default(8),
+        dilate_kernel: z.number().int().min(0).max(30).default(8),
+        max_size: z.number().int().min(-1).max(2160).default(720),
+    }),
+    z.strictObject({
+        tool: z.literal('sam3'), ...videoOptions,
+        method: z.enum(['video', 'frame', 'matting']).default('matting'),
+        prompt: z.string().trim().min(1).default('person'),
+        output_format: videoOptions.output_format.default('H.264 MP4'),
+        mp4_background: videoOptions.mp4_background.default('BB (Blue Background)'),
+        should_keep_audio: z.boolean().default(true), scene_threshold: z.number().min(0).max(1).default(0.3),
+        reset_seconds: z.number().nonnegative().default(0), max_size: z.number().int().min(-1).max(2160).default(720),
+    }),
+    z.strictObject({
+        tool: z.literal('sam3-preview'), prompt: z.string().trim().min(1).default('person'),
+        preview_seconds: z.number().nonnegative().default(0),
+        mp4_background: videoOptions.mp4_background.default('BB (Blue Background)'),
+    }),
+]);
+export const workerJobSchema = z.object({
+    id: z.string().min(1), status: z.enum(['queued', 'running', 'cancelling', 'cancelled', 'succeeded', 'failed']),
+    progress: z.number().min(0).max(1), message: z.string(), error: z.string().nullable(),
+    files: z.array(z.object({ name: z.string().min(1), url: z.string() })),
+});
+const healthSchema = z.object({
+    status: z.literal('ok'), version: z.string(), uptime_seconds: z.number(),
+    has_gpu: z.boolean(), loaded_models: z.array(z.string()),
+});
+const offlineMessage = 'Worker が起動していないか、接続できません。GPU マシンの r2vstation-worker フォルダで uv run task serve を実行し、接続先を確認してください。';
+
+/** 設定された Worker のジョブ API を呼ぶ。GPU 処理は Worker が受け持つ。 */
+export class WorkerClient {
+    /**
+     * @param url 設定の worker.url
+     */
+    constructor(private readonly url: string) {}
+
+    /** Worker の起動状態を確認する。
+     * @returns 稼働状態か起動の案内
+     */
+    async health() {
+        try {
+            const response = await this.request('/api/health');
+            return { isOnline: true, ...healthSchema.parse(await response.json()), error: null };
+        } catch (error) {
+            return { isOnline: false, error: error instanceof Error ? error.message : String(error) };
+        }
+    }
+
+    /** 入力と設定をメモリへ全量保持せず送信する。
+     * @param filePath 入力素材
+     * @param options ツールの設定
+     * @param signal サーバー終了の通知
+     * @param initialCutout 任意の初期マスク
+     * @returns 受け付けたジョブ
+     */
+    async create(filePath: string, options: z.infer<typeof workerOptionsSchema>, signal: AbortSignal, initialCutout?: string) {
+        const form = new FormData();
+        form.set('options', JSON.stringify(options));
+        // ファイルを直接読む Blob を使い、大きな動画もメモリ使用量を抑えて送信する
+        form.set('file', await openAsBlob(filePath), path.basename(filePath));
+        if (initialCutout) form.set('initial_cutout', await openAsBlob(initialCutout), path.basename(initialCutout));
+        return workerJobSchema.parse(await (await this.request('/api/jobs', { method: 'POST', body: form, signal })).json());
+    }
+
+    /** 進捗を取得する。
+     * @param id Worker のジョブ ID
+     * @param signal サーバー終了の通知
+     * @returns 現在の状態
+     */
+    async progress(id: string, signal: AbortSignal) {
+        return workerJobSchema.parse(await (await this.request('/api/jobs/' + encodeURIComponent(id), { signal })).json());
+    }
+
+    /** 実行中の処理を取り消す。
+     * @param id Worker のジョブ ID
+     * @param signal サーバー終了の通知
+     * @returns 取消要求後の状態
+     */
+    async cancel(id: string, signal: AbortSignal) {
+        return workerJobSchema.parse(await (await this.request('/api/jobs/' + encodeURIComponent(id), { method: 'DELETE', signal })).json());
+    }
+
+    /** 成功したジョブのファイルを一時領域へ受け取る。
+     * @param id Worker のジョブ ID
+     * @param name 結果ファイル名
+     * @param destination アプリの一時ファイル
+     * @param signal サーバー終了の通知
+     */
+    async download(id: string, name: string, destination: string, signal: AbortSignal): Promise<void> {
+        const response = await this.request(`/api/jobs/${encodeURIComponent(id)}/files/${encodeURIComponent(name)}`, { signal });
+        if (!response.body) throw new Error('Worker の結果ファイルが空です。もう一度実行してください。');
+        await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), createWriteStream(destination, { flags: 'wx' }), { signal });
+    }
+
+    /** 接続の失敗と Worker が返した処理の失敗を分けて伝える。
+     * @param route API のパス
+     * @param init リクエストの指定
+     * @returns HTTP 応答
+     */
+    private async request(route: string, init: RequestInit = {}): Promise<Response> {
+        let response: Response;
+        try {
+            response = await fetch(this.url.replace(/\/$/, '') + route, { ...init, signal: AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(30000)]) });
+        } catch (error) {
+            init.signal?.throwIfAborted();
+            throw new Error(offlineMessage, { cause: error });
+        }
+        if (!response.ok) {
+            const reason = await response.text();
+            throw new Error(`Worker が処理を受け付けられませんでした (${response.status})。${reason}`);
+        }
+        return response;
+    }
+}

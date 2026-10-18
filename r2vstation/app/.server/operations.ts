@@ -12,13 +12,16 @@ import { estimateCost, readExchangeRate } from '~/.server/engines/pricing';
 import { countPromptCharacters, expandPrompt } from '~/.server/engines/prompt';
 import { locateReference, referenceDuration } from '~/.server/engines/references';
 import { audioExtensions, identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON } from '~/.server/fs';
+import { Materials } from '~/.server/materials';
+import { MediaAccess } from '~/.server/media';
 import { blockContentSchema, blockSchema, compositionSchema, folderSchema, projectSchema, ratingChangeSchema, sessionSchema, type Composition, type PromptBlock, type Session, type Take } from '~/.server/schema';
 import { assertAbsent, type FileSync } from '~/.server/sync';
+import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSchema } from '~/.server/ui-state';
 
 import type { Config } from '~/.server/config';
 
 export type SessionView = Session & { path: string; takes: (Take & { isRejected: boolean; path?: string; tilePath?: string })[] };
-export type ReferenceView = { path: string; name: string; identity: Awaited<ReturnType<typeof identify>>; kind: 'image' | 'video' | 'audio'; description: string };
+export type ReferenceView = { path: string; name: string; identity: Awaited<ReturnType<typeof identify>>; kind: 'image' | 'video' | 'audio'; description: string; duration?: number };
 export type BlockView = PromptBlock & { usageCount: number };
 const defaultComposition: Composition = {
     engine: { engineId: 'modelark', model: 'seedance-2.5', resolution: '720p', ratio: '16:9', duration: 5, generateAudio: true, draft: true },
@@ -27,12 +30,42 @@ const defaultComposition: Composition = {
 
 /** 画面と MCP が共有する、ファイルを正本とした操作。 */
 export class Operations {
+    readonly media: MediaAccess;
+    readonly materials: Materials;
     /**
      * @param config 検証済みの設定
      * @param sync プロセスが所有する追随処理
      * @param dataDirectory 設定とキャッシュの保存先
      */
-    constructor(readonly config: Config, readonly sync: FileSync, readonly dataDirectory = path.resolve('data')) {}
+    constructor(readonly config: Config, readonly sync: FileSync, readonly dataDirectory = path.resolve('data')) {
+        this.media = new MediaAccess(config.projectsRoot);
+        this.materials = new Materials(config, sync, this.media, dataDirectory);
+    }
+
+    /** 環境ごとの列幅と直前の操作先を読み出す。
+     * @returns UI ステート
+     */
+    async readUIState() { return readUIState(this.dataDirectory); }
+
+    /** 環境ごとの列幅と直前の操作先を保存する。
+     * @param change 更新する項目
+     * @returns 更新した UI ステート
+     */
+    async saveUIState(change: z.infer<typeof uiStateChangeSchema>) { return saveUIState(this.dataDirectory, change); }
+
+    /** 全作品の一覧と承認待ちの総数を返す。
+     * @returns ナビゲーション用の一覧と件数
+     */
+    async navigation() {
+        const { projects } = await this.listProjects();
+        let pendingApprovalCount = 0;
+        for (const project of projects) {
+            for (const session of await listSessions(await resolveInside(this.config.projectsRoot, project.path))) {
+                pendingApprovalCount += session.data.takes.filter((take) => take.status === 'reserved').length;
+            }
+        }
+        return { projects, pendingApprovalCount };
+    }
 
     /** 全作品からジョブを集める。待ち行列の正本も Session.json に置く。
      * @returns 作品・セッション ID とテイク
@@ -78,7 +111,7 @@ export class Operations {
         let input = compositionSchema.parse(composition ?? session.draft);
         if (draftTakeID) {
             sourceDraft = this.selectTakes(session, [draftTakeID])[0];
-            if (!sourceDraft.engine.draft || sourceDraft.status !== 'completed' || !sourceDraft.job?.engineJobId) throw new Error('完了した下書きのテイクを選んでください。');
+            if (!sourceDraft.engine?.draft || sourceDraft.status !== 'completed' || !sourceDraft.job?.engineJobId) throw new Error('完了した下書きのテイクを選んでください。');
             if (sourceDraft.engine.engineId === 'modelark' && dayjs().diff(dayjs(sourceDraft.job.submittedAt), 'day') >= 7) throw new Error('下書きの有効期限7日を過ぎています。下書きを作り直してください。');
             const version = session.versions.find((item) => item.version === sourceDraft!.version);
             if (!version) throw new Error('下書きの版が見つかりません。');
@@ -104,7 +137,7 @@ export class Operations {
             const located = await locateReference(this.config.projectsRoot, reference);
             Object.assign(reference, located.reference);
             if (reference.kind !== 'image') {
-                const duration = await referenceDuration(located.filePath);
+                const duration = await this.media.read(located.filePath, () => referenceDuration(located.filePath, path.join(this.dataDirectory, 'cache/durations')));
                 if (duration < 2 || duration > 15) throw new Error('参照動画・音声は1件2〜15秒にしてください。');
                 if (reference.kind === 'video') videoSeconds += duration;
                 else audioSeconds += duration;
@@ -194,7 +227,7 @@ export class Operations {
         return serialize(path.join(this.config.projectsRoot, '.generation-budget'), async () => {
             const entry = (await this.listGenerationTakes()).find((item) => item.projectID === projectID && item.sessionID === sessionID && item.take.id === takeID);
             if (!entry || entry.take.status !== 'reserved' || !entry.take.cost) throw new Error('承認待ちの予約を選んでください。');
-            await this.checkGenerationBudget(entry.take.cost.estimatedJpy, approvedEstimateJpy, entry.take.engine.engineId !== 'runway-unlimited', takeID);
+            await this.checkGenerationBudget(entry.take.cost.estimatedJpy, approvedEstimateJpy, entry.take.engine?.engineId !== 'runway-unlimited', takeID);
             return this.changeSession(projectID, sessionID, (session) => {
                 const take = this.selectTakes(session, [takeID])[0];
                 if (take.status !== 'reserved') throw new Error('この予約は既に処理されています。');
@@ -352,7 +385,17 @@ export class Operations {
         return serialize(directory, async () => {
             const entry = await this.findSession(directory, sessionID);
             const target = path.join(path.dirname(entry.path), validName);
-            if (target !== entry.path) { await assertAbsent(target); await rename(entry.path, target); }
+            if (target !== entry.path) {
+                await assertAbsent(target);
+                await this.media.release(entry.path);
+                try { await rename(entry.path, target); }
+                catch (error) {
+                    if (['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+                        throw new Error('セッション内のファイルが別のアプリで使用中か、フォルダの変更が許可されていません。動画を再生・編集中のアプリを閉じ、フォルダの書き込み権限を確認してから、もう一度名前を変更してください。');
+                    }
+                    throw error;
+                }
+            }
             entry.path = target;
             entry.data.name = validName;
             await serialize(path.join(target, 'Session.json'), () => writeJSON(path.join(target, 'Session.json'), sessionSchema, entry.data));
@@ -399,7 +442,7 @@ export class Operations {
         const valid = ratingChangeSchema.parse(ratings);
         return this.changeSession(projectID, sessionID, (session) => {
             const takes = this.selectTakes(session, takeIDs);
-            this.captureUndo(session, takes);
+            this.captureUndo(session, takes, 'ratings');
             for (const take of takes) take.ratings = { ...take.ratings, ...valid };
         });
     }
@@ -415,7 +458,6 @@ export class Operations {
         z.string().parse(memo);
         return this.changeSession(projectID, sessionID, (session) => {
             const takes = this.selectTakes(session, [takeID]);
-            this.captureUndo(session, takes);
             takes[0].memo = memo;
         });
     }
@@ -441,7 +483,7 @@ export class Operations {
                 }
             }
             await this.moveFiles(moves);
-            this.captureUndo(session, takes);
+            this.captureUndo(session, takes, 'files');
             for (const take of takes) {
                 for (const file of [take.file, take.tile]) {
                     if (file) file.name = (isRejected ? 'Rejected/' : '') + path.basename(file.name);
@@ -450,16 +492,17 @@ export class Operations {
         });
     }
 
-    /** 直前の評価・メモ・採否の操作を1回で取り消す。
+    /** 評価・採否を新しい順に取り消す。メモは現在の内容を保持する。
      * @param projectID 作品 ID
      * @param sessionID セッション ID
      * @returns 更新したセッション
      */
     async undoTakeOperation(projectID: string, sessionID: string): Promise<SessionView> {
         return this.changeSession(projectID, sessionID, async (session, directory) => {
-            if (!session.undo) throw new Error('元に戻せる操作がありません。');
+            const undo = session.undo?.at(-1);
+            if (!undo) throw new Error('元に戻せる操作がありません。');
             const moves: { source: string; target: string }[] = [];
-            const entries = session.undo.takes.map((snapshot) => ({ snapshot, take: this.selectTakes(session, [snapshot.id])[0] }));
+            const entries = undo.takes.map((snapshot) => ({ snapshot, take: this.selectTakes(session, [snapshot.id])[0] }));
             for (const { snapshot, take } of entries) {
                 for (const key of ['file', 'tile'] as const) {
                     const current = take[key];
@@ -471,13 +514,13 @@ export class Operations {
             }
             await this.moveFiles(moves);
             for (const { snapshot, take } of entries) {
-                take.ratings = snapshot.ratings;
-                take.memo = snapshot.memo;
+                if (snapshot.ratings) take.ratings = snapshot.ratings;
                 for (const key of ['file', 'tile'] as const) {
                     if (take[key] && snapshot[key] && sameFile(take[key]!.identity, snapshot[key]!.identity)) take[key]!.name = snapshot[key]!.name;
                 }
             }
-            delete session.undo;
+            session.undo!.pop();
+            if (session.undo!.length === 0) delete session.undo;
         });
     }
 
@@ -521,9 +564,12 @@ export class Operations {
     /** 取り消しに必要な操作前の値をセッションへ記録する。
      * @param session セッションの正本
      * @param takes 操作対象
+     * @param kind 取り消す属性
      */
-    private captureUndo(session: Session, takes: Take[]): void {
-        session.undo = { takes: takes.map((take) => structuredClone({ id: take.id, ratings: take.ratings, memo: take.memo, file: take.file, tile: take.tile })) };
+    private captureUndo(session: Session, takes: Take[], kind: 'ratings' | 'files'): void {
+        session.undo = [...(session.undo ?? []), { takes: takes.map((take) => structuredClone(kind === 'ratings'
+            ? { id: take.id, ratings: take.ratings }
+            : { id: take.id, file: take.file, tile: take.tile })) }].slice(-10);
     }
 
     /** 衝突を先に確認してファイルを移す。途中の失敗時は移動済みの分を戻す。
@@ -569,8 +615,10 @@ export class Operations {
         if (!kind) throw new Error('画像・動画・音声のファイルを選んでください。');
         await mkdir(path.dirname(filePath), { recursive: true });
         await writeFile(filePath, bytes, { flag: 'wx' });
+        await this.saveUIState({ lastUploadDestination: uploadDestinationSchema.parse(destination) });
         this.sync.notify();
-        return { path: this.relative(filePath), name: path.basename(filePath), identity: await identify(filePath), kind, description: '' };
+        const duration = kind === 'image' ? undefined : await this.media.read(filePath, () => referenceDuration(filePath, path.join(this.dataDirectory, 'cache/durations')));
+        return { path: this.relative(filePath), name: path.basename(filePath), identity: await identify(filePath), kind, description: '', duration };
     }
 
     /** 参照ファイルの説明を保存する。
@@ -625,7 +673,8 @@ export class Operations {
                 const name = path.basename(filePath);
                 const description = metadata?.description ?? '';
                 if (`${name}\n${description}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())) {
-                    results.push({ path: this.relative(filePath), name, identity, kind, description });
+                    const duration = kind === 'image' ? undefined : await this.media.read(filePath, () => referenceDuration(filePath, path.join(this.dataDirectory, 'cache/durations')));
+                    results.push({ path: this.relative(filePath), name, identity, kind, description, duration });
                 }
             }
         }

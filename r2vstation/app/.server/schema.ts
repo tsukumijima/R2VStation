@@ -38,7 +38,7 @@ const fileSchema = z.object({ name: relativePathSchema, identity: identitySchema
 export const takeSchema = z.object({
     id: z.string().uuid(), version: z.number().int().nonnegative(), number: z.number().int().positive(),
     status: z.enum(['reserved', 'queued', 'submitting', 'generating', 'completed', 'failed', 'deleted']),
-    origin: z.enum(['generated', 'manual']), engine: engineSchema,
+    origin: z.enum(['generated', 'manual']), engine: engineSchema.optional(),
     sentPrompt: z.string().optional(), sentReferences: z.array(referenceSchema).optional(),
     file: fileSchema.optional(), tile: fileSchema.optional(),
     job: z.object({
@@ -54,20 +54,26 @@ export const takeSchema = z.object({
     }).optional(),
     approval: z.object({ approvedAt: z.string(), estimateJpy: z.number(), via: z.enum(['ui', 'mcp']) }).optional(),
     draftOf: z.string().uuid().optional(), ratings: ratingsSchema, memo: z.string(), createdAt: z.string(),
-});
+}).refine((take) => take.origin === 'manual' || take.engine !== undefined, '生成テイクのエンジン設定がありません。')
+    .transform((take) => {
+        // 手動追加には生成元がないため、既存の記録に混入した設定も読み出し時に外す
+        if (take.origin === 'manual') delete take.engine;
+        return take;
+    });
 export const projectSchema = z.object({
     schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), createdAt: z.string(),
 });
+const undoSchema = z.object({ takes: z.array(z.object({
+    id: z.string().uuid(), ratings: ratingsSchema.optional(),
+    file: fileSchema.optional(), tile: fileSchema.optional(),
+})) });
 export const sessionSchema = z.object({
     schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), createdAt: z.string(),
     draft: compositionSchema,
     versions: z.array(z.object({ version: z.number().int().positive(), createdAt: z.string(), composition: compositionSchema })),
     takes: z.array(takeSchema),
     // 取り消す前の値だけを残し、現在の採否はファイルの置き場所から求める
-    undo: z.object({ takes: z.array(z.object({
-        id: z.string().uuid(), ratings: ratingsSchema, memo: z.string(),
-        file: fileSchema.optional(), tile: fileSchema.optional(),
-    })) }).optional(),
+    undo: z.preprocess((value) => value && !Array.isArray(value) ? [value] : value, z.array(undoSchema).max(10).optional()),
 });
 export const folderSchema = z.object({
     schemaVersion: z.literal(1), files: z.array(z.object({

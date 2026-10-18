@@ -9,7 +9,7 @@ import express from 'express';
 import sharp from 'sharp';
 import { z } from 'zod';
 
-import { identify, resolveInside, sameFile, serialize, walk } from '~/.server/fs';
+import { identify, readJSON, resolveInside, sameFile, serialize, walk, writeJSON } from '~/.server/fs';
 
 import type { Server } from 'node:http';
 import type { Config } from '~/.server/config';
@@ -50,11 +50,20 @@ export async function locateReference(root: string, reference: Composition['refe
 
 /** 入力動画・音声の実際の尺を取得する。
  * @param filePath メディアの絶対パス
+ * @param cacheDirectory 指紋をキーにした尺のキャッシュ先
  * @returns 秒数
  */
-export async function referenceDuration(filePath: string): Promise<number> {
-    const { stdout } = await execute('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', filePath], { windowsHide: true });
-    return durationSchema.parse(JSON.parse(stdout)).format.duration;
+export async function referenceDuration(filePath: string, cacheDirectory: string): Promise<number> {
+    const identity = await identify(filePath);
+    const cachePath = path.join(cacheDirectory, identity.fingerprint + '.json');
+    return serialize(cachePath, async () => {
+        try { return (await readJSON(cachePath, durationSchema)).format.duration; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        const { stdout } = await execute('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', filePath], { windowsHide: true });
+        const result = durationSchema.parse(JSON.parse(stdout));
+        await writeJSON(cachePath, durationSchema, result);
+        return result.format.duration;
+    });
 }
 
 /** 投入に登録した動画だけを、専用の配信口と quick tunnel で公開する。 */

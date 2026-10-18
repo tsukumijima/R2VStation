@@ -10,7 +10,7 @@ import type { FileIdentity } from '~/.server/schema';
 
 const pending = new Map<string, Promise<unknown>>();
 export const videoExtensions = new Set(['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v']);
-export const imageExtensions = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp']);
+export const imageExtensions = new Set(['.jpg', '.jpeg', '.png', '.apng', '.webp', '.gif', '.avif', '.bmp']);
 export const audioExtensions = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac']);
 
 /** 同じパスの読み取りから書き込みまでを直列に実行する。
