@@ -10,6 +10,7 @@ import mime from 'mime-types';
 import sharp from 'sharp';
 import { z } from 'zod';
 
+import { falRequestMaxBytes } from '~/.server/engines/fal';
 import { identify, readJSON, resolveInside, sameFile, serialize, walk, writeJSON } from '~/.server/fs';
 
 import type { Server } from 'node:http';
@@ -208,6 +209,7 @@ export async function prepareReferences(config: Config, dataDirectory: string, r
     await mkdir(directory, { recursive: true });
     const prepared: PreparedReference[] = [];
     const videos: string[] = [];
+    let falDataUriBytes = 0;
     // 種類ごとの番号は元の並びを保ち、変換で順序を変えない
     for (const reference of references) {
         const { filePath } = await locateReference(config.projectsRoot, reference);
@@ -216,6 +218,12 @@ export async function prepareReferences(config: Config, dataDirectory: string, r
         if (engineID === 'fal') {
             const contentType = mime.lookup(filePath);
             if (!contentType) throw new Error('参照ファイルの形式を判別できません。別の形式で保存してください。');
+            // 音声は ModelArk と同じ15MBを上限とし、画像と動画は下の送信全体の上限で抑える
+            const size = (await stat(filePath)).size;
+            if (reference.kind === 'audio' && size > 15 * 1024 * 1024) throw new Error(`参照のファイルが大きすぎます。「${path.basename(filePath)}」を15MB以下に圧縮してください。`);
+            // Base64 化後の合計を読み込み前に確認し、送信上限内の参照だけをメモリに載せる
+            falDataUriBytes += Math.ceil(size / 3) * 4 + `data:${contentType};base64,`.length;
+            if (falDataUriBytes > falRequestMaxBytes) throw new Error('参照のファイルが大きすぎます。参照を減らすか圧縮して、送信データを64MB以下にしてください。');
             const bytes = await readFile(filePath);
             signal.throwIfAborted();
             prepared.push({ kind: reference.kind, url: `data:${contentType};base64,${bytes.toString('base64')}` });

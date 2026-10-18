@@ -15,7 +15,8 @@ import sharp from 'sharp';
 
 const execute = promisify(execFile);
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
-const base = 'http://127.0.0.1:10600';
+const port = Number(process.env.PORT ?? 10600);
+const base = `http://127.0.0.1:${port}`;
 const mockPort = Number(process.env.MODELARK_MOCK_PORT ?? 10602);
 const mockBase = `http://127.0.0.1:${mockPort}/api/v3`;
 const directory = await mkdtemp(path.join(tmpdir(), 'r2vstation-generation-'));
@@ -103,7 +104,7 @@ async function waitFor(label, predicate, timeout = 90000) {
  * @param name ログの名前
  */
 async function startServer(name) {
-    await requireFreePort(10600);
+    await requireFreePort(port);
     const config = JSON.parse(await readFile(configPath, 'utf8'));
     assert.equal(config.modelark.baseUrl, mockBase);
     server = launch(name, path.join(appRoot, 'server.js'), { NODE_ENV: 'development', R2VSTATION_DATA_DIR: dataDirectory });

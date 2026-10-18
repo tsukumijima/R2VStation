@@ -95,6 +95,8 @@ export class FileSync {
                 for (const copy of group.slice(1)) {
                     copy.data.id = crypto.randomUUID();
                     copy.data.identityRepair = { previousID: id, repairedAt: new Date().toISOString(), reason: 'セッションの複製を検出したため、新しい ID を付けました。' };
+                    // 複製先は最初の投入時に専用の Runway セッションを作る
+                    delete copy.data.runway;
                     const takeIDs = new Map(copy.data.takes.map((take) => [take.id, crypto.randomUUID()]));
                     // 複製内のテイクは元の実体と分け、コピーしたファイルの身元へ対応付ける
                     for (const take of copy.data.takes) {

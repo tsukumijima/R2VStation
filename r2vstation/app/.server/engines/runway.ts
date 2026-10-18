@@ -2,9 +2,10 @@ import { constants } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 
-import { chromium, type BrowserContext, type Locator, type Page } from 'playwright-core';
+import { chromium, errors, type BrowserContext, type Locator, type Page } from 'playwright-core';
 import { z } from 'zod';
 
+import { TransientPollError } from '~/.server/engines/adapter';
 import { capabilities } from '~/.server/engines/capabilities';
 import { estimateCost } from '~/.server/engines/pricing';
 import { formatReference } from '~/.server/engines/prompt';
@@ -107,6 +108,11 @@ export class RunwayBrowser {
                 } catch (captureError) { console.error('Runway screenshot failed', captureError); }
                 const message = error instanceof Error ? error.message : String(error);
                 const isUnknown = error instanceof RunwayError && error.isSubmissionUnknown;
+                // 受付済みジョブのページ移動だけは、接続回復後に同じ結果の確認を再開する
+                const isNavigationTimeout = error instanceof errors.TimeoutError && /page\.(goto|reload|waitForURL):/.test(message);
+                if (step === 'poll' && (isNavigationTimeout || /page\.(goto|reload): net::ERR_/.test(message))) {
+                    throw new TransientPollError(`Runway の完了状況を取得できませんでした。通信の回復を待って再試行します。${message}`, { cause: error });
+                }
                 throw new RunwayError(step, `Runway の${stepNames[step] ?? step}で失敗しました。${message}`, saved, isUnknown);
             }
         });
@@ -203,7 +209,7 @@ export class RunwayBrowser {
             let asset = cache.assets.find((item) => sameFile(item.identity, located.identity) && item.identity.fingerprint === located.identity.fingerprint) ??
                 cache.assets.find((item) => item.identity.fingerprint === located.identity.fingerprint);
             if (asset?.assetID || (asset && !asset.folderUrl)) continue;
-            let folder = cache.folders.find((item) => item.projectID === project.id);
+            let folder = cache.folders.find((item) => asset?.folderUrl ? item.url === asset.folderUrl : item.projectID === project.id);
             // 作品名はローカルの作品フォルダ名に揃え、以降は作品 ID と保存した URL で追う
             if (!folder) {
                 const url = new URL(homeUrl);
@@ -227,7 +233,9 @@ export class RunwayBrowser {
             // 名前は候補の検索に使い、詳細画面の ID の増分で新しいアセットを確定する
             const rows = page.getByRole('button').filter({ has: page.getByRole('cell').filter({ hasText: name }) });
             const before = asset?.previousAssetIDs ?? await this.assetIDs(page, name);
-            if (!asset) {
+            // 途中の記録があれば Assets の増分を先に調べ、まだファイルがなければ送信を再開する
+            let ids = asset ? await this.assetIDs(page, name) : before;
+            if (!asset || ids.every((id) => before.includes(id))) {
                 const uploadRoot = path.join(this.directory, 'uploads');
                 await mkdir(uploadRoot, { recursive: true });
                 const temporary = await mkdtemp(path.join(uploadRoot, 'reference-'));
@@ -235,8 +243,10 @@ export class RunwayBrowser {
                     const upload = path.join(temporary, name);
                     await copyFile(filePath, upload, constants.COPYFILE_EXCL);
                     if ((await identify(upload)).fingerprint !== located.identity.fingerprint) throw new Error('アップロードの準備中に参照の内容が変わりました。参照を確認して再試行してください。');
-                    asset = { identity: located.identity, name, version, folderUrl: folder.url, previousAssetIDs: before };
-                    cache.assets.push(asset);
+                    if (!asset) {
+                        asset = { identity: located.identity, name, version, folderUrl: folder.url, previousAssetIDs: before };
+                        cache.assets.push(asset);
+                    }
                     await serialize(cachePath, () => writeJSON(cachePath, assetsSchema, cache));
                     await page.getByRole('button', { name: 'Upload', exact: true }).click();
                     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('menuitem', { name: 'File', exact: true }).click()]);
@@ -247,7 +257,7 @@ export class RunwayBrowser {
                     await rm(temporary, { recursive: true });
                 }
             }
-            const ids = await this.assetIDs(page, name);
+            ids = await this.assetIDs(page, name);
             const added = ids.filter((id) => !before.includes(id));
             if (added.length !== 1) throw new Error(`参照「${source.base}」のアップロード結果を一意に確認できません。Runway の Assets を確認してください。`);
             const assetID = z.string().uuid().parse(added[0]);
@@ -562,6 +572,32 @@ export class RunwayBrowser {
         return references.map((reference) => ({ label: reference.label, mediaPath: reference.mediaPath! }));
     }
 
+    /** プロンプト本文に登場しない参照も、番号をチップに変換してアセット ID を読み取る。
+     * @param page 入力を復元した生成画面
+     * @returns 全参照の番号とアセット ID
+     */
+    private async readReferenceAssetIDs(page: Page): Promise<{ label: string; assetID: string }[]> {
+        const labels = await page.getByRole('button', { name: /^Remove (Image|Video|Audio) \d+$/ }).evaluateAll((buttons) =>
+            buttons.map((button) => `@${button.getAttribute('aria-label')!.replace('Remove ', '')}`));
+        const references: { label: string; assetID: string }[] = [];
+        if (labels.length === 0) return references;
+        const prompt = await this.readPrompt(page);
+        const textbox = page.getByRole('textbox', { name: 'Prompt', exact: true });
+        try {
+            // addReferences() と同じ入力方法と属性を使い、表示中の参照に番号から対応付ける
+            for (const label of labels) {
+                await textbox.fill(`${label} `);
+                const chip = page.locator('[data-reference]').filter({ hasText: label.slice(1) });
+                await chip.waitFor();
+                references.push({ label, assetID: z.string().uuid().parse(await chip.getAttribute('data-asset-id')) });
+            }
+        } finally {
+            // 照合が終わったら、復元されたプロンプトの全文を元に戻す
+            await textbox.fill(prompt);
+        }
+        return references;
+    }
+
     /** 小さいサムネイル一覧の末尾へ移動し、画面外も含む最後の行番号を読む。
      * @param page 生成画面
      * @returns 結果がなければ -1、それ以外は最後の行番号
@@ -631,11 +667,11 @@ export class RunwayBrowser {
             await result.getByRole('button', { name: 'Reuse settings', exact: true }).click();
             const prompt = await this.readPrompt(page);
             if (prompt !== job.inputPrompt) throw new Error('Runway の結果に記録されたプロンプトが、送信した全文と一致しません。履歴を確認してください。');
-            // 本文で使わなかった参照も含め、記録したアセットの配信元ファイルと番号を照合する
-            const references = await this.readReferenceMedia(page);
+            // プロンプト本文で使わなかった参照も含め、番号とアセット ID を照合する
+            const references = await this.readReferenceAssetIDs(page);
             if (references.length !== job.inputReferences.length || job.inputReferences.some((reference) =>
-                !references.some((item) => item.label === reference.label && item.mediaPath === reference.mediaPath))) {
-                throw new Error('Runway の結果に記録された参照のファイルと順番が一致しません。履歴を確認してください。');
+                !references.some((item) => item.label === reference.label && item.assetID === reference.assetID))) {
+                throw new Error('Runway の結果に記録された参照と順番が一致しません。履歴を確認してください。');
             }
         }
         const video = result.locator('video[data-in-feed="true"]');

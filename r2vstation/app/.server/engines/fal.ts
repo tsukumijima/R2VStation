@@ -18,6 +18,9 @@ import type { Take } from '~/.server/schema';
 const submissionSchema = z.object({ request_id: z.string().min(1) });
 const statusSchema = z.object({ status: z.enum(['IN_QUEUE', 'IN_PROGRESS', 'COMPLETED']), error: z.string().nullish() });
 const resultSchema = z.object({ video: z.object({ url: z.string().url() }) });
+// data URI を含む JSON のメモリ使用量を抑えるため、ModelArk と同じ64MBの送信上限を使う
+// https://fal.ai/docs/documentation/model-apis/fal-cdn#data-uris
+export const falRequestMaxBytes = 64 * 1024 * 1024;
 
 /** fal のキュー API を呼ぶ。接続先は設定の baseUrl だけで決まる。 */
 export class FalAdapter implements EngineAdapter {
@@ -64,7 +67,12 @@ export class FalAdapter implements EngineAdapter {
         if (isReference) {
             for (const kind of ['image', 'video', 'audio'] as const) body[`reference_${kind}_urls`] = references.filter((reference) => reference.kind === kind).map((reference) => reference.url);
         }
-        const result = await this.request('/' + engine.model, { method: 'POST', body: JSON.stringify(body), signal }, submissionSchema);
+        const serialized = JSON.stringify(body);
+        const bytes = Buffer.byteLength(serialized);
+        if (bytes > falRequestMaxBytes) throw new Error('参照のファイルが大きすぎます。参照を減らすか圧縮して、送信データを64MB以下にしてください。');
+        // 毎秒128KiBのアップロード時間に応答待ち30秒を加え、送信量に応じた待ち時間を確保する
+        const timeoutMs = 30000 + Math.ceil(bytes / (128 * 1024)) * 1000;
+        const result = await this.request('/' + engine.model, { method: 'POST', body: serialized, signal }, submissionSchema, timeoutMs);
         // 公式 JS クライアントと同じく、状態と結果はサブパスを外したモデルのルートで取得する
         // https://github.com/fal-ai/fal-js/blob/main/libs/client/src/queue.ts
         return { engineJobId: engine.model.split('/').slice(0, 2).join('/') + '/requests/' + encodeURIComponent(result.request_id) };
@@ -99,15 +107,16 @@ export class FalAdapter implements EngineAdapter {
      * @param suffix キューのパス
      * @param init リクエストの設定
      * @param schema 応答のスキーマ
+     * @param timeoutMs 送信と応答を待つ時間
      * @returns 検証した応答
      */
-    private async request<T>(suffix: string, init: RequestInit, schema: z.ZodType<T>): Promise<T> {
+    private async request<T>(suffix: string, init: RequestInit, schema: z.ZodType<T>, timeoutMs = 30000): Promise<T> {
         const isSubmission = init.method === 'POST';
         let response: Response;
         try {
             response = await fetch(this.config.baseUrl.replace(/\/$/, '') + suffix, {
                 ...init, headers: { Authorization: `Key ${this.config.apiKey}`, 'Content-Type': 'application/json' },
-                signal: AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(30000)]),
+                signal: AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(timeoutMs)]),
             });
         } catch (error) {
             if (isSubmission) throw new SubmissionUnknownError('fal に投入できたか確認できません。fal の履歴を確認してください。', { cause: error });

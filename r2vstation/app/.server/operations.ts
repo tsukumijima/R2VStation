@@ -103,9 +103,9 @@ export class Operations {
             if (dayjs(chargedAt).isSame(dayjs(), 'month')) actualJpy += take.cost.actualJpy ?? 0;
             // 月をまたいだ未完了分も、今後発生する支出として含める
             const isUnconfirmedPoll = take.status === 'failed' && take.job?.error?.step === 'poll';
-            // fal のキュー応答は請求額を返さないため、完了分も当月は見積もり額を予算に残す
-            const isUnsettledFal = take.engine?.engineId === 'fal' && take.job?.completedAt && dayjs(chargedAt).isSame(dayjs(), 'month');
-            if ((['queued', 'submitting', 'generating'].includes(take.status) || isUnconfirmedPoll || isUnsettledFal) && take.cost.actualJpy === undefined) committedJpy += take.cost.estimatedJpy;
+            // 実績額を取得できない課金エンジンも、完了分は当月の見積もりとして予算に残す
+            const isUnsettled = take.engine && capabilities(take.engine).isBillable && take.job?.completedAt && dayjs(chargedAt).isSame(dayjs(), 'month');
+            if ((['queued', 'submitting', 'generating'].includes(take.status) || isUnconfirmedPoll || isUnsettled) && take.cost.actualJpy === undefined) committedJpy += take.cost.estimatedJpy;
         }
         return { actualJpy, committedJpy, monthlyLimitJpy: this.config.budget.monthlyLimitJpy };
     }
@@ -270,7 +270,20 @@ export class Operations {
             if (!entry || entry.take.status !== 'reserved' || !entry.take.cost) throw new Error('承認待ちの予約を選んでください。');
             const ability = this.generationCapabilities().find((item) => item.engineId === entry.take.engine?.engineId && item.model === entry.take.engine?.model);
             if (!ability?.isConnected) throw new Error(ability?.unavailableReason ?? 'エンジンが接続されていません。');
-            await this.checkGenerationBudget(entry.take.cost.estimatedJpy, approvedEstimateJpy, ability.isBillable, takeID);
+            // 予約に固定した全文と参照を使い、料金と相場だけを承認時点で見積もり直す
+            const quote = await this.estimateGeneration(projectID, sessionID, {
+                engine: entry.take.engine!, references: entry.take.sentReferences ?? [],
+                prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: entry.take.sentPrompt ?? '' }]] }] },
+            }, entry.take.draftOf);
+            const hasPriceChanged = entry.take.cost.estimatedJpy !== quote.cost.estimatedJpy;
+            await this.changeSession(projectID, sessionID, (session) => {
+                const take = this.selectTakes(session, [takeID])[0];
+                if (take.status !== 'reserved') throw new Error('この予約は既に処理されています。');
+                take.cost = quote.cost;
+            });
+            // 更新した額を次の承認画面へ渡し、再承認後に待ち行列へ入れる
+            if (hasPriceChanged) throw Object.assign(new Error(`見積もりが約${quote.cost.estimatedJpy}円に変わりました。更新した金額を確認して、もう一度承認してください。`), { estimatedJpy: quote.cost.estimatedJpy });
+            await this.checkGenerationBudget(quote.cost.estimatedJpy, approvedEstimateJpy, ability.isBillable, takeID);
             return this.changeSession(projectID, sessionID, (session) => {
                 const take = this.selectTakes(session, [takeID])[0];
                 if (take.status !== 'reserved') throw new Error('この予約は既に処理されています。');
@@ -944,7 +957,7 @@ export class Operations {
         // ファイルの改名・移動・内容の変更を、生成時と同じ身元の判定で調べる
         for (const reference of entry.data.draft.references) {
             try {
-                const located = await locateReference(this.config.projectsRoot, reference, { ...referenceSearch, canRefreshContent: entry.data.draft.engine.engineId !== 'modelark' });
+                const located = await locateReference(this.config.projectsRoot, reference, { ...referenceSearch, canRefreshContent: entry.data.draft.engine.engineId.startsWith('runway-') });
                 referenceAvailability.push({ refId: reference.refId, isMissing: false, path: located.reference.path });
             } catch (error) {
                 referenceAvailability.push({ refId: reference.refId, isMissing: true, error: error instanceof Error ? error.message : String(error) });

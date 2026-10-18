@@ -16,7 +16,8 @@ const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const directory = await mkdtemp(path.join(tmpdir(), 'r2vstation-server-'));
 const projectsRoot = path.join(directory, 'projects');
 const dataDirectory = path.join(directory, 'data');
-const base = 'http://127.0.0.1:10600';
+const port = Number(process.env.PORT ?? 10600);
+const base = `http://127.0.0.1:${port}`;
 const children = new Set();
 const logs = new Map();
 const results = [];
@@ -44,7 +45,7 @@ async function requireFreePort(port) {
  */
 function launch(name, script) {
     const child = fork(script, [], { cwd: appRoot, execArgv: ['--conditions', 'development', '--import', pathToFileURL(shutdownPath).href], windowsHide: true,
-        env: { ...process.env, NODE_ENV: 'development', PORT: '10600', R2VSTATION_DATA_DIR: dataDirectory, WORKER_MOCK_PORT: '10603' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+        env: { ...process.env, NODE_ENV: 'development', PORT: String(port), R2VSTATION_DATA_DIR: dataDirectory, WORKER_MOCK_PORT: '10603' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     children.add(child); logs.set(child, '');
     const output = createWriteStream(path.join(directory, name + '.log'));
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { logs.set(child, logs.get(child) + chunk.toString()); output.write(chunk); });
@@ -106,13 +107,13 @@ function passed(check, detail) { results.push({ check, detail }); console.log(JS
  * @param name ログ名
  */
 async function startServer(name) {
-    await requireFreePort(10600);
+    await requireFreePort(port);
     server = launch(name, path.join(appRoot, 'server.js'));
     await waitFor('server ready', async () => logs.get(server).includes('Server is running') && (await requestData('/')).projects.length >= 0);
 }
 
 try {
-    await requireFreePort(10600); await requireFreePort(10603);
+    await requireFreePort(port); await requireFreePort(10603);
     await mkdir(path.join(dataDirectory, 'cache'), { recursive: true }); await mkdir(projectsRoot);
     await writeFile(shutdownPath, 'process.on(\'message\', (message) => { if (message === \'stop\') process.emit(\'SIGTERM\'); });\n');
     await writeFile(path.join(dataDirectory, 'config.json'), JSON.stringify({ projectsRoot, worker: { url: 'http://127.0.0.1:10603' }, modelark: { apiKey: 'mock-only', baseUrl: 'http://127.0.0.1:10602/api/v3' } }));

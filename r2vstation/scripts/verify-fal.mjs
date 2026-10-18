@@ -22,7 +22,8 @@ const tsImport = loader.import;
 
 const execute = promisify(execFile);
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
-const base = 'http://127.0.0.1:10600';
+const port = Number(process.env.PORT ?? 10600);
+const base = `http://127.0.0.1:${port}`;
 const mockPort = Number(process.env.FAL_MOCK_PORT ?? 10604);
 const mockBase = `http://127.0.0.1:${mockPort}`;
 const directory = await mkdtemp(path.join(tmpdir(), 'r2vstation-fal-verify-'));
@@ -41,7 +42,7 @@ let browser;
  */
 async function requireFreePort(port) {
     const probe = net.createServer();
-    await new Promise((resolve, reject) => { probe.once('error', reject); probe.listen({ port, host: port === 10600 ? '0.0.0.0' : '127.0.0.1', exclusive: true }, resolve); });
+    await new Promise((resolve, reject) => { probe.once('error', reject); probe.listen({ port, host: '0.0.0.0', exclusive: true }, resolve); });
     await new Promise((resolve) => probe.close(resolve));
 }
 
@@ -143,7 +144,7 @@ async function chooseSetting(page, label, value) {
 }
 
 try {
-    await requireFreePort(10600); await requireFreePort(mockPort);
+    await requireFreePort(port); await requireFreePort(mockPort);
     await mkdir(path.join(dataDirectory, 'cache'), { recursive: true }); await mkdir(projectsRoot); await mkdir(mockDirectory);
     // 検証の子プロセスはループバック以外へ送れない。実キーと実作品の設定も読み込まない
     await writeFile(shutdownPath, `import { Server } from 'node:net';
@@ -321,6 +322,27 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
         results.push({ check: 'model-ui', model: models[index], family, mode, estimateVisible: true, optionsMatchCapabilities: true });
         console.log(JSON.stringify(results.at(-1)));
     }
+    // 予約時の料金が古い場合でも、承認画面で更新後の金額を確認して再承認できる
+    const requoted = await requestData(route, { intent: 'reserveGeneration', composition: lastComposition });
+    const sessionFile = path.join(sessionPath, 'Session.json');
+    const staleSession = JSON.parse(await readFile(sessionFile, 'utf8'));
+    const oldEstimateJpy = requoted.cost.estimatedJpy - 1;
+    staleSession.takes.find((take) => take.id === requoted.id).cost.estimatedJpy = oldEstimateJpy;
+    await writeFile(sessionFile, JSON.stringify(staleSession));
+    await page.goto(base + '/approvals', { waitUntil: 'networkidle' });
+    const rejectedApproval = page.waitForResponse((response) => response.request().postData()?.includes(requoted.id) && response.request().postData()?.includes('approveReservation'));
+    await page.getByRole('button', { name: `約 ¥${oldEstimateJpy} で投入`, exact: true }).click();
+    assert.equal((await rejectedApproval).status(), 400);
+    await page.getByText(`見積もりが約${requoted.cost.estimatedJpy}円に変わりました。更新した金額を確認して、もう一度承認してください。`, { exact: true }).waitFor();
+    const newApproval = page.getByRole('button', { name: `約 ¥${requoted.cost.estimatedJpy} で投入`, exact: true });
+    await newApproval.waitFor();
+    await page.screenshot({ path: path.join(directory, 'approval-requote.png'), fullPage: true });
+    await newApproval.click();
+    const approved = await waitTake(sessionPath, requoted.id);
+    assert.equal(approved.approval.estimateJpy, requoted.cost.estimatedJpy);
+    results.push({ check: 'reservation-requote-ui', oldEstimateJpy, updatedEstimateJpy: requoted.cost.estimatedJpy, staleApprovalRejected: true, updatedButtonVisible: true, reapprovedAndCompleted: true });
+    console.log(JSON.stringify(results.at(-1)));
+    await page.goto(base + route, { waitUntil: 'networkidle' });
     for (const [width, height] of [[1200, 750], [390, 844], [360, 844]]) {
         await page.setViewportSize({ width, height });
         await page.screenshot({ path: path.join(directory, `generation-${width}.png`), fullPage: true });

@@ -62,8 +62,10 @@ const server = app.listen(PORT, '0.0.0.0', () => {
 // 自分のプロセスが終了するときに監視を解放する
 for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, async () => {
+        // ブラウザを閉じる前に中断を通知し、生成中の状態を次の起動へ引き継ぐ
+        const generationClosing = backgroundServices.generation.close();
         await backgroundServices.runway.close();
-        await backgroundServices.generation.close();
+        await generationClosing;
         await backgroundServices.sync.close();
         server.close();
         process.exit(0);

@@ -11,7 +11,7 @@ import sharp from 'sharp';
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const configPath = path.join(process.env.R2VSTATION_DATA_DIR ?? path.join(appRoot, 'data'), 'config.json');
-const base = 'http://127.0.0.1:10600';
+const base = `http://127.0.0.1:${process.env.PORT ?? 10600}`;
 
 // 検証専用の設定は既存設定を上書きせず、一時フォルダだけを対象にする
 if (process.argv.includes('--prepare')) {

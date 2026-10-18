@@ -18,7 +18,9 @@ export async function respond<T>(operation: () => Promise<T>): Promise<T | Respo
         const message = error instanceof Error ? error.message : '処理に失敗しました。もう一度お試しください。';
         const code = (error as NodeJS.ErrnoException).code;
         const status = code === 'ENOENT' ? 404 : code === 'EACCES' ? 403 : 400;
-        return Response.json({ ok: false, error: message }, { status });
+        // 見積もりが変わった予約は、新しい額を画面で確認してから承認できるようにする
+        const estimate = z.object({ estimatedJpy: z.number() }).safeParse(error);
+        return Response.json({ ok: false, error: message, ...(estimate.success ? estimate.data : {}) }, { status });
     }
 }
 
