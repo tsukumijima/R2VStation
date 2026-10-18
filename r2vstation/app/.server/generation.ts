@@ -4,8 +4,9 @@ import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { TransientPollError } from '~/.server/engines/adapter';
 import { selectNextTakes } from '~/.server/engines/capabilities';
-import { ModelArkAdapter, SubmissionUnknownError } from '~/.server/engines/modelark';
+import { SubmissionUnknownError } from '~/.server/engines/modelark';
 import { modelarkTokenPrice } from '~/.server/engines/pricing';
 import { prepareReferences, ReferenceDelivery } from '~/.server/engines/references';
 import { identify, resolveInside, sameFile } from '~/.server/fs';
@@ -25,15 +26,14 @@ export class GenerationRunner {
     private timer?: ReturnType<typeof setTimeout>;
     private tick?: Promise<void>;
     private materialTick?: Promise<void>;
-    private readonly adapters: EngineAdapter[];
+    private readonly pollRetryAt = new Map<string, number>();
+    private readonly tileFailures = new Map<string, { identity: string; attempts: number; retryAt: number }>();
 
     /**
      * @param operations プロセスで共有する操作層
      * @param dataDirectory 一時ダウンロードとキャッシュの置き場
      */
-    constructor(private readonly operations: Operations, private readonly dataDirectory: string) {
-        this.adapters = [new ModelArkAdapter(operations.config.modelark)];
-    }
+    constructor(private readonly operations: Operations, private readonly dataDirectory: string) {}
 
     /** 起動時に未確定の投入を区別し、既存ジョブの完了待ちを再開する。 */
     async start(): Promise<void> {
@@ -68,8 +68,11 @@ export class GenerationRunner {
         }
         const entries = await this.operations.listGenerationTakes();
         // 手動追加も、生成した動画と同じタイル生成の待ち行列に入れる
-        for (const entry of entries.filter(({ take }) => take.status === 'completed' && take.file && !take.tile)) {
+        for (const entry of entries.filter(({ take }) => take.status === 'completed' && take.file && !take.file.isIdentityPending && !take.tile)) {
             if (this.abort.signal.aborted || this.running.has(entry.take.id)) continue;
+            const failure = this.tileFailures.get(entry.take.id);
+            // ファイルの差し替えと再起動では再試行でき、同じ動画の失敗は間隔と回数で抑える
+            if (failure && failure.identity === JSON.stringify(entry.take.file!.identity) && Date.now() < failure.retryAt) continue;
             const job = this.manualTile(entry).catch((error) => console.error('Manual tile job failed', error));
             this.running.set(entry.take.id, job);
             void job.finally(() => this.running.delete(entry.take.id));
@@ -80,8 +83,9 @@ export class GenerationRunner {
         const candidates = [...running, ...queued.filter(({ take }) => selected.includes(take))];
         for (const entry of candidates) {
             if (this.abort.signal.aborted || this.running.has(entry.take.id)) continue;
-            const adapter = this.adapters.find((item) => item.id === entry.take.engine?.engineId);
-            // Runway は後続の工程でアダプタを登録するまで、正本の待ち行列に残す
+            if (Date.now() < (this.pollRetryAt.get(entry.take.id) ?? 0)) continue;
+            const adapter = this.operations.adapters.find((item) => item.id === entry.take.engine?.engineId);
+            // 未接続のエンジンは、対応するアダプタが登録されるまで実行を待つ
             if (!adapter) continue;
             const job = this.run(entry, adapter).catch((error) => console.error('Generation job failed', error));
             this.running.set(entry.take.id, job);
@@ -94,11 +98,13 @@ export class GenerationRunner {
      */
     private async manualTile(entry: GenerationEntry): Promise<void> {
         let temporary: string | undefined;
+        let identity = JSON.stringify(entry.take.file?.identity);
         try {
             const { session } = await this.operations.readSession(entry.projectID, entry.sessionID);
             const sourceTake = session.takes.find((item) => item.id === entry.take.id);
             if (!sourceTake?.file || sourceTake.tile || sourceTake.status !== 'completed' || this.abort.signal.aborted) return;
             const sourceIdentity = sourceTake.file.identity;
+            identity = JSON.stringify(sourceIdentity);
             const source = await resolveInside(this.operations.config.projectsRoot, path.join(session.path, sourceTake.file.name));
             const cache = path.join(this.dataDirectory, 'cache/tiles');
             await mkdir(cache, { recursive: true });
@@ -111,18 +117,25 @@ export class GenerationRunner {
                 if (!take?.file || take.tile || take.status !== 'completed' || this.abort.signal.aborted) return;
                 const current = await resolveInside(this.operations.config.projectsRoot, path.relative(this.operations.config.projectsRoot, path.join(directory, take.file.name)));
                 const currentIdentity = await identify(current);
-                if (!sameFile(currentIdentity, sourceIdentity) || currentIdentity.fingerprint !== sourceIdentity.fingerprint) return;
+                if (!sameFile(currentIdentity, sourceIdentity) || currentIdentity.fingerprint !== sourceIdentity.fingerprint) throw new Error('タイルの作成中に動画が変わりました。更新された動画で再試行します。');
                 const destination = path.join(path.dirname(current), path.parse(current).name + '_tile.jpg');
                 await assertAbsent(destination);
                 await copyFile(tilePath, destination, constants.COPYFILE_EXCL);
                 take.tile = { name: path.relative(directory, destination).split(path.sep).join('/'), identity: await identify(destination) };
                 if (take.job?.error?.step === 'manual-tile') delete take.job.error;
             });
+            this.tileFailures.delete(entry.take.id);
         } catch (error) {
             if (this.abort.signal.aborted) return;
+            const previous = this.tileFailures.get(entry.take.id);
+            const attempts = (previous?.identity === identity ? previous.attempts : 0) + 1;
+            // 再生成に失敗しても動画は保持し、3回目以降は再起動かファイルの差し替えを待つ
+            this.tileFailures.set(entry.take.id, { identity, attempts, retryAt: attempts >= 3 ? Infinity : Date.now() + (attempts === 1 ? 30000 : 120000) });
+            const reason = error instanceof Error ? error.message : String(error);
+            const message = attempts >= 3 ? `${reason} タイルの生成に3回失敗したため停止しました。動画を差し替えるか、サーバーを再起動すると再試行できます。` : reason;
             await this.operations.changeSession(entry.projectID, entry.sessionID, (session) => {
                 const take = session.takes.find((item) => item.id === entry.take.id);
-                if (take && !take.tile) take.job = { ...take.job, error: { step: 'manual-tile', message: error instanceof Error ? error.message : String(error) } };
+                if (take && !take.tile) take.job = { ...take.job, error: { step: 'manual-tile', message } };
             });
         } finally { if (temporary) await rm(temporary, { recursive: true }); }
     }
@@ -167,6 +180,7 @@ export class GenerationRunner {
             step = 'poll';
             while (!signal.aborted) {
                 const result = await adapter.poll(take.job.engineJobId, signal);
+                this.pollRetryAt.delete(take.id);
                 if (result.status === 'failed') { step = 'engine'; throw new Error(result.error ?? 'エンジンで生成に失敗しました。'); }
                 if (result.status === 'unknown') throw new Error('エンジンが未対応の状態を返しました。タスクの履歴を確認してください。');
                 if (result.status !== 'succeeded') { await delay(2000, undefined, { signal }); continue; }
@@ -213,8 +227,10 @@ export class GenerationRunner {
                 await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
                     const isUnknownSubmission = error instanceof SubmissionUnknownError;
-                    // 状態確認の通信失敗は受付済みのジョブとして残し、次の走査と再起動で再開する
-                    target.status = isUnknownSubmission ? 'submitting' : step === 'poll' ? 'generating' : 'failed';
+                    const isTransientPoll = step === 'poll' && error instanceof TransientPollError;
+                    // 一時的な状態確認の失敗だけを再試行し、恒久的な失敗は理由と予算計上を保持して止める
+                    if (isTransientPoll) this.pollRetryAt.set(take.id, Date.now() + 30000);
+                    target.status = isUnknownSubmission ? 'submitting' : isTransientPoll ? 'generating' : 'failed';
                     target.job = { ...target.job, error: { step: isUnknownSubmission ? 'submit-unknown' : step, message: error instanceof Error ? error.message : String(error) } };
                 });
             }

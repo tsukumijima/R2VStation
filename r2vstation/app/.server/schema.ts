@@ -34,7 +34,7 @@ export const ratingsSchema = z.object({
     audio: z.union([z.literal(1), z.literal(2), z.literal(3), z.null()]),
 });
 export const ratingChangeSchema = ratingsSchema.partial().refine((value) => Object.keys(value).length > 0, '変更する評価を指定してください。');
-const fileSchema = z.object({ name: relativePathSchema, identity: identitySchema });
+const fileSchema = z.object({ name: relativePathSchema, identity: identitySchema, isIdentityPending: z.boolean().optional() });
 export const takeSchema = z.object({
     id: z.string().uuid(), version: z.number().int().nonnegative(), number: z.number().int().positive(),
     status: z.enum(['reserved', 'queued', 'submitting', 'generating', 'completed', 'failed', 'deleted']),

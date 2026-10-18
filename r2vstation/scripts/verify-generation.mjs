@@ -147,7 +147,15 @@ async function inspectOutput(sessionPath, take) {
 try {
     await requireFreePort(mockPort);
     await mkdir(dataDirectory, { recursive: true }); await mkdir(projectsRoot); await mkdir(mockDirectory);
-    await writeFile(shutdownPath, 'process.on(\'message\', (message) => { if (message === \'stop\') process.emit(\'SIGTERM\'); });\n');
+    // loader/action の検証では HMR の接続先を使わないため、専用の空きポートで待ち受ける
+    await writeFile(shutdownPath, `import { Server } from 'node:net';
+const listen = Server.prototype.listen;
+Server.prototype.listen = function (...args) {
+    if (args[0] === 24678) args[0] = 0;
+    return listen.apply(this, args);
+};
+process.on('message', (message) => { if (message === 'stop') process.emit('SIGTERM'); });
+`);
     await writeFile(configPath, JSON.stringify({ projectsRoot, modelark: { apiKey: 'mock-only', baseUrl: mockBase }, budget: { monthlyLimitJpy: 5000, defaultUsdJpy: 150 } }));
     const mock = launch('mock', path.join(appRoot, 'scripts/modelark-mock.mjs'), { MODELARK_MOCK_DIR: mockDirectory, MODELARK_MOCK_DELAY_MS: '6000' });
     await waitFor('mock ready', async () => logs.get(mock).includes('ModelArk mock listening'));
@@ -257,14 +265,17 @@ try {
     assert.equal(resumeEvents.filter((item) => item.type === 'created' && item.taskID === resumed.take.job.engineJobId).length, 1);
     results.push({ check: 'restart', resumedJobs: 1, duplicateSubmissions: 0, elapsedMs: resumed.elapsed, ...await inspectOutput(sessionPath, resumed.take) }); console.log(JSON.stringify(results.at(-1)));
 
-    // Runway のアダプタは未導入なので、待ち行列の順序と取り消しを課金なしで検証できる
+    // 未接続の Runway は生成と予約を受け付けず、正本に処理待ちのテイクを残さない
     const unlimited = { ...composition, engine: { ...composition.engine, engineId: 'runway-unlimited' } };
-    const queueA = await requestData(route, { intent: 'generate', composition: unlimited });
-    const queueB = await requestData(route, { intent: 'generate', composition: unlimited });
-    await requestData('/approvals', { intent: 'reorderQueue', takeIDs: [queueB.id, queueA.id] });
-    assert.deepEqual((await requestData('/approvals')).queued.map((item) => item.take.id), [queueB.id, queueA.id]);
-    for (const take of [queueA, queueB]) await requestData('/approvals', { intent: 'cancelGeneration', projectID: project.id, sessionID: session.id, takeID: take.id });
-    results.push({ check: 'queue', reordered: 2, cancelled: 2 }); console.log(JSON.stringify(results.at(-1)));
+    const beforeRunway = JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).takes.length;
+    for (const intent of ['generate', 'reserveGeneration']) {
+        const refused = await requestData(route, { intent, composition: unlimited }, 400);
+        assert.match(JSON.stringify(refused), /Runway の自動操作はまだつながっていない/);
+    }
+    const runwayAbility = (await requestData(route)).generation.capabilities.find(item => item.engineId === 'runway-unlimited');
+    assert.equal(runwayAbility.isConnected, false); assert.match(runwayAbility.unavailableReason, /Runway/);
+    assert.equal(JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).takes.length, beforeRunway);
+    results.push({ check: 'unconnected-runway', refused: 2, extraTakes: 0 }); console.log(JSON.stringify(results.at(-1)));
 
     const failedComposition = { ...composition, prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: '[mock-fail]' }]] }] } };
     const failedQuote = await requestData(route, { intent: 'estimateGeneration', composition: failedComposition });

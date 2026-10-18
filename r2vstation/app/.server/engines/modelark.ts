@@ -4,6 +4,7 @@ import { pipeline } from 'node:stream/promises';
 
 import { z } from 'zod';
 
+import { TransientPollError } from '~/.server/engines/adapter';
 import { capabilities } from '~/.server/engines/capabilities';
 import { estimateCost } from '~/.server/engines/pricing';
 import { formatReference } from '~/.server/engines/prompt';
@@ -102,16 +103,23 @@ export class ModelArkAdapter implements EngineAdapter {
             });
         } catch (error) {
             if (init.method === 'POST') throw new SubmissionUnknownError('投入できたか確認できません。エンジン側の履歴を確認してください。自動で再投入は行いません。', { cause: error });
-            throw error;
+            throw new TransientPollError('タスクの状態を取得できませんでした。通信の回復を待って再試行します。', { cause: error });
         }
         if (init.method === 'POST' && response.status >= 500) {
             await response.body?.cancel();
             throw new SubmissionUnknownError(`投入できたか確認できません (${response.status})。エンジン側の履歴を確認してください。`);
         }
+        // 状態確認の混雑とサーバー障害は、受付済みのタスクを保持したまま再試行する
+        if (init.method !== 'POST' && (response.status >= 500 || response.status === 429)) {
+            await response.body?.cancel();
+            throw new TransientPollError(`タスクの状態を取得できませんでした (${response.status})。しばらく待って再試行します。`);
+        }
         if (!response.ok) throw new Error(`ModelArk がリクエストを拒否しました (${response.status}): ${await response.text()}`);
         try { return taskSchema.parse(await response.json()); }
         catch (error) {
             if (init.method === 'POST') throw new SubmissionUnknownError('受付の応答を読み取れませんでした。エンジン側の履歴を確認してください。', { cause: error });
+            // 応答の受信中に切れた通信は再試行し、JSON やスキーマの不整合は停止理由として返す
+            if (error instanceof TypeError) throw new TransientPollError('タスクの状態を受信できませんでした。通信の回復を待って再試行します。', { cause: error });
             throw error;
         }
     }

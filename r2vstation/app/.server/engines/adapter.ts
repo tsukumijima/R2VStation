@@ -8,6 +8,9 @@ export type PollResult = {
     status: 'queued' | 'running' | 'succeeded' | 'failed' | 'unknown';
     videoUrl?: string; tokens?: number; error?: string;
 };
+/** 通信の回復を待ってから、同じタスクの状態確認を再試行できるエラー。 */
+export class TransientPollError extends Error {}
+
 /** 投入と結果の取得を、画面や常駐処理から独立させるアダプタ。 */
 export interface EngineAdapter {
     id: EngineSettings['engineId'];

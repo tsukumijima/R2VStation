@@ -103,10 +103,8 @@ export class FileSync {
                         for (const key of ['file', 'tile'] as const) {
                             const file = take[key];
                             if (!file) continue;
-                            try {
-                                const identity = await identify(await resolveInside(this.root, path.relative(this.root, path.join(copy.path, file.name))));
-                                if (identity.fingerprint === file.identity.fingerprint) file.identity = identity;
-                            } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+                            // コピーの途中でも次の走査で再照合できるよう、元の身元は照合待ちとして保存する
+                            file.isIdentityPending = true;
                         }
                         // 複製した待ち行列を自動投入すると二重課金になるため、コピー側は承認待ちに戻す
                         if (['queued', 'submitting', 'generating'].includes(take.status)) {
@@ -154,11 +152,19 @@ export class FileSync {
             const used = new Set<LocatedFile>();
             // 全件のファイル ID を先に確定し、複製が指紋の補完へ紛れ込むのを防ぐ
             for (const { take } of records) {
+                if (take.file!.isIdentityPending) continue;
                 const file = files.find((candidate) => !used.has(candidate) && sameFile(take.file!.identity, candidate.identity));
                 if (file) { matched.set(take, file); used.add(file); }
             }
+            // 複製の照合はコピー先だけに限り、元の動画と同じ指紋でも独立して確定する
+            for (const { session, take } of records.filter(({ take }) => take.file!.isIdentityPending)) {
+                const candidates = files.filter((file) => !used.has(file) && file.session === session && file.identity.fingerprint === take.file!.identity.fingerprint);
+                const expected = candidates.find((file) => file.path === path.join(session.path, take.file!.name));
+                const file = expected ?? (candidates.length === 1 ? candidates[0] : undefined);
+                if (file) { matched.set(take, file); used.add(file); }
+            }
             for (const { take } of records) {
-                if (matched.has(take)) continue;
+                if (matched.has(take) || take.file!.isIdentityPending) continue;
                 const candidates = files.filter((file) => !used.has(file) && file.identity.fingerprint === take.file!.identity.fingerprint);
                 const hasExistingMatch = [...matched.values()].some((file) => file.identity.fingerprint === take.file!.identity.fingerprint);
                 if (candidates.length === 1 && !hasExistingMatch) { matched.set(take, candidates[0]); used.add(candidates[0]); }
@@ -187,29 +193,38 @@ export class FileSync {
                 if (take.tile) {
                     let oldTile = path.join(session.path, take.tile.name);
                     const newTile = path.join(path.dirname(file.path), path.parse(file.path).name + '_tile.jpg');
-                    try {
-                        let isOriginal = false;
-                        // 旧パスの画像も身元を確かめ、元タイルの現在地へ追随する
-                        try { isOriginal = sameFile(take.tile.identity, await identify(oldTile)); }
-                        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-                        if (!isOriginal) {
-                            let located: string | undefined;
-                            for (const candidate of (await walk(directory)).filter((entry) => /\.(jpg|jpeg|png|webp)$/i.test(entry))) {
-                                if (sameFile(take.tile.identity, await identify(candidate))) { located = candidate; break; }
+                    // タイルもコピー先の実体だけに結び付け、遅れて届く場合は照合待ちを保持する
+                    if (take.tile.isIdentityPending) {
+                        try {
+                            const identity = await identify(await resolveInside(this.root, path.relative(this.root, oldTile)));
+                            if (identity.fingerprint === take.tile.identity.fingerprint) take.tile = { name: take.tile.name, identity };
+                        } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+                    }
+                    if (!take.tile.isIdentityPending) {
+                        try {
+                            let isOriginal = false;
+                            // 旧パスの画像も身元を確かめ、元タイルの現在地へ追随する
+                            try { isOriginal = sameFile(take.tile.identity, await identify(oldTile)); }
+                            catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+                            if (!isOriginal) {
+                                let located: string | undefined;
+                                for (const candidate of (await walk(directory)).filter((entry) => /\.(jpg|jpeg|png|webp)$/i.test(entry))) {
+                                    if (sameFile(take.tile.identity, await identify(candidate))) { located = candidate; break; }
+                                }
+                                if (!located) delete take.tile;
+                                oldTile = located ?? '';
                             }
-                            if (!located) delete take.tile;
-                            oldTile = located ?? '';
+                            if (oldTile) {
+                                await resolveInside(this.root, path.relative(this.root, oldTile));
+                                await resolveInside(this.root, path.relative(this.root, newTile));
+                                // 同名の手作業ファイルがあれば上書きせず、衝突を利用者へ返す
+                                if (oldTile !== newTile) { await assertAbsent(newTile); await rename(oldTile, newTile); }
+                                take.tile = { name: path.relative(file.session.path, newTile).split(path.sep).join('/'), identity: await identify(newTile) };
+                            }
+                        } catch (error) {
+                            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+                            delete take.tile;
                         }
-                        if (oldTile) {
-                            await resolveInside(this.root, path.relative(this.root, oldTile));
-                            await resolveInside(this.root, path.relative(this.root, newTile));
-                            // 同名の手作業ファイルがあれば上書きせず、衝突を利用者へ返す
-                            if (oldTile !== newTile) { await assertAbsent(newTile); await rename(oldTile, newTile); }
-                            take.tile = { name: path.relative(file.session.path, newTile).split(path.sep).join('/'), identity: await identify(newTile) };
-                        }
-                    } catch (error) {
-                        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-                        delete take.tile;
                     }
                 }
                 take.file = { name: path.relative(file.session.path, file.path).split(path.sep).join('/'), identity: file.identity };

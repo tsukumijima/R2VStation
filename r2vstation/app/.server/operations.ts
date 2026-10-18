@@ -20,6 +20,7 @@ import { assertAbsent, type FileSync } from '~/.server/sync';
 import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSchema } from '~/.server/ui-state';
 
 import type { Config } from '~/.server/config';
+import type { EngineAdapter } from '~/.server/engines/adapter';
 
 export type SessionView = Omit<Session, 'takes'> & {
     path: string;
@@ -38,6 +39,7 @@ const defaultComposition: Composition = {
 export class Operations {
     readonly media: MediaAccess;
     readonly materials: Materials;
+    readonly adapters: EngineAdapter[];
     /**
      * @param config 検証済みの設定
      * @param sync プロセスが所有する追随処理
@@ -46,6 +48,7 @@ export class Operations {
     constructor(readonly config: Config, readonly sync: FileSync, readonly dataDirectory = path.resolve('data')) {
         this.media = new MediaAccess(config.projectsRoot);
         this.materials = new Materials(config, sync, this.media, dataDirectory);
+        this.adapters = [new ModelArkAdapter(config.modelark)];
     }
 
     /** 環境ごとの列幅と直前の操作先を読み出す。
@@ -98,7 +101,8 @@ export class Operations {
             const chargedAt = take.job?.completedAt ?? take.job?.submittedAt ?? take.createdAt;
             if (dayjs(chargedAt).isSame(dayjs(), 'month')) actualJpy += take.cost.actualJpy ?? 0;
             // 月をまたいだ未完了分も、今後発生する支出として含める
-            if (['queued', 'submitting', 'generating'].includes(take.status) && take.cost.actualJpy === undefined) committedJpy += take.cost.estimatedJpy;
+            const isUnconfirmedPoll = take.status === 'failed' && take.job?.error?.step === 'poll';
+            if ((['queued', 'submitting', 'generating'].includes(take.status) || isUnconfirmedPoll) && take.cost.actualJpy === undefined) committedJpy += take.cost.estimatedJpy;
         }
         return { actualJpy, committedJpy, monthlyLimitJpy: this.config.budget.monthlyLimitJpy };
     }
@@ -125,7 +129,8 @@ export class Operations {
             input.engine = { ...sourceDraft.engine, draft: false, resolution: '1080p' };
             input.references = sourceDraft.sentReferences ?? input.references;
         }
-        const ability = capabilities(input.engine);
+        capabilities(input.engine);
+        const ability = this.generationCapabilities().find((item) => item.engineId === input.engine.engineId && item.model === input.engine.model)!;
         if (!ability.resolutions.includes(input.engine.resolution) || !ability.ratios.includes(input.engine.ratio) || !Number.isInteger(input.engine.duration) || input.engine.duration < ability.durations.min || input.engine.duration > ability.durations.max) throw new Error('解像度・縦横比・尺を選び直してください。');
         if (input.engine.draft && !ability.supportsDraft) throw new Error('このモデルは下書きの生成に対応していません。');
         // 下書きは API の固定解像度を記録し、指定値と実際の結果を揃える
@@ -152,7 +157,7 @@ export class Operations {
         }
         if (counts.image > 9 || counts.video > 3 || counts.audio > 3 || input.references.length > 15 || videoSeconds > 15 || audioSeconds > 15) throw new Error('参照は画像9枚・動画3本・音声3本・合計15件まで、動画と音声はそれぞれ合計15秒までです。');
         if (counts.audio > 0 && counts.image + counts.video === 0) throw new Error('音声の参照には画像か動画も追加してください。');
-        const format = input.engine.engineId === 'modelark' ? new ModelArkAdapter(this.config.modelark).formatReference : undefined;
+        const format = this.adapters.find((adapter) => adapter.id === input.engine.engineId)?.formatReference;
         const blocks = sourceDraft ? session.versions.find((item) => item.version === sourceDraft!.version)?.blocks ?? [] :
             (await this.listBlocks()).filter((block) => input.prompt.segments.some((segment) => segment.type === 'block' && segment.blockId === block.id)).map((block) => blockSchema.parse(block));
         const sentPrompt = sourceDraft?.sentPrompt ?? expandPrompt(input, blocks, format);
@@ -191,6 +196,7 @@ export class Operations {
      */
     private async enqueueGeneration(projectID: string, sessionID: string, options: { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string }, isReserved: boolean): Promise<Take> {
         const quote = await this.estimateGeneration(projectID, sessionID, options.composition, options.draftTakeID);
+        if (!quote.capabilities.isConnected) throw new Error(quote.capabilities.unavailableReason);
         return serialize(path.join(this.config.projectsRoot, '.generation-budget'), async () => {
             if (!isReserved) await this.checkGenerationBudget(quote.cost.estimatedJpy, options.approvedEstimateJpy, quote.composition.engine.engineId !== 'runway-unlimited');
             const id = randomUUID();
@@ -236,6 +242,8 @@ export class Operations {
         return serialize(path.join(this.config.projectsRoot, '.generation-budget'), async () => {
             const entry = (await this.listGenerationTakes()).find((item) => item.projectID === projectID && item.sessionID === sessionID && item.take.id === takeID);
             if (!entry || entry.take.status !== 'reserved' || !entry.take.cost) throw new Error('承認待ちの予約を選んでください。');
+            const ability = this.generationCapabilities().find((item) => item.engineId === entry.take.engine?.engineId && item.model === entry.take.engine?.model);
+            if (!ability?.isConnected) throw new Error(ability?.unavailableReason ?? 'エンジンが接続されていません。');
             await this.checkGenerationBudget(entry.take.cost.estimatedJpy, approvedEstimateJpy, entry.take.engine?.engineId !== 'runway-unlimited', takeID);
             return this.changeSession(projectID, sessionID, (session) => {
                 const take = this.selectTakes(session, [takeID])[0];
@@ -281,7 +289,12 @@ export class Operations {
     /** 画面で選べるエンジンとモデルの能力を返す。
      * @returns 能力の表
      */
-    generationCapabilities() { return engineCapabilities; }
+    generationCapabilities() {
+        return engineCapabilities.map((ability) => {
+            const isConnected = this.adapters.some((adapter) => adapter.id === ability.engineId);
+            return { ...ability, isConnected, unavailableReason: isConnected ? undefined : 'Runway の自動操作はまだつながっていないため、投入できません。' };
+        });
+    }
 
     /** 作品と作品として開ける既存フォルダを返す。
      * @returns 作品と候補の一覧
