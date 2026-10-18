@@ -108,9 +108,8 @@ export class RunwayBrowser {
                 } catch (captureError) { console.error('Runway screenshot failed', captureError); }
                 const message = error instanceof Error ? error.message : String(error);
                 const isUnknown = error instanceof RunwayError && error.isSubmissionUnknown;
-                // 受付済みジョブのページ移動だけは、接続回復後に同じ結果の確認を再開する
-                const isNavigationTimeout = error instanceof errors.TimeoutError && /page\.(goto|reload|waitForURL):/.test(message);
-                if (step === 'poll' && (isNavigationTimeout || /page\.(goto|reload): net::ERR_/.test(message))) {
+                // 完了確認中の接続エラーや読み込み待ちの時間切れは、同じジョブで再試行する
+                if (step === 'poll' && (error instanceof errors.TimeoutError || /page\.(goto|reload): net::ERR_/.test(message))) {
                     throw new TransientPollError(`Runway の完了状況を取得できませんでした。通信の回復を待って再試行します。${message}`, { cause: error });
                 }
                 throw new RunwayError(step, `Runway の${stepNames[step] ?? step}で失敗しました。${message}`, saved, isUnknown);
@@ -643,8 +642,7 @@ export class RunwayBrowser {
             await this.requireEditor(page);
         }
         const rows = this.resultRows(page);
-        try { await rows.first().waitFor({ timeout: 15000 }); }
-        catch { return undefined; }
+        await rows.first().waitFor({ timeout: 15000 });
         const lastIndex = await this.lastResultIndex(page);
         const previousLastIndex = Math.max(-1, ...job.previousIndexes);
         // 受付不明時も増分がちょうど1件のときだけ結び付け、複数件増えていたら人の確認を待つ

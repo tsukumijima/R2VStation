@@ -4,7 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, truncate, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { errors } from 'playwright-core';
+import { chromium, errors } from 'playwright-core';
 import { register } from 'tsx/esm/api';
 
 const loader = register({ namespace: 'engine-recovery' });
@@ -185,13 +185,14 @@ try {
     }
     record('upload-recovery', { missingAssetUploaded: true, existingAssetReused: true });
 
-    // 接続とページ移動の時間切れは再試行し、DOM の不一致と投入結果の不明は従来の扱いを保つ
+    // 完了確認中の時間切れは再試行し、DOM の不一致や受付不明のエラーも区別する
     const polling = new RunwayBrowser(refresh.config, refresh.data);
     polling.context = {}; polling.page = { isClosed: () => false, screenshot: async () => {} };
     for (const error of [new Error('page.goto: net::ERR_INTERNET_DISCONNECTED'), new errors.TimeoutError('page.goto: Timeout 30000ms exceeded.')]) {
         await assert.rejects(polling.operate(new AbortController().signal, async (_page, setStep) => { setStep('poll'); throw error; }), TransientPollError);
     }
-    await assert.rejects(polling.operate(new AbortController().signal, async (_page, setStep) => { setStep('poll'); throw new errors.TimeoutError('locator.waitFor: Timeout'); }), RunwayError);
+    await assert.rejects(polling.operate(new AbortController().signal, async (_page, setStep) => { setStep('poll'); throw new Error('Unexpected result DOM'); }), RunwayError);
+    await assert.rejects(polling.operate(new AbortController().signal, async (_page, setStep) => { setStep('submit'); throw new errors.TimeoutError('locator.click: Timeout'); }), RunwayError);
     await assert.rejects(polling.operate(new AbortController().signal, async (_page, setStep) => { setStep('submit'); throw new RunwayError('submit', 'Unknown submission', undefined, true); }), (error) => error instanceof RunwayError && error.isSubmissionUnknown);
     const pendingTake = { id: randomUUID(), engine: { ...engine, engineId: 'runway-credits', model: 'seedance-2.5' }, status: 'generating', job: { engineJobId: randomUUID() } };
     const fakeOperations = { config: refresh.config, changeSession: async (_project, _session, change) => { await change({ takes: [pendingTake] }); } };
@@ -199,6 +200,40 @@ try {
     await runner.run({ take: pendingTake }, { poll: async () => { throw new TransientPollError('Offline'); } });
     assert.equal(pendingTake.status, 'generating'); assert.ok(runner.pollRetryAt.has(pendingTake.id));
     record('transient-poll', { retryScheduled: true, unknownSubmissionPreserved: true, domFailureStillPermanent: true });
+
+    // HTML だけ読み込めた別セッションへ移動し、結果行を待つ時間切れを実際の Locator で再現する
+    const mockBrowser = await chromium.launch({ channel: 'chrome', headless: true });
+    try {
+        const context = await mockBrowser.newContext();
+        context.setDefaultTimeout(500);
+        let html = '<textarea aria-label="Prompt"></textarea>';
+        await context.route('**/*', route => route.fulfill({ contentType: 'text/html', body: html }));
+        const mockPage = await context.newPage();
+        await mockPage.goto('https://example.test/?sessionId=other');
+        const loading = new RunwayBrowser(refresh.config, refresh.data);
+        loading.context = context; loading.page = mockPage;
+        const recordedJob = { sessionUrl: 'https://example.test/?sessionId=recorded', state: 'accepted', previousIndexes: [], resultIndex: 0 };
+        loading.readJob = async () => recordedJob;
+        await assert.rejects(loading.poll(pendingTake.job.engineJobId, new AbortController().signal), TransientPollError);
+        assert.equal(mockPage.url(), recordedJob.sessionUrl);
+        const sameJobID = pendingTake.job.engineJobId;
+        await runner.run({ take: pendingTake }, { poll: (id, signal) => {
+            assert.equal(id, sameJobID);
+            return loading.poll(id, signal);
+        } });
+        assert.equal(pendingTake.status, 'generating'); assert.equal(pendingTake.job.engineJobId, sameJobID);
+        assert.ok(runner.pollRetryAt.has(pendingTake.id));
+
+        // 結果行とサムネイルが読み込めた一覧に該当番号がなければ、履歴の確認を求める
+        html += '<div data-testid="virtuoso-scroller"><div data-item-index="0"><button>Result</button></div></div>' +
+            '<div data-item-index="0"><div data-output-mode="video"><button>Cancel</button></div></div>';
+        await mockPage.reload();
+        recordedJob.resultIndex = 1;
+        await assert.rejects(loading.poll(sameJobID, new AbortController().signal), error => error instanceof RunwayError && /結果を見つけられません/.test(error.message));
+        recordedJob.resultIndex = 0;
+        assert.equal((await loading.poll(sameJobID, new AbortController().signal)).status, 'running');
+        record('result-row-loading', { timeoutIsTransient: true, sameJobRetained: true, loadedMissingResultIsPermanent: true, loadedResultResumes: true });
+    } finally { await mockBrowser.close(); }
 
     // 容量の大きい参照はスパースファイルで再現し、Base64 に展開される前に拒否されることを確認する
     const size = await fixture('sizes');
