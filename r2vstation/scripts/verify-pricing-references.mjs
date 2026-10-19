@@ -20,7 +20,6 @@ const { TransientPollError } = await loader.import('../app/.server/engines/adapt
 const { FileSync } = await loader.import('../app/.server/sync.ts', import.meta.url);
 const { configSchema } = await loader.import('../app/.server/config.ts', import.meta.url);
 const { identify } = await loader.import('../app/.server/fs.ts', import.meta.url);
-const { engineSchema } = await loader.import('../app/.server/schema.ts', import.meta.url);
 const { capabilities } = await loader.import('../app/.server/engines/capabilities.ts', import.meta.url);
 const { getReferenceLimitProblems } = await loader.import('../app/utils/PromptDoc.ts', import.meta.url);
 const execute = promisify(execFile);
@@ -30,15 +29,6 @@ const dataDirectory = path.join(directory, 'data');
 const fx = { rate: 150, date: dayjs().format('YYYY-MM-DD'), source: 'cache' };
 const engine = { engineId: 'modelark', model: 'seedance-2.5', resolution: '480p', ratio: '16:9', duration: 5, generateAudio: true, draft: false };
 const results = [];
-assert.equal(engineSchema.parse(engine).referenceImageSize, 'max');
-assert.equal(engineSchema.safeParse({ ...engine, referenceImageSize: 999 }).success, false);
-assert.equal(capabilities(engine).supportsReferenceImageSize, true);
-assert.equal(capabilities({ engineId: 'fal', model: 'minimax/h3-max/reference-to-video' }).supportsReferenceImageSize, true);
-for (const engineId of ['runway-unlimited', 'runway-credits', 'openai', 'google']) {
-    const model = engineId === 'google' ? 'gemini-nano-banana-2.1' : 'gpt-image-2.5-flare';
-    assert.equal(capabilities({ engineId, model }).supportsReferenceImageSize, false);
-}
-results.push({ check: 'image-size-schema-capabilities', defaultSize: 'max', invalidSizeRejected: true, enabledProviders: ['modelark', 'fal'] });
 
 // 出典: ModelArk の最低トークン数の表。期待値は公式表から転記し、実装の式とは独立させる
 const minimums = [
@@ -96,7 +86,6 @@ global.fetch = (input, init) => {
 try {
     const project = await operations.createProject('Sample Project');
     const session = await operations.createSession(project.id, 'Pricing');
-    assert.equal((await operations.readSession(project.id, session.id)).session.draft.engine.referenceImageSize, 'max');
     const referenceDirectory = path.join(projectsRoot, project.path, '02_Reference/Other');
     const signal = new AbortController().signal;
     // 本生成は下書きに記録された元入力の尺を使い、最低量の補正は本生成の出力寸法で計算する
@@ -148,30 +137,13 @@ try {
     const cacheFiles = await readdir(path.join(dataDirectory, 'cache/modelark'));
     assert.equal(cacheFiles.length, images.length * 2);
     assert.deepEqual(received[0].body.content.slice(1).map((entry) => entry.image_url.url), received[1].body.reference_image_urls);
-    // 固定値は長辺の上限として使い、小さい元画像と透過部分を保持する
-    for (const engineID of ['modelark', 'fal']) {
-        for (const size of [2048, 1440, 1024]) {
-            const prepared = await prepareReferences(config, dataDirectory, references, new ReferenceDelivery('unused'), signal, engineID, size);
-            for (const [index, reference] of prepared.entries()) {
-                const bytes = Buffer.from(reference.url.split(',')[1], 'base64');
-                const metadata = await sharp(bytes).metadata();
-                const expectedWidth = Math.min(images[index][1], size);
-                assert.deepEqual([metadata.width, metadata.height], [expectedWidth, expectedWidth / 2]);
-                assert.equal((await sharp(bytes).stats()).isOpaque, images[index][3] === 1);
-            }
-            results.push({ check: 'fixed-image-size', engineID, size, images: prepared.length });
-        }
-    }
-    assert.equal((await readdir(path.join(dataDirectory, 'cache/modelark'))).length, images.length * 2 * 4);
-    // 保存したテイクの設定が、通常の投入処理からモックの受信画像まで引き継がれることを確かめる
+    // 通常の投入処理でも、上限内の画像は元の大きさのままモックへ届くことを確かめる
     const runner = new GenerationRunner(operations, dataDirectory);
     try {
         for (const engineID of ['modelark', 'fal']) {
-            const settings = { ...engine, engineId: engineID, model: engineID === 'modelark' ? 'seedance-2.5' : 'minimax/h3-max/reference-to-video', referenceImageSize: 1440 };
+            const settings = { ...engine, engineId: engineID, model: engineID === 'modelark' ? 'seedance-2.5' : 'minimax/h3-max/reference-to-video' };
             const composition = { engine: settings, references: [references[0]], prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: 'Sample landscape' }]] }] } };
             const quote = await operations.estimateGeneration(project.id, session.id, composition);
-            const maximumQuote = await operations.estimateGeneration(project.id, session.id, { ...composition, engine: { ...settings, referenceImageSize: 'max' } });
-            assert.equal(quote.cost.usd, maximumQuote.cost.usd);
             const take = await operations.generate(project.id, session.id, { composition, approvedEstimateJpy: quote.cost.estimatedJpy });
             const adapter = operations.adapters.find((item) => item.id === engineID);
             await runner.run({ projectID: project.id, sessionID: session.id, take }, {
@@ -180,11 +152,10 @@ try {
             const body = received.at(-1).body;
             const url = engineID === 'modelark' ? body.content.find((item) => item.type === 'image_url').image_url.url : body.reference_image_urls[0];
             const metadata = await sharp(Buffer.from(url.split(',')[1], 'base64')).metadata();
-            assert.deepEqual([metadata.width, metadata.height], [1440, 720]);
+            assert.deepEqual([metadata.width, metadata.height], [images[0][5], images[0][6]]);
             const saved = (await operations.readSession(project.id, session.id)).session.takes.find((item) => item.id === take.id);
-            assert.equal(saved.engine.referenceImageSize, 1440);
             assert.equal(saved.status, 'generating');
-            results.push({ check: 'runner-image-size', engineID, savedSize: saved.engine.referenceImageSize, received: [metadata.width, metadata.height] });
+            results.push({ check: 'runner-image-size', engineID, received: [metadata.width, metadata.height] });
         }
     } finally { await runner.close(); }
     // 元画像が6000pxを超える場合だけ、ModelArk の入力上限へ縮小する

@@ -54,7 +54,7 @@ export const imageCapabilities = Object.entries(imageModels).flatMap(([model, mo
 export const engineCapabilities = [
     ...videoCapabilities.map((ability) => ({ ...ability, kind: 'video' as const, imageCounts: [] as number[], qualities: [] as string[] })),
     ...imageCapabilities,
-].map((ability) => ({ ...ability, supportsReferenceImageSize: ability.engineId === 'modelark' || ability.engineId === 'fal' }));
+];
 
 /** 画像モデルかどうかを判定する。
  * @param engine 選択したモデル

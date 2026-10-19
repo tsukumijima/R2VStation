@@ -221,10 +221,9 @@ export class ReferenceDelivery {
  * @param delivery この投入が所有する動画の配信口
  * @param signal 終了通知
  * @param engineID 参照の送信先
- * @param referenceImageSize 画像の長辺の上限。max 指定時は送信先の上限まで元の大きさを保持する
  * @returns API に送る参照
  */
-export async function prepareReferences(config: Config, dataDirectory: string, references: Composition['references'], delivery: ReferenceDelivery, signal: AbortSignal, engineID: 'modelark' | 'fal' = 'modelark', referenceImageSize: Composition['engine']['referenceImageSize'] = 'max'): Promise<PreparedReference[]> {
+export async function prepareReferences(config: Config, dataDirectory: string, references: Composition['references'], delivery: ReferenceDelivery, signal: AbortSignal, engineID: 'modelark' | 'fal' = 'modelark'): Promise<PreparedReference[]> {
     const directory = path.join(dataDirectory, 'cache/modelark');
     await mkdir(directory, { recursive: true });
     const prepared: PreparedReference[] = [];
@@ -233,7 +232,7 @@ export async function prepareReferences(config: Config, dataDirectory: string, r
     // 種類ごとの番号は元の並びを保ち、変換で順序を変えない
     for (const reference of references) {
         let { filePath } = await locateReference(config.projectsRoot, reference);
-        // 透過部分がある画像は PNG で保持し、送信先と選んだ大きさに応じて縮小する
+        // 透過部分がある画像は PNG で保持し、送信先の上限を超えるときだけ縮小する
         if (reference.kind === 'image') {
             const metadata = await sharp(filePath).metadata();
             if (!metadata.width || !metadata.height) throw new Error('参照画像の大きさを読み取れません。別の画像を選んでください。');
@@ -245,9 +244,10 @@ export async function prepareReferences(config: Config, dataDirectory: string, r
             // https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api?redirect=1
             // fal の OpenAPI に画像の辺・画素数・単体容量の上限がないため、アプリの送信上限64MBに収まる大きさにする
             // https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max/reference-to-video
-            const maxEdge = Math.min(referenceImageSize === 'max' ? Infinity : referenceImageSize, engineID === 'modelark' ? 6000 : Infinity);
+            // 料金は画像の大きさで変わらないので、上限を超える画像だけを縮小し、それ以外は元の画質のまま送る
+            const maxEdge = engineID === 'modelark' ? 6000 : Infinity;
             const maxBytes = engineID === 'modelark' ? 30 * 1000 * 1000 - 1 : Math.floor((falRequestMaxBytes - 1024) * 3 / 4);
-            const destination = path.join(directory, `${reference.identity.fingerprint}-${referenceImageSize}-${engineID}-transparent-png-jpeg85-v2${extension}`);
+            const destination = path.join(directory, `${reference.identity.fingerprint}-max-${engineID}-transparent-png-jpeg85-v2${extension}`);
             // 同じ素材を同時に投入した場合も、変換条件を含むキャッシュの作成を1回にまとめる
             await serialize(destination, async () => {
                 try { await stat(destination); }
