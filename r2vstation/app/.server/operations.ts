@@ -6,7 +6,7 @@ import dayjs from 'dayjs';
 import sharp from 'sharp';
 import { z } from 'zod';
 
-import { deletedBudgetSchema, generationBudgetEntry, mergeBudgetEntries, readDeletedBudget } from '~/.server/budget';
+import { generationBudgetEntry, initializeBudgetLedger, readBudgetLedger, recordBudgetEntries } from '~/.server/budget';
 import { listProjects, listSessions, projectFolders, projectSubfolders, type ProjectEntry, type SessionEntry } from '~/.server/catalog';
 import { capabilities, engineCapabilities, isImageEngine } from '~/.server/engines/capabilities';
 import { FalAdapter } from '~/.server/engines/fal';
@@ -103,20 +103,24 @@ export class Operations {
     async monthlyUsage(excludedTakeID?: string) {
         let actualJpy = 0;
         let committedJpy = 0;
-        const entries = await readDeletedBudget(path.join(this.dataDirectory, 'budget/deleted.json'));
-        for (const { take } of await this.listGenerationTakes()) {
-            if (take.id === excludedTakeID) continue;
-            const entry = generationBudgetEntry(take);
-            if (entry) entries.push(entry);
-        }
-        for (const entry of mergeBudgetEntries(entries)) {
-            const isCurrentMonth = dayjs(entry.chargedAt).isSame(dayjs(), 'month');
+        for (const entry of await readBudgetLedger(this.dataDirectory)) {
+            if (entry.submissionID === excludedTakeID) continue;
+            const isCurrentMonth = dayjs(entry.completedAt ?? entry.submittedAt ?? entry.approvedAt).isSame(dayjs(), 'month');
             if (isCurrentMonth) actualJpy += entry.actualJpy ?? 0;
             // 月をまたいだ未完了分も、今後発生する支出として含める
             // 実績額を取得できない課金エンジンも、完了分は当月の見積もりとして予算に残す
-            if ((entry.isPending || (entry.isUnsettled && isCurrentMonth)) && entry.actualJpy === undefined) committedJpy += entry.estimatedJpy;
+            if ((entry.phase === 'pending' || (entry.phase === 'completed' && isCurrentMonth)) && entry.actualJpy === undefined) committedJpy += entry.estimatedJpy;
         }
         return { actualJpy, committedJpy, monthlyLimitJpy: this.config.budget.monthlyLimitJpy };
+    }
+
+    /** 起動時に、台帳へ記録されていない既存の生成履歴を1回だけ取り込む。 */
+    async initializeBudget(): Promise<void> {
+        const entries = (await this.listGenerationTakes()).flatMap(({ take }) => {
+            const entry = generationBudgetEntry(take);
+            return entry ? [entry] : [];
+        });
+        await initializeBudgetLedger(this.dataDirectory, entries);
     }
 
     /** 入力と参照を検証し、画面が承認前に表示する見積もりを作る。
@@ -575,23 +579,13 @@ export class Operations {
     async deleteSession(projectID: string, sessionID: string): Promise<void> {
         const project = await this.findProject(projectID);
         const directory = await resolveInside(this.config.projectsRoot, project.path);
-        await serialize(path.join(this.config.projectsRoot, '.generation-budget'), () => serialize(directory, async () => {
+        await serialize(directory, async () => {
             const entry = await this.findSession(directory, sessionID);
             // 投入済みの履歴と予算は、完了か受付の確認が済むまで保持する
             if (entry.data.takes.some((take) => ['submitting', 'generating'].includes(take.status))) throw new Error('生成中か受付を確認中です。処理が終わってからセッションを削除してください。');
-            // ごみ箱へ移す前に、課金済みと完了確認待ちの計上を作品フォルダの外へ残す
-            const ledgerPath = path.join(this.dataDirectory, 'budget/deleted.json');
-            await serialize(ledgerPath, async () => {
-                const entries = await readDeletedBudget(ledgerPath);
-                for (const take of entry.data.takes) {
-                    const record = generationBudgetEntry(take);
-                    if (record && (record.actualJpy !== undefined || record.isUnsettled || (record.isPending && take.status !== 'queued'))) entries.push(record);
-                }
-                await writeJSON(ledgerPath, deletedBudgetSchema, { entries: mergeBudgetEntries(entries) });
-            });
             await this.media.release(entry.path);
             await recycle([entry.path]);
-        }));
+        });
         this.sync.notify();
     }
 
@@ -792,7 +786,14 @@ export class Operations {
             const filePath = path.join(entry.path, 'Session.json');
             await serialize(filePath, async () => {
                 entry.data = await readJSON(filePath, sessionSchema);
+                const before = new Map(entry.data.takes.map((take) => [take.id, JSON.stringify(generationBudgetEntry(take))]));
                 await change(entry.data, entry.path);
+                // 課金の変化は Session.json より先に台帳へ残し、フォルダを手で移しても計上を保持する
+                const entries = entry.data.takes.flatMap((take) => {
+                    const record = generationBudgetEntry(take);
+                    return record && JSON.stringify(record) !== before.get(take.id) ? [record] : [];
+                });
+                await recordBudgetEntries(this.dataDirectory, entries);
                 await writeJSON(filePath, sessionSchema, entry.data);
             });
             this.sync.notify();

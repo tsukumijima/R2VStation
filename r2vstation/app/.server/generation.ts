@@ -41,6 +41,7 @@ export class GenerationRunner {
 
     /** 起動時に未確定の投入を区別し、既存ジョブの完了待ちを再開する。 */
     async start(): Promise<void> {
+        await this.operations.initializeBudget();
         for (const entry of await this.operations.listGenerationTakes()) {
             if (entry.take.groupIndex && entry.take.groupIndex !== 1) continue;
             // 受付結果を保存できなかった投入は自動再送せず、二重課金を避ける
@@ -330,8 +331,8 @@ export class GenerationRunner {
                     const status = target.status;
                     const job = target.job;
                     for (const member of generationGroup(data, target)) {
-                        // 組の途中まで保存した画像は、後続の取り込みが失敗しても評価できる状態にする
-                        if (member.file) { member.status = 'completed'; delete member.queueKey; continue; }
+                        // 恒久的な失敗では、保存済みの画像を評価できる状態にする
+                        if (member.file && !isTransientPoll && !isUnknownSubmission) { member.status = 'completed'; delete member.queueKey; continue; }
                         member.status = status; member.job = job;
                     }
                 });

@@ -70,7 +70,7 @@ try {
             const restarted = new Operations(operations.config, operations.sync, operations.dataDirectory);
             assert.deepEqual(await restarted.monthlyUsage(), before);
             assert.equal((await operations.openProject(project.id)).sessions.length, 0);
-            const ledger = await readFile(path.join(operations.dataDirectory, 'budget/deleted.json'), 'utf8');
+            const ledger = await readFile(path.join(operations.dataDirectory, 'budget/ledger.json'), 'utf8');
             assert.ok(ledger.length > 0 && !ledger.includes(root));
         });
         await check(`${kind}: app and shell copies count each job once, including deleted copies`, async ({ operations, project, root, sync }) => {

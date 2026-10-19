@@ -16,6 +16,7 @@ const { TransientPollError } = await loader.import('../app/.server/engines/adapt
 const { FalAdapter, falRequestMaxBytes } = await loader.import('../app/.server/engines/fal.ts', import.meta.url);
 const { prepareReferences, ReferenceDelivery } = await loader.import('../app/.server/engines/references.ts', import.meta.url);
 const { configSchema } = await loader.import('../app/.server/config.ts', import.meta.url);
+const { generationBudgetEntry, recordBudgetEntries } = await loader.import('../app/.server/budget.ts', import.meta.url);
 const { identify } = await loader.import('../app/.server/fs.ts', import.meta.url);
 const { listSessions } = await loader.import('../app/.server/catalog.ts', import.meta.url);
 const { respond } = await loader.import('../app/.server/route-handlers.ts', import.meta.url);
@@ -64,14 +65,16 @@ function record(name, details) {
 try {
     // 実績額のない完了分は全課金エンジンで残り、実績額があれば二重計上にならない
     for (const engineId of ['runway-credits', 'fal', 'modelark']) {
-        const take = { id: randomUUID(), engine: { ...engine, engineId, model: engineId === 'fal' ? engine.model : 'seedance-2.5' }, status: 'completed', cost: { estimatedJpy: 600 }, job: { completedAt: new Date().toISOString() } };
+        const take = { id: randomUUID(), createdAt: new Date().toISOString(), engine: { ...engine, engineId, model: engineId === 'fal' ? engine.model : 'seedance-2.5' }, status: 'completed', cost: { estimatedJpy: 600 }, job: { completedAt: new Date().toISOString() } };
         const operations = Object.create(Operations.prototype);
         operations.config = { budget: { monthlyLimitJpy: 1000 } };
-        operations.dataDirectory = path.join(directory, 'budget-data');
+        operations.dataDirectory = path.join(directory, 'budget-data', engineId);
         operations.listGenerationTakes = async () => [{ take }];
+        await operations.initializeBudget();
         assert.equal((await operations.monthlyUsage()).committedJpy, 600);
         await assert.rejects(operations.checkGenerationBudget(600, 600, true), /上限/);
         take.cost.actualJpy = 590;
+        await recordBudgetEntries(operations.dataDirectory, [generationBudgetEntry(take)]);
         assert.deepEqual(await operations.monthlyUsage(), { actualJpy: 590, committedJpy: 0, monthlyLimitJpy: 1000 });
     }
     record('monthly-budget', { completedWithoutActualRetained: 3, actualNotCountedTwice: true });
