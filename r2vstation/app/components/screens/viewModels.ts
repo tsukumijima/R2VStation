@@ -1,3 +1,4 @@
+import { mergeBlockParagraphs } from '~/utils/blockOverrides';
 import { basename, isSameIdentity } from '~/utils/PromptDoc';
 import { stableStringify } from '~/utils/stableStringify';
 
@@ -435,7 +436,8 @@ export function restoreVersionComposition(version: SessionView['versions'][numbe
         }
         inlinedNames.push(snapshot.name !== '' ? snapshot.name : current?.name ?? '定型文ブロック');
         // ブロックの参照 (身元) は、版の参照欄の refId に付け替える。版の参照欄にないものはファイル名の文字にする
-        const paragraphs = snapshot.content.paragraphs.map(paragraph => paragraph.map((inline) => {
+        // このプロンプトだけ書き換えた段落は、当時の中身に重ねてから普通の文にする
+        const paragraphs = mergeBlockParagraphs(snapshot.content.paragraphs, segment.overrides).map(paragraph => paragraph.map((inline) => {
             if (inline.type === 'text') {
                 return inline;
             }

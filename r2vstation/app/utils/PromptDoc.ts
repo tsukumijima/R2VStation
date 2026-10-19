@@ -1,3 +1,5 @@
+import { mergeBlockParagraphs } from '~/utils/blockOverrides';
+
 import type {
     BlockInline,
     FileIdentity,
@@ -96,7 +98,7 @@ export function expandPromptDoc(doc: PromptDoc, references: readonly ReferenceIt
         } else {
             const block = blocks.find(item => item.blockId === segment.blockId);
             if (block !== undefined) {
-                lines.push(...block.content.paragraphs.map(paragraph => expandBlockInlines(paragraph, references)));
+                lines.push(...mergeBlockParagraphs(block.content.paragraphs, segment.overrides).map(paragraph => expandBlockInlines(paragraph, references)));
             }
         }
     }

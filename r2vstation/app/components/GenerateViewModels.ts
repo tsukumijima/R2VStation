@@ -6,6 +6,7 @@
  */
 
 import type { SessionLoaderData } from '~/routes/projects.$projectId.sessions.$sessionId';
+import type { BlockOverride } from '~/utils/blockOverrides';
 
 
 /** ファイルの身元 (設計書 2.1)。参照の同一性の判定にだけ使う */
@@ -60,8 +61,8 @@ export type PromptInline = { type: 'text'; text: string } | { type: 'ref'; refId
 /** 定型文ブロックの中の1要素。ブロックはセッションをまたぐので、参照はファイルの身元で指す */
 export type BlockInline = { type: 'text'; text: string } | { type: 'ref'; identity: FileIdentity; path: string };
 
-/** プロンプトの区切り。本文の段落の並びか、定型文ブロックの差し込み */
-export type PromptSegment = { type: 'text'; paragraphs: PromptInline[][] } | { type: 'block'; blockId: string };
+/** プロンプトの区切り。本文の段落の並びか、定型文ブロックの差し込み (overrides はこのプロンプトだけ書き換えた段落) */
+export type PromptSegment = { type: 'text'; paragraphs: PromptInline[][] } | { type: 'block'; blockId: string; overrides?: BlockOverride<BlockInline>[] };
 
 /** セッションのプロンプト */
 export interface PromptDoc {

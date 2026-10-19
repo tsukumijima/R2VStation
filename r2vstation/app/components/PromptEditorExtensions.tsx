@@ -1,4 +1,4 @@
-import { Button, Tooltip } from '@heroui/react';
+import { Button, Textarea, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal, useSignalEffect } from '@preact/signals-react';
 import { Extension, Node, mergeAttributes } from '@tiptap/core';
@@ -10,7 +10,9 @@ import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 
 import { useLongPress } from '~/hooks/useLongPress';
+import { mergeBlockEntries, mergeBlockParagraphs } from '~/utils/blockOverrides';
 import { basename, expandBlockInlines, findReferenceByIdentity } from '~/utils/PromptDoc';
+import { stableStringify } from '~/utils/stableStringify';
 
 import styles from './PromptEditor.module.scss';
 
@@ -27,6 +29,7 @@ import type {
     PromptSegment,
     ReferenceItem,
 } from '~/components/GenerateViewModels';
+import type { BlockOverride } from '~/utils/blockOverrides';
 
 
 /** マウスを重ねてから参照チップの大きいプレビューを出すまでの時間 (ミリ秒) */
@@ -131,7 +134,7 @@ export function promptDocToContent(doc: PromptDoc): JSONContent {
     const content: JSONContent[] = [];
     for (const segment of doc.segments) {
         if (segment.type === 'block') {
-            content.push({ type: 'promptBlock', attrs: { blockId: segment.blockId } });
+            content.push({ type: 'promptBlock', attrs: { blockId: segment.blockId, overrides: segment.overrides ?? null } });
             continue;
         }
         for (const paragraph of segment.paragraphs) {
@@ -215,6 +218,17 @@ function paragraphToInlines<T extends { type: 'text'; text: string } | { type: '
 }
 
 /**
+ * 定型文ブロックのノードが表す段落 (元の中身に、このプロンプトだけの書き換えを重ねたもの)
+ *
+ * @param block 元の定型文ブロック
+ * @param node 文書の中のブロックのノード
+ * @returns 重ねた段落
+ */
+function blockNodeParagraphs(block: PromptBlockItem, node: ProseMirrorNode): BlockInline[][] {
+    return mergeBlockParagraphs(block.content.paragraphs, (node.attrs.overrides as BlockOverride<BlockInline>[] | null) ?? undefined);
+}
+
+/**
  * TipTap の文書をセッションのプロンプトへ変換する
  *
  * @param doc TipTap の文書のノード
@@ -234,7 +248,8 @@ export function contentToPromptDoc(doc: ProseMirrorNode | Fragment, references: 
         // 段落は本文の区切りへためて、ブロックが来たら区切る
         if (node.type.name === 'promptBlock') {
             flush();
-            segments.push({ type: 'block', blockId: String(node.attrs.blockId) });
+            const overrides = node.attrs.overrides as BlockOverride<BlockInline>[] | null;
+            segments.push({ type: 'block', blockId: String(node.attrs.blockId), ...(overrides !== null && overrides.length > 0 ? { overrides } : {}) });
         } else if (node.type.name === 'paragraph') {
             paragraphs.push(paragraphToInlines<PromptInline>(node, (attributes) => {
                 const reference = resolveChipReference(attributes, references);
@@ -281,7 +296,7 @@ export function contentToBlockParagraphs(fragment: Fragment, references: readonl
         if (node.type.name === 'promptBlock') {
             const block = blocks.find(item => item.blockId === node.attrs.blockId);
             if (block !== undefined) {
-                paragraphs.push(...block.content.paragraphs);
+                paragraphs.push(...blockNodeParagraphs(block, node));
             }
         } else if (node.type.name === 'paragraph') {
             paragraphs.push(paragraphToInlines<BlockInline>(node, toBlockRef));
@@ -304,7 +319,7 @@ export function fragmentToPlainText(fragment: Fragment, context: PromptEditorCon
         if (node.type.name === 'promptBlock') {
             const block = context.blocks.value.find(item => item.blockId === node.attrs.blockId);
             if (block !== undefined) {
-                lines.push(...block.content.paragraphs.map(paragraph => expandBlockInlines(paragraph, context.references.value)));
+                lines.push(...blockNodeParagraphs(block, node).map(paragraph => expandBlockInlines(paragraph, context.references.value)));
             }
         } else if (node.isTextblock === true) {
             let line = '';
@@ -584,15 +599,83 @@ export const ReferenceChip = Node.create<{ context: PromptEditorContext | null }
 // ***** 定型文ブロック *****
 
 /**
+ * 定型文ブロックの1段落を、書き換えの入力欄に出す文字列にする
+ *
+ * 参照は「@Image 1」のように参照欄の番号で書き、参照欄にない参照はファイル名で書く。
+ *
+ * @param paragraph 段落
+ * @param context エディタの共有状態
+ * @returns 入力欄の文字列
+ */
+function paragraphToEditableText(paragraph: readonly BlockInline[], context: PromptEditorContext): string {
+    return expandBlockInlines(paragraph, context.references.value);
+}
+
+/**
+ * 書き換えの入力欄の文字列を、定型文ブロックの段落へ戻す
+ *
+ * 「@Image 1」(空白なしも可) は参照欄の参照へ、元の段落にあった参照欄にない参照はファイル名の表記から元の参照へ戻す。
+ *
+ * @param text 入力欄の文字列
+ * @param original 書き換える前の段落 (参照欄にない参照を引き継ぐため)
+ * @param context エディタの共有状態
+ * @returns 段落
+ */
+function editableTextToParagraph(text: string, original: readonly BlockInline[], context: PromptEditorContext): BlockInline[] {
+    const references = context.references.value;
+    const labels = context.labels.value;
+    // 表記から参照への対応 (参照欄の番号と、元の段落にあった参照欄にない参照のファイル名)
+    const tokens = new Map<string, BlockInline>();
+    for (const reference of references) {
+        const label = labels.get(reference.refId);
+        if (label !== undefined) {
+            tokens.set(`@${label}`, { type: 'ref', identity: reference.identity, path: reference.path });
+            tokens.set(`@${label.replace(' ', '')}`, { type: 'ref', identity: reference.identity, path: reference.path });
+        }
+    }
+    for (const inline of original) {
+        if (inline.type === 'ref' && findReferenceByIdentity(inline.identity, references) === null) {
+            tokens.set(`@${basename(inline.path)}`, inline);
+        }
+    }
+    if (tokens.size === 0) {
+        return text === '' ? [] : [{ type: 'text', text }];
+    }
+    // 長い表記から先に当てて、「@Image 1」が「@Image 10」の頭に当たらないようにする
+    const pattern = new RegExp([...tokens.keys()].sort((a, b) => b.length - a.length).map(token => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+    const paragraph: BlockInline[] = [];
+    let offset = 0;
+    for (const match of text.matchAll(pattern)) {
+        if (match.index > offset) {
+            paragraph.push({ type: 'text', text: text.slice(offset, match.index) });
+        }
+        paragraph.push(tokens.get(match[0])!);
+        offset = match.index + match[0].length;
+    }
+    if (offset < text.length) {
+        paragraph.push({ type: 'text', text: text.slice(offset) });
+    }
+    return paragraph;
+}
+
+/**
  * 定型文ブロックの表示
  *
- * 枠で囲み、中は直接編集できない。見出しにブロック名と、インライン化・元を編集・外すの操作を置く。
+ * 枠で囲み、元の定型文と連動する。段落ごとに「このプロンプトだけ書き換える」ことができ、書き換えた段落は印を付けて元の変更から守る。
+ * 見出しにブロック名と、インライン化・元を編集・外すの操作を置く。
  */
-function PromptBlockView({ node, extension, editor, getPos, deleteNode }: NodeViewProps) {
+function PromptBlockView({ node, extension, editor, getPos, deleteNode, updateAttributes }: NodeViewProps) {
     const context = extension.options.context as PromptEditorContext;
     const blockId = String(node.attrs.blockId);
     const block = context.blocks.value.find(item => item.blockId === blockId);
     const references = context.references.value;
+    const overrides = (node.attrs.overrides as BlockOverride<BlockInline>[] | null) ?? [];
+    // 表示の順の段落と、それぞれの元のブロックでの位置 (書き換えの編集と取り消しはこの位置で行う)
+    const entries = block !== undefined ? mergeBlockEntries(block.content.paragraphs, overrides) : [];
+    const paragraphs = entries.map(entry => entry.paragraph);
+    // いま書き換えている段落の位置と、入力中の文字列 (開いて閉じるだけの一時的な状態)
+    const editingIndex = useSignal<number | null>(null);
+    const draftText = useSignal('');
 
     /**
      * ブロックを普通の文へ戻す (以後は元と連動しない)
@@ -602,7 +685,7 @@ function PromptBlockView({ node, extension, editor, getPos, deleteNode }: NodeVi
             return;
         }
         // 参照欄にない参照を含むままインライン化すると、そのチップは本文に保存できずに消えるので、参照を足すまで止める
-        const missingPaths = [...new Set(block.content.paragraphs.flat()
+        const missingPaths = [...new Set(paragraphs.flat()
             .filter((inline): inline is Extract<BlockInline, { type: 'ref' }> => inline.type === 'ref' && findReferenceByIdentity(inline.identity, references) === null)
             .map(inline => basename(inline.path)))];
         if (missingPaths.length > 0) {
@@ -612,9 +695,51 @@ function PromptBlockView({ node, extension, editor, getPos, deleteNode }: NodeVi
         const position = getPos();
         editor.chain().focus().insertContentAt(
             { from: position, to: position + node.nodeSize },
-            blockParagraphsToContent(block.content.paragraphs, references),
+            blockParagraphsToContent(paragraphs, references),
         ).run();
         context.notify('info', `「${block.name}」を普通の文に戻しました。以後は元のブロックと連動しません。Ctrl+Z で元に戻せます。`);
+    };
+
+    /**
+     * 段落の書き換えを始める
+     *
+     * @param index 元のブロックでの段落の位置
+     */
+    const startEditing = (index: number) => {
+        editingIndex.value = index;
+        draftText.value = paragraphToEditableText(entries.find(entry => entry.index === index)?.paragraph ?? [], context);
+    };
+
+    /**
+     * 入力した段落を、このプロンプトだけの書き換えとして残す (元と同じ中身に戻したら書き換えを外す)
+     */
+    const commitEditing = () => {
+        const index = editingIndex.value;
+        if (block === undefined || index === null) {
+            return;
+        }
+        const paragraph = editableTextToParagraph(draftText.value, entries.find(entry => entry.index === index)?.paragraph ?? [], context);
+        const rest = overrides.filter(override => override.index !== index);
+        const isSameAsSource = index < block.content.paragraphs.length && stableStringify(paragraph) === stableStringify(block.content.paragraphs[index]);
+        updateAttributes({ overrides: isSameAsSource === true ? (rest.length > 0 ? rest : null) : [...rest, { index, paragraph }].sort((a, b) => a.index - b.index) });
+        editingIndex.value = null;
+        context.notify('success', isSameAsSource === true
+            ? `「${block.name}」の${entries.findIndex(entry => entry.index === index) + 1}段落目を、元の定型文と同じ中身に戻しました。`
+            : `「${block.name}」の${entries.findIndex(entry => entry.index === index) + 1}段落目を、このプロンプトだけ書き換えました。元の定型文を直しても、この段落は変わりません。`);
+    };
+
+    /**
+     * 段落の書き換えを外し、元の定型文の中身に戻す
+     *
+     * @param index 元のブロックでの段落の位置
+     */
+    const revertParagraph = (index: number) => {
+        if (block === undefined) {
+            return;
+        }
+        const rest = overrides.filter(override => override.index !== index);
+        updateAttributes({ overrides: rest.length > 0 ? rest : null });
+        context.notify('info', `「${block.name}」の${entries.findIndex(entry => entry.index === index) + 1}段落目を元の定型文の中身に戻しました。Ctrl+Z で書き換えに戻せます。`);
     };
 
     return (
@@ -645,14 +770,78 @@ function PromptBlockView({ node, extension, editor, getPos, deleteNode }: NodeVi
             <div className={styles['prompt-block__body']} contentEditable={false}>
                 {block === undefined ? (
                     <p className="text-app-placeholder">このブロックは Library から削除されたか、まだ読み込まれていません。</p>
-                ) : block.content.paragraphs.map((paragraph, paragraphIndex) => (
-                    <p key={paragraphIndex}>
-                        {paragraph.length === 0 && <br />}
-                        {paragraph.map((inline, inlineIndex) => inline.type === 'text'
-                            ? <span key={inlineIndex} className="whitespace-pre-wrap">{inline.text}</span>
-                            : <BlockReferenceChip key={inlineIndex} inline={inline} context={context} />)}
-                    </p>
-                ))}
+                ) : entries.map((entry, position) => {
+                    const { index: paragraphIndex, paragraph, isOverridden } = entry;
+                    // 読み上げの番号は表示の順で数える
+                    const ordinal = position + 1;
+                    // 書き換え中の段落は、参照を「@Image 1」の表記にした入力欄で直す
+                    if (editingIndex.value === paragraphIndex) {
+                        return (
+                            <div key={paragraphIndex} className={styles['prompt-block__editing']}>
+                                <Textarea
+                                    autoFocus
+                                    minRows={1}
+                                    aria-label={`${ordinal}段落目の書き換え`}
+                                    description="参照は @Image 1 のように番号で書けます。Ctrl+Enter で決定、Esc でやめます。"
+                                    value={draftText.value}
+                                    onValueChange={(value) => {
+                                        draftText.value = value;
+                                    }}
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Enter' && (event.ctrlKey === true || event.metaKey === true)) {
+                                            event.preventDefault();
+                                            commitEditing();
+                                        } else if (event.key === 'Escape') {
+                                            editingIndex.value = null;
+                                        }
+                                    }}
+                                />
+                                <div className="mt-1 flex justify-end gap-1">
+                                    <Button
+                                        size="sm"
+                                        variant="light"
+                                        startContent={<Icon icon="solar:close-circle-linear" width="16" />}
+                                        onPress={() => {
+                                            editingIndex.value = null;
+                                        }}
+                                    >
+                                        やめる
+                                    </Button>
+                                    <Button size="sm" color="primary" startContent={<Icon icon="solar:check-circle-linear" width="16" />} onPress={commitEditing}>
+                                        このプロンプトだけ書き換える
+                                    </Button>
+                                </div>
+                            </div>
+                        );
+                    }
+                    return (
+                        <div key={paragraphIndex} className={[styles['prompt-block__paragraph'], isOverridden === true ? styles['prompt-block__paragraph--overridden'] : ''].join(' ')}>
+                            <p className={styles['prompt-block__paragraph-text']}>
+                                {paragraph.length === 0 && <br />}
+                                {paragraph.map((inline, inlineIndex) => inline.type === 'text'
+                                    ? <span key={inlineIndex} className="whitespace-pre-wrap">{inline.text}</span>
+                                    : <BlockReferenceChip key={inlineIndex} inline={inline} context={context} />)}
+                            </p>
+                            <div className={styles['prompt-block__paragraph-actions']}>
+                                {isOverridden === true && (
+                                    <>
+                                        <span className={styles['prompt-block__override-label']}>このプロンプトだけ</span>
+                                        <Tooltip content="この段落を元の定型文の中身に戻します">
+                                            <Button size="sm" variant="light" isIconOnly aria-label={`${ordinal}段落目を元に戻す`} className={styles['prompt-block__action']} onPress={() => revertParagraph(paragraphIndex)}>
+                                                <Icon icon="solar:undo-left-linear" width="16" />
+                                            </Button>
+                                        </Tooltip>
+                                    </>
+                                )}
+                                <Tooltip content="この段落をこのプロンプトだけ書き換えます (ほかの段落は元の定型文と連動したまま)">
+                                    <Button size="sm" variant="light" isIconOnly aria-label={`${ordinal}段落目をこのプロンプトだけ書き換える`} className={styles['prompt-block__action']} onPress={() => startEditing(paragraphIndex)}>
+                                        <Icon icon="solar:pen-2-linear" width="16" />
+                                    </Button>
+                                </Tooltip>
+                            </div>
+                        </div>
+                    );
+                })}
             </div>
         </NodeViewWrapper>
     );
@@ -691,6 +880,15 @@ export const PromptBlock = Node.create<{ context: PromptEditorContext | null }>(
                 parseHTML: element => element.getAttribute('data-block-id'),
                 renderHTML: attributes => ({ 'data-block-id': attributes.blockId }),
             },
+            // このプロンプトだけ書き換えた段落。コピーして R2VStation の中に貼ったときも書き換えを持ち越す
+            overrides: {
+                default: null,
+                parseHTML: (element) => {
+                    const value = element.getAttribute('data-overrides');
+                    return value !== null ? JSON.parse(value) as BlockOverride<BlockInline>[] : null;
+                },
+                renderHTML: attributes => attributes.overrides !== null ? { 'data-overrides': JSON.stringify(attributes.overrides) } : {},
+            },
         };
     },
 
@@ -703,7 +901,7 @@ export const PromptBlock = Node.create<{ context: PromptEditorContext | null }>(
         const context = this.options.context;
         const block = context?.blocks.value.find(item => item.blockId === node.attrs.blockId);
         const lines = block !== undefined && context !== null
-            ? block.content.paragraphs.map(paragraph => expandBlockInlines(paragraph, context.references.value))
+            ? blockNodeParagraphs(block, node).map(paragraph => expandBlockInlines(paragraph, context.references.value))
             : [];
         return ['div', mergeAttributes(HTMLAttributes), ...lines.map(line => ['p', {}, line])];
     },
@@ -712,12 +910,13 @@ export const PromptBlock = Node.create<{ context: PromptEditorContext | null }>(
         const context = this.options.context;
         const block = context?.blocks.value.find(item => item.blockId === node.attrs.blockId);
         return block !== undefined && context !== null
-            ? block.content.paragraphs.map(paragraph => expandBlockInlines(paragraph, context.references.value)).join('\n')
+            ? blockNodeParagraphs(block, node).map(paragraph => expandBlockInlines(paragraph, context.references.value)).join('\n')
             : '';
     },
 
     addNodeView() {
-        return ReactNodeViewRenderer(PromptBlockView);
+        // 段落の書き換えの入力欄のキー操作は、エディタ本体へ渡さない
+        return ReactNodeViewRenderer(PromptBlockView, { stopEvent: ({ event }) => event.target instanceof HTMLElement && event.target.closest('textarea') !== null });
     },
 });
 

@@ -223,6 +223,59 @@
         cursor: default;
         user-select: none;
     }
+
+    // 段落ごとに、右端へ書き換えの操作を置く
+    &__paragraph {
+        display: flex;
+        align-items: flex-start;
+        gap: 4px;
+        margin: 0 -8px;
+        padding: 0 4px 0 8px;
+        border-left: 3px solid transparent;
+        border-radius: 4px;
+
+        // このプロンプトだけ書き換えた段落は、元の定型文と連動していないことが一目で分かるよう色を変える
+        &--overridden {
+            border-left-color: rgb(var(--color-highlight));
+            background: rgb(var(--color-highlight) / 0.08);
+            color: rgb(var(--text-normal));
+        }
+    }
+
+    &__paragraph-text {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
+    &__paragraph-actions {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: 2px;
+        opacity: 0.55;
+        transition: opacity 0.15s ease;
+
+        .prompt-block__paragraph:hover &,
+        .prompt-block__paragraph--overridden & {
+            opacity: 1;
+        }
+    }
+
+    &__override-label {
+        padding: 0 6px;
+        border-radius: 9999px;
+        background: rgb(var(--color-highlight) / 0.16);
+        color: rgb(var(--color-highlight));
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 20px;
+        white-space: nowrap;
+    }
+
+    &__editing {
+        margin: 4px 0;
+        user-select: text;
+    }
 }
 
 // エディタにフォーカスがあり、ブロックを選んだとき (ProseMirror がノードの外側の要素にクラスを付ける)
