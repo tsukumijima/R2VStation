@@ -3,6 +3,7 @@ import path from 'node:path';
 import dayjs from 'dayjs';
 import { z } from 'zod';
 
+import { isImageEngine } from '~/.server/engines/capabilities';
 import { readJSON, serialize, writeJSON } from '~/.server/fs';
 
 import type { EngineSettings } from '~/.server/engines/capabilities';
@@ -11,6 +12,22 @@ import type { Take } from '~/.server/schema';
 const exchangeSchema = z.object({ rate: z.number().positive(), date: z.string(), checkedOn: z.string(), fetchedOn: z.string().optional() });
 const exchangeResponseSchema = z.object({ date: z.string(), rates: z.object({ JPY: z.number().positive() }) });
 export type ExchangeRate = { rate: number; date: string; fetchedOn?: string; source: 'api' | 'cache' | 'default' };
+
+/** 縦横比を保ち、Images API の画素数・長辺・16の倍数の制約内で寸法を決める。
+ * @param engine 解像度と縦横比
+ * @returns 幅と高さ
+ */
+export function imageDimensions(engine: Pick<EngineSettings, 'resolution' | 'ratio'>): [number, number] {
+    const [a, b] = engine.ratio.split(':').map(Number);
+    if (!a || !b || a / b < 1 / 3 || a / b > 3) throw new Error('OpenAI の縦横比は 1:3〜3:1 にしてください。');
+    let x = a; let y = b;
+    while (y) { const rest = x % y; x = y; y = rest; }
+    const width = a / x * 16; const height = b / x * 16;
+    const pixels = engine.resolution === '1K' ? 1048576 : engine.resolution === '2K' ? 4194304 : 8294400;
+    const scale = Math.floor(Math.min(Math.sqrt(pixels / (width * height)), 3840 / Math.max(width, height)));
+    if (width * height * scale * scale < 655360) throw new Error('選択した縦横比と解像度から有効な画像サイズを作れません。');
+    return [width * scale, height * scale];
+}
 const dimensions: Record<string, Record<string, [number, number]>> = {
     '480p': { '16:9': [854, 480], '4:3': [752, 560], '1:1': [640, 640], '3:4': [560, 752], '9:16': [480, 854], '21:9': [992, 432] },
     '720p': { '16:9': [1280, 720], '4:3': [1112, 834], '1:1': [960, 960], '3:4': [834, 1112], '9:16': [720, 1280], '21:9': [1470, 630] },
@@ -88,7 +105,28 @@ export function estimateCost(engine: EngineSettings, videoSeconds: number, image
     let credits: number | undefined;
     let tokens: number | undefined;
     const notes: string[] = [];
-    if (engine.engineId === 'modelark') {
+    if (isImageEngine(engine)) {
+        const count = engine.imageCount ?? 1;
+        if (engine.engineId === 'openai') {
+            const [width, height] = imageDimensions(engine);
+            const quality = engine.quality ?? 'medium';
+            const base = width === height ? { low: 0.006, medium: 0.053, high: 0.211 } : { low: 0.005, medium: 0.041, high: 0.165 };
+            usd = base[quality === 'xhigh' || quality === 'max' ? 'high' : quality] * width * height / (width === height ? 1048576 : 1572864) * count;
+            usd += (referenceTokens * 5 + imageCount * 1000 * 8) / 1_000_000;
+            notes.push('GPT Image 2 の公開価格を画素数で拡大縮小した概算です。入力は本文の文字数と参照画像から概算しています。');
+            if (quality === 'xhigh' || quality === 'max') notes.push('Extra High・Max は High の価格を下限として見積もっています。');
+            if (width * height > 2560 * 1440) notes.push('2560×1440 を超えるサイズは実験的です。');
+        } else if (engine.engineId === 'google') {
+            const isLite = engine.model === 'gemini-3.1-flash-lite-image';
+            usd = (({ '1K': 0.0336, '2K': 0.0504, '4K': 0.113 }[engine.resolution] ?? 0) + (referenceTokens + imageCount * 1120) * (isLite ? 0.25 : 1.5) / 1_000_000) * count;
+            notes.push('入力トークンは本文の文字数と参照画像から概算しています。完了後に使用量から更新します。');
+        } else if (engine.engineId === 'runway-credits') {
+            const isGPT = engine.model.startsWith('gpt-');
+            const unit = isGPT ? (engine.resolution === '4K' ? 11 : 5) : engine.model === 'gemini-3.1-flash-lite-image' ? 4 : ({ '1K': 4, '2K': 6, '4K': 12 }[engine.resolution] ?? 0);
+            credits = unit * count; usd = credits * 0.01;
+            notes.push('画面で確認した 1:1・GPT Medium の単価による概算です。品質と縦横比で変わる場合があります。完了後も見積もり額を予算に計上します。');
+        }
+    } else if (engine.engineId === 'modelark') {
         const resolution = engine.draft ? '480p' : engine.resolution;
         let [width, height] = dimensions[resolution][engine.ratio];
         // 480p の縦長・横長だけは、2.0 と 2.5 で公式の出力寸法が違う

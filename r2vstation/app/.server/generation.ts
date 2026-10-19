@@ -4,13 +4,16 @@ import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import sharp from 'sharp';
+
 import { TransientPollError } from '~/.server/engines/adapter';
-import { capabilities, selectNextTakes } from '~/.server/engines/capabilities';
+import { capabilities, imageModels, isImageEngine, selectNextTakes } from '~/.server/engines/capabilities';
 import { SubmissionUnknownError } from '~/.server/engines/modelark';
 import { modelarkTokenPrice } from '~/.server/engines/pricing';
 import { prepareReferences, ReferenceDelivery } from '~/.server/engines/references';
 import { RunwayError } from '~/.server/engines/runway';
-import { identify, resolveInside, sameFile } from '~/.server/fs';
+import { identify, resolveInside, sameFile, videoExtensions } from '~/.server/fs';
+import { generationGroup } from '~/.server/schema';
 import { assertAbsent } from '~/.server/sync';
 import { TileGenerator } from '~/.server/tiles';
 
@@ -39,6 +42,7 @@ export class GenerationRunner {
     /** 起動時に未確定の投入を区別し、既存ジョブの完了待ちを再開する。 */
     async start(): Promise<void> {
         for (const entry of await this.operations.listGenerationTakes()) {
+            if (entry.take.groupIndex && entry.take.groupIndex !== 1) continue;
             // 受付結果を保存できなかった投入は自動再送せず、二重課金を避ける
             if (entry.take.status === 'submitting' && !entry.take.job?.engineJobId) {
                 const adapter = this.operations.adapters.find((item) => item.id === entry.take.engine?.engineId);
@@ -52,6 +56,7 @@ export class GenerationRunner {
                             take.status = 'generating';
                             take.job = { ...take.job, engineJobId: recovered.engineJobId };
                             delete take.job.error;
+                            for (const member of generationGroup(session, take)) { member.status = take.status; member.job = take.job; }
                         });
                         continue;
                     }
@@ -89,9 +94,9 @@ export class GenerationRunner {
             this.materialTick = this.operations.materials.refresh().catch((error) => console.error('Material refresh failed', error))
                 .finally(() => { this.materialTick = undefined; });
         }
-        const entries = await this.operations.listGenerationTakes();
+        const entries = (await this.operations.listGenerationTakes()).filter(({ take }) => !take.groupIndex || take.groupIndex === 1);
         // 手動追加も、生成した動画と同じタイル生成の待ち行列に入れる
-        for (const entry of entries.filter(({ take }) => take.status === 'completed' && take.file && !take.file.isIdentityPending && !take.tile)) {
+        for (const entry of entries.filter(({ take }) => take.status === 'completed' && take.file && !take.file.isIdentityPending && !take.tile && videoExtensions.has(path.extname(take.file.name).toLowerCase()))) {
             if (this.abort.signal.aborted || this.running.has(entry.take.id)) continue;
             const failure = this.tileFailures.get(entry.take.id);
             // ファイルの差し替えと再起動では再試行でき、同じ動画の失敗は間隔と回数で抑える
@@ -199,6 +204,7 @@ export class GenerationRunner {
                     if (target.status !== 'queued') return;
                     if (target.engine && capabilities(target.engine).isBillable && !target.approval) throw new Error('課金のある投入の承認が記録されていません。');
                     target.status = 'submitting';
+                    for (const member of generationGroup(data, target)) member.status = target.status;
                 });
                 take = session.takes.find((item) => item.id === take.id)!;
                 if (take.status !== 'submitting') return;
@@ -216,6 +222,7 @@ export class GenerationRunner {
                     const target = data.takes.find((item) => item.id === take.id)!;
                     target.status = 'generating';
                     target.job = { engineJobId: result.engineJobId, submittedAt: new Date().toISOString() };
+                    for (const member of generationGroup(data, target)) { member.status = target.status; member.job = target.job; }
                 });
                 take = updated.takes.find((item) => item.id === take.id)!;
             }
@@ -236,9 +243,48 @@ export class GenerationRunner {
                         target.cost.usd = result.tokens / 1_000_000 * modelarkTokenPrice(target.engine!, (target.cost.referenceVideoSeconds ?? 0) > 0);
                         target.cost.actualJpy = target.cost.usd * target.cost.fxRate;
                     }
+                    if (target.cost && result.actualUsd !== undefined) {
+                        target.cost.usd = result.actualUsd;
+                        target.cost.actualJpy = result.actualUsd * target.cost.fxRate;
+                        target.cost.usage = result.usage;
+                    }
                 });
                 await delivery.close();
                 step = 'download';
+                if (isImageEngine(take.engine!)) {
+                    const urls = result.imageUrls;
+                    if (!urls || urls.length !== (take.groupSize ?? 1)) throw new Error('完了画像の枚数が組の枚数と一致しません。提供元の履歴を確認してください。');
+                    const cache = path.join(this.dataDirectory, 'cache/downloads');
+                    await mkdir(cache, { recursive: true });
+                    temporary = await mkdtemp(path.join(cache, 'images-'));
+                    for (const [index, url] of urls.entries()) {
+                        const imagePath = path.join(temporary, String(index + 1));
+                        await adapter.download(url, imagePath, signal);
+                        const metadata = await sharp(imagePath).metadata();
+                        if (!metadata.width || !metadata.height || !['png', 'jpeg', 'webp'].includes(metadata.format!)) throw new Error('取得した画像の形式を読み取れません。');
+                        const extension = metadata.format === 'jpeg' ? 'jpg' : metadata.format!;
+                        step = 'import';
+                        await this.operations.changeSession(entry.projectID, entry.sessionID, async (data, directory) => {
+                            const leader = data.takes.find((item) => item.id === take.id)!;
+                            const target = generationGroup(data, leader).find((item) => item.groupIndex === index + 1)!;
+                            // 再起動後の取り込みでは、既に保存した同じ画像をそのまま使う
+                            if (target.file) return;
+                            const suffix = (target.groupSize ?? 1) > 1 ? String.fromCharCode(97 + index) : '';
+                            const modelName = imageModels[target.engine!.model as keyof typeof imageModels].replaceAll(' ', '');
+                            const name = `Take${String(target.number).padStart(2, '0')}${suffix}_${modelName}.${extension}`;
+                            const destination = await resolveInside(this.operations.config.projectsRoot, path.relative(this.operations.config.projectsRoot, path.join(directory, name)));
+                            await assertAbsent(destination);
+                            await copyFile(imagePath, destination, constants.COPYFILE_EXCL);
+                            target.file = { name, identity: await identify(destination) };
+                            target.job = { ...leader.job, completedAt: new Date().toISOString() };
+                        });
+                    }
+                    await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
+                        const leader = data.takes.find((item) => item.id === take.id)!;
+                        for (const member of generationGroup(data, leader)) { member.status = 'completed'; delete member.queueKey; }
+                    });
+                    break;
+                }
                 if (!result.videoUrl) throw new Error('完了したタスクに動画の URL がありません。');
                 const cache = path.join(this.dataDirectory, 'cache/downloads');
                 await mkdir(cache, { recursive: true });
@@ -281,6 +327,10 @@ export class GenerationRunner {
                         message: error instanceof Error ? error.message : String(error),
                         screenshot: error instanceof RunwayError ? error.screenshot : undefined,
                     } };
+                    for (const member of generationGroup(data, target)) {
+                        if (member.file && member.status === 'completed') continue;
+                        member.status = target.status; member.job = target.job;
+                    }
                 });
             }
         } finally {

@@ -58,7 +58,7 @@ export function createMcpServer(operations: Operations): McpServer {
     }, async ({ projectID, query, offset, limit }) => {
         const { sessions } = await operations.openProject(projectID);
         return textResult(page(sessions.filter((item) => item.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map((session) => ({
-            id: session.id, name: session.name, takeCount: session.takes.length,
+            id: session.id, name: session.name, kind: session.kind, takeCount: session.takes.length,
             reservedCount: session.takes.filter((take) => take.status === 'reserved').length,
         })), offset, limit));
     });
@@ -74,11 +74,12 @@ export function createMcpServer(operations: Operations): McpServer {
         return textResult({
             takeCount: session.takes.length, takes: page(takes.map((take) => ({
                 id: take.id, number: take.number, version: take.version, status: take.status, isRejected: take.isRejected,
+                groupID: take.groupID, groupIndex: take.groupIndex, groupSize: take.groupSize,
                 ratings: take.ratings, memo: take.memo, hasTile: !!take.tile, engine: take.engine, cost: take.cost,
                 error: take.job?.error?.message,
                 ...(takeID ? { sentPrompt: take.sentPrompt, sentReferences: take.sentReferences } : {}),
             })), offset, limit),
-            id: session.id, name: session.name, engine: session.draft.engine, prompt: session.draft.prompt,
+            id: session.id, name: session.name, kind: session.kind, engine: session.draft.engine, prompt: session.draft.prompt,
             references: session.draft.references.map((reference) => ({
                 ...reference, number: ++numbers[reference.kind], ...session.referenceAvailability.find((item) => item.refId === reference.refId),
             })), expandedPrompt, promptError,
@@ -103,7 +104,7 @@ export function createMcpServer(operations: Operations): McpServer {
         inputSchema: { ...sessionInput, composition: compositionSchema.optional(), draftTakeID: z.string().uuid().optional() },
     }, async ({ projectID, sessionID, composition, draftTakeID }) => {
         const take = await operations.reserveGeneration(projectID, sessionID, { composition, draftTakeID });
-        return textResult({ message: '承認待ちに予約しました。人が画面で確認して投入してください。', takeID: take.id, status: take.status, cost: take.cost });
+        return textResult({ message: '承認待ちに予約しました。人が画面で確認して投入してください。', takeID: take.id, groupID: take.groupID, groupSize: take.groupSize, status: take.status, cost: take.cost });
     });
 
     server.registerTool('rate_takes', {

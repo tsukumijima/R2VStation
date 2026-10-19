@@ -7,10 +7,12 @@ export const identitySchema = z.object({
     ino: z.string(), dev: z.string(), size: z.number().nonnegative(), fingerprint: z.string(),
 });
 export const engineSchema = z.object({
-    engineId: z.enum(['modelark', 'runway-unlimited', 'runway-credits', 'fal']),
-    model: z.enum(['seedance-2.5', 'seedance-2.0', 'h3', 'minimax/h3/reference-to-video', 'minimax/h3-max/reference-to-video', 'minimax/h3-max/text-to-video', 'minimax/h3-max-turbo/text-to-video', 'minimax/h3-max-turbo/image-to-video']),
-    resolution: z.string(), ratio: z.string(), duration: z.number(),
-    generateAudio: z.boolean(), draft: z.boolean(),
+    engineId: z.enum(['modelark', 'runway-unlimited', 'runway-credits', 'fal', 'openai', 'google']),
+    model: z.enum(['seedance-2.5', 'seedance-2.0', 'h3', 'minimax/h3/reference-to-video', 'minimax/h3-max/reference-to-video', 'minimax/h3-max/text-to-video', 'minimax/h3-max-turbo/text-to-video', 'minimax/h3-max-turbo/image-to-video', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image']),
+    resolution: z.string(), ratio: z.string(), duration: z.number().default(0),
+    generateAudio: z.boolean().default(false), draft: z.boolean().default(false),
+    imageCount: z.union([z.literal(1), z.literal(2), z.literal(4)]).optional(),
+    quality: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional(),
 });
 export const referenceSchema = z.object({
     refId: z.string().uuid(), identity: identitySchema, path: relativePathSchema, kind: z.enum(['image', 'video', 'audio']),
@@ -37,6 +39,7 @@ export const ratingChangeSchema = ratingsSchema.partial().refine((value) => Obje
 const fileSchema = z.object({ name: relativePathSchema, identity: identitySchema, isIdentityPending: z.boolean().optional() });
 export const takeSchema = z.object({
     id: z.string().uuid(), version: z.number().int().nonnegative(), number: z.number().int().positive(),
+    groupID: z.string().uuid().optional(), groupIndex: z.number().int().min(1).max(4).optional(), groupSize: z.number().int().min(1).max(4).optional(),
     status: z.enum(['reserved', 'queued', 'submitting', 'generating', 'completed', 'failed', 'deleted']),
     origin: z.enum(['generated', 'manual']), engine: engineSchema.optional(),
     sentPrompt: z.string().optional(), sentReferences: z.array(referenceSchema).optional(),
@@ -51,6 +54,7 @@ export const takeSchema = z.object({
         fxRate: z.number(), fxDate: z.string(), actualJpy: z.number().optional(),
         fxSource: z.enum(['api', 'cache', 'default']).optional(), fxFetchedOn: z.string().optional(), note: z.string().optional(),
         referenceVideoSeconds: z.number().optional(),
+        usage: z.record(z.string(), z.unknown()).optional(),
     }).optional(),
     approval: z.object({ approvedAt: z.string(), estimateJpy: z.number(), via: z.enum(['ui', 'mcp']) }).optional(),
     draftOf: z.string().uuid().optional(), ratings: ratingsSchema, memo: z.string(), createdAt: z.string(),
@@ -72,6 +76,7 @@ export const blockSchema = z.object({
 });
 export const sessionSchema = z.object({
     schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), createdAt: z.string(),
+    kind: z.enum(['video', 'image']).default('video'),
     draft: compositionSchema,
     versions: z.array(z.object({ version: z.number().int().positive(), createdAt: z.string(), composition: compositionSchema, blocks: z.array(blockSchema).optional() })),
     takes: z.array(takeSchema),
@@ -97,3 +102,12 @@ export type Session = z.infer<typeof sessionSchema>;
 export type Take = z.infer<typeof takeSchema>;
 export type Folder = z.infer<typeof folderSchema>;
 export type PromptBlock = z.infer<typeof blockSchema>;
+
+/** 同じ投入で作るテイクを返す。動画と手動追加は1件だけになる。
+ * @param session テイクを含むセッション
+ * @param take 起点のテイク
+ * @returns 同じ組のテイク
+ */
+export function generationGroup(session: Pick<Session, 'takes'>, take: Take): Take[] {
+    return take.groupID ? session.takes.filter((item) => item.groupID === take.groupID) : [take];
+}

@@ -9,7 +9,7 @@ const seedance = { ratios, durations: { min: 4, max: 15 }, supportsAudio: true, 
 const fal = { engineLabel: 'fal.ai', isBillable: true, ratios, durations: { min: 1, max: 15 }, resolutions: ['480p', '768p', '1080p'], supportsAudio: true, isAudioAlwaysOn: true, supportsDraft: false, promptMaxChars: 50000 };
 const falReferences = { ...referenceLimits, total: 12 };
 const noReferences = { image: 0, video: 0, audio: 0, total: 0, videoTotalSec: 0, audioTotalSec: 0 };
-export const engineCapabilities = [
+const videoCapabilities = [
     // ModelArk の固定の文字数上限は未確認のため、null で表す
     { ...seedance, engineId: 'modelark', engineLabel: 'ModelArk', isBillable: true, model: 'seedance-2.5', modelLabel: 'Seedance 2.5', resolutions: ['480p', '720p', '1080p'], supportsDraft: true, promptMaxChars: null },
     { ...seedance, engineId: 'modelark', engineLabel: 'ModelArk', isBillable: true, model: 'seedance-2.0', modelLabel: 'Seedance 2.0', resolutions: ['480p', '720p', '1080p'], supportsDraft: false, promptMaxChars: null },
@@ -26,6 +26,41 @@ export const engineCapabilities = [
     // I2V では入力画像に合わせた縦横比で出力する
     { ...fal, engineId: 'fal', model: 'minimax/h3-max-turbo/image-to-video', modelLabel: 'H3 Max Turbo I2V', ratios: ['Auto'], referenceLimits: { ...noReferences, image: 1, total: 1 } },
 ] satisfies { engineId: EngineSettings['engineId']; engineLabel: string; isBillable: boolean; model: EngineSettings['model']; modelLabel: string; resolutions: string[]; ratios: string[]; durations: { min: number; max: number }; supportsAudio: boolean; isAudioAlwaysOn: boolean; supportsDraft: boolean; promptMaxChars: number | null; referenceLimits: typeof referenceLimits }[];
+
+export const imageModels = {
+    'gpt-image-2.5-flare': 'GPT Image 2.5 Flare',
+    'gpt-image-2.5-sunburst': 'GPT Image 2.5 Sunburst',
+    'gemini-nano-banana-2.1': 'Nano Banana 2.1',
+    'gemini-3.1-flash-lite-image': 'Nano Banana 2 Lite',
+} as const;
+const imageRatios = ['21:9', '16:9', '3:2', '4:3', '5:4', '1:1', '4:5', '3:4', '2:3', '9:16'];
+export const imageCapabilities = Object.entries(imageModels).flatMap(([model, modelLabel]) => {
+    const isGPT = model.startsWith('gpt-');
+    const isLite = model === 'gemini-3.1-flash-lite-image';
+    return ([isGPT ? 'openai' : 'google', 'runway-unlimited', 'runway-credits'] as const).map((engineId) => {
+        const isRunway = engineId.startsWith('runway-');
+        const limit = isGPT ? 16 : isRunway ? 14 : isLite ? 18 : 15;
+        return {
+            kind: 'image' as const, engineId, model: model as keyof typeof imageModels, modelLabel,
+            engineLabel: { openai: 'OpenAI', google: 'Google', 'runway-unlimited': 'Runway Unlimited', 'runway-credits': 'Runway クレジット' }[engineId],
+            isBillable: engineId !== 'runway-unlimited', resolutions: isLite ? ['1K'] : ['1K', '2K', '4K'],
+            ratios: !isGPT && !isLite ? [...(isRunway ? ['Auto', '9:21'] : []), '8:1', '4:1', ...imageRatios, '1:4', '1:8'] : [...(!isGPT && isRunway ? ['Auto'] : []), ...imageRatios],
+            imageCounts: isRunway ? [1, 4] : [1, 2, 4], qualities: isGPT ? ['low', 'medium', 'high', 'xhigh', 'max'] : [],
+            durations: { min: 0, max: 0 }, supportsAudio: false, isAudioAlwaysOn: false, supportsDraft: false, promptMaxChars: isRunway ? (isGPT ? 32000 : isLite ? 50000 : 55000) : null,
+            referenceLimits: { ...noReferences, image: limit, total: limit },
+        };
+    });
+});
+export const engineCapabilities = [
+    ...videoCapabilities.map((ability) => ({ ...ability, kind: 'video' as const, imageCounts: [] as number[], qualities: [] as string[] })),
+    ...imageCapabilities,
+];
+
+/** 画像モデルかどうかを判定する。
+ * @param engine 選択したモデル
+ * @returns 画像を出力する設定か
+ */
+export function isImageEngine(engine: Pick<EngineSettings, 'model'>): boolean { return engine.model in imageModels; }
 
 /** エンジンとモデルの組に対応する能力を返す。
  * @param engine 選択した設定
@@ -44,8 +79,14 @@ export function capabilities(engine: Pick<EngineSettings, 'engineId' | 'model'>)
  */
 export function selectNextTakes<T extends Pick<Take, 'engine'>>(queued: readonly T[], running: readonly T[]): T[] {
     const selected = queued.filter((take) => take.engine && take.engine.engineId !== 'runway-unlimited');
-    const active = running.filter((take) => take.engine?.engineId === 'runway-unlimited');
-    const waiting = queued.filter((take) => take.engine?.engineId === 'runway-unlimited');
+    const unlimited = queued.filter((take) => take.engine?.engineId === 'runway-unlimited');
+    // 画像の組は同時に1件だけ進め、動画の既存の2枠とは分けて数える
+    if (!running.some((take) => take.engine?.engineId === 'runway-unlimited' && isImageEngine(take.engine))) {
+        const image = unlimited.find((take) => take.engine && isImageEngine(take.engine));
+        if (image) selected.push(image);
+    }
+    const active = running.filter((take) => take.engine?.engineId === 'runway-unlimited' && !isImageEngine(take.engine));
+    const waiting = unlimited.filter((take) => take.engine && !isImageEngine(take.engine));
     // 空きが2枠あれば、待ち行列の先頭が 2.0 でも 2.5 から開始する
     const draftModel = waiting.find((take) => take.engine?.model === 'seedance-2.5');
     if (active.length === 0 && draftModel) { selected.push(draftModel); active.push(draftModel); }

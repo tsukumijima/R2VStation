@@ -64,7 +64,7 @@ export async function sessionLoader(args: LoaderFunctionArgs) {
     // 編集途中の不完全な参照は画面全体の読み込みを止めず、生成欄へ理由を返す
     try { estimate = await operations.estimateGeneration(data.project.id, session.id); }
     catch (error) { estimateError = error instanceof Error ? error.message : String(error); }
-    return { ...data, session, take, generation: { capabilities: operations.generationCapabilities(), estimate, estimateError, monthlyUsage: await operations.monthlyUsage() } };
+    return { ...data, session, take, generation: { capabilities: operations.generationCapabilities(session.kind), estimate, estimateError, monthlyUsage: await operations.monthlyUsage() } };
 }
 export type SessionLoaderData = Awaited<ReturnType<typeof sessionLoader>>;
 export type TakeLoaderData = SessionLoaderData;
@@ -100,12 +100,12 @@ export async function approvalsLoader({ context }: LoaderFunctionArgs) {
     for (const project of (await operations.listProjects()).projects) {
         const { sessions } = await operations.openProject(project.id);
         for (const session of sessions) {
-            for (const take of session.takes) entries.push({ projectID: project.id, projectName: project.name, sessionID: session.id, sessionName: session.name, take });
+            for (const take of session.takes) entries.push({ projectID: project.id, projectName: project.name, sessionID: session.id, sessionName: session.name, sessionKind: session.kind, take });
         }
     }
     return {
-        reserved: entries.filter(({ take }) => take.status === 'reserved'),
-        queued: entries.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? '')),
+        reserved: entries.filter(({ take }) => take.status === 'reserved' && (!take.groupIndex || take.groupIndex === 1)),
+        queued: entries.filter(({ take }) => take.status === 'queued' && (!take.groupIndex || take.groupIndex === 1)).sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? '')),
         capabilities: operations.generationCapabilities(),
         monthlyUsage: await operations.monthlyUsage(),
         ...await operations.navigation(), uiState: await operations.readUIState(),
@@ -178,9 +178,13 @@ export async function operationsAction({ context, params, request }: ActionFunct
             case 'createMissingFolders':
                 result = await operations.createMissingFolders(projectID); message = '足りないフォルダを作成しました。'; break;
             case 'createSession':
-                result = await operations.createSession(projectID, z.string().parse(body.name ?? ''), body.draft === undefined ? undefined : compositionSchema.parse(body.draft)); message = 'セッションを作成しました。'; break;
+                result = await operations.createSession(projectID, z.string().parse(body.name ?? ''), body.draft === undefined ? undefined : compositionSchema.parse(body.draft), z.enum(['video', 'image']).default('video').parse(body.kind)); message = 'セッションを作成しました。'; break;
             case 'renameSession':
                 result = await operations.renameSession(projectID, sessionID, z.string().parse(body.name)); message = 'セッションの名前を変更しました。'; break;
+            case 'duplicateSession':
+                result = await operations.duplicateSession(projectID, sessionID, z.string().parse(body.name)); message = 'セッションを複製しました。'; break;
+            case 'deleteSession':
+                result = await operations.deleteSession(projectID, sessionID); message = 'セッションをごみ箱に移しました。'; break;
             case 'saveDraft':
                 result = await operations.saveDraft(projectID, sessionID, compositionSchema.parse(body.draft)); message = '編集内容を保存しました。'; break;
             case 'savePromptDraft':

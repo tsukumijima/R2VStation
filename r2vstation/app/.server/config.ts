@@ -12,6 +12,12 @@ export const configSchema = z.object({
     fal: z.object({
         apiKey: z.string().default(''), baseUrl: z.string().url().default('https://queue.fal.run'),
     }).prefault({}),
+    openai: z.object({
+        apiKey: z.string().default(''), baseUrl: z.string().url().default('https://api.openai.com/v1'),
+    }).prefault({}),
+    google: z.object({
+        apiKey: z.string().default(''), baseUrl: z.string().url().default('https://generativelanguage.googleapis.com'),
+    }).prefault({}),
     runway: z.object({ userDataDir: z.string().default('data/runway-profile'), unlimitedEnabled: z.boolean().default(false) }).prefault({}),
     worker: z.object({ url: z.string().url().default('http://127.0.0.1:10601') }).prefault({}),
     budget: z.object({

@@ -8,6 +8,7 @@ export type GenerationProject = { id: string; name: string; path: string; sessio
 export type PollResult = {
     status: 'queued' | 'running' | 'succeeded' | 'failed' | 'unknown';
     videoUrl?: string; tokens?: number; error?: string;
+    imageUrls?: string[]; actualUsd?: number; usage?: Record<string, unknown>;
 };
 /** 通信の回復を待ってから、同じタスクの状態確認を再試行できるエラー。 */
 export class TransientPollError extends Error {}

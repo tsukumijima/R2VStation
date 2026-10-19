@@ -5,7 +5,7 @@ import path from 'node:path';
 import { watch, type FSWatcher } from 'chokidar';
 
 import { listProjects, listSessions, type SessionEntry } from '~/.server/catalog';
-import { identify, readJSON, recycle, resolveInside, sameFile, serialize, videoExtensions, walk, writeJSON } from '~/.server/fs';
+import { identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, videoExtensions, walk, writeJSON } from '~/.server/fs';
 import { folderSchema, sessionSchema, type FileIdentity, type Folder, type Take } from '~/.server/schema';
 
 type LocatedFile = { path: string; identity: FileIdentity; session: SessionEntry };
@@ -98,9 +98,11 @@ export class FileSync {
                     // 複製先は最初の投入時に専用の Runway セッションを作る
                     delete copy.data.runway;
                     const takeIDs = new Map(copy.data.takes.map((take) => [take.id, crypto.randomUUID()]));
+                    const groupIDs = new Map(copy.data.takes.filter((take) => take.groupID).map((take) => [take.groupID!, crypto.randomUUID()]));
                     // 複製内のテイクは元の実体と分け、コピーしたファイルの身元へ対応付ける
                     for (const take of copy.data.takes) {
                         take.id = takeIDs.get(take.id)!;
+                        if (take.groupID) take.groupID = groupIDs.get(take.groupID);
                         if (take.draftOf) take.draftOf = takeIDs.get(take.draftOf);
                         for (const key of ['file', 'tile'] as const) {
                             const file = take[key];
@@ -141,7 +143,8 @@ export class FileSync {
                         throw error;
                     }
                     for (const name of names) {
-                        if (!videoExtensions.has(path.extname(name).toLowerCase())) continue;
+                        const extension = path.extname(name).toLowerCase();
+                        if (!(session.data.kind === 'image' ? imageExtensions : videoExtensions).has(extension)) continue;
                         const filePath = await resolveInside(this.root, path.relative(this.root, path.join(subdirectory, name)));
                         if (!(await stat(filePath)).isFile()) continue;
                         const identity = await identify(filePath);
