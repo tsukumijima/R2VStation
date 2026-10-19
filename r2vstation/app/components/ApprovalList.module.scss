@@ -109,13 +109,57 @@
 
     &__prompt {
         display: -webkit-box;
-        margin-top: 2px;
+        margin-top: 6px;
         overflow: hidden;
         color: rgb(var(--text-light));
         font-size: 13px;
         line-height: 1.6;
         -webkit-box-orient: vertical;
         -webkit-line-clamp: 2;
+
+        // 全文を開いたときは、長いプロンプトでも行の中で読めるよう高さを区切ってスクロールする
+        &--open {
+            display: block;
+            max-height: 360px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            -webkit-line-clamp: none;
+        }
+    }
+
+    &__references {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 6px;
+    }
+
+    &__reference {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 2px;
+        width: 64px;
+    }
+
+    &__reference-image {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 64px;
+        height: 40px;
+        border: 1px solid rgb(var(--color-border-light));
+        border-radius: 6px;
+        background: rgb(var(--background-dark));
+        object-fit: cover;
+        color: rgb(var(--text-light));
+    }
+
+    &__reference-label {
+        color: rgb(var(--text-light));
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1.3;
     }
 
     &__unavailable {

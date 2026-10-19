@@ -35,7 +35,12 @@ export function ApprovalsScreen() {
     // 画像の組は見積もりと承認を組の先頭のテイクに持つので、2枚目以降は並べない
     const entries = [...data.reserved, ...data.queued].filter(entry => (entry.take.groupIndex ?? 1) === 1);
     // 表示名と、つながっていないエンジンの予約を承認できない理由は、サーバーの能力の表から引く
-    const items = entries.map(entry => toApprovalItem(entry.take, { projectName: entry.projectName, sessionName: entry.sessionName }, data.capabilities));
+    const items = entries.map(entry => toApprovalItem(entry.take, {
+        projectName: entry.projectName,
+        sessionName: entry.sessionName,
+        takePath: `/projects/${entry.projectID}/sessions/${entry.sessionID}/takes/${entry.take.id}`,
+        referencePaths: entry.referencePaths,
+    }, data.capabilities));
 
     /**
      * 失敗した操作の理由を出す
@@ -54,7 +59,7 @@ export function ApprovalsScreen() {
     return (
         <div className="flex h-full flex-col">
             <ScreenHeader icon="solar:checklist-minimalistic-linear" context="全作品" title="承認待ちと待ち行列" />
-            <main className="mx-auto min-h-0 w-full max-w-3xl flex-1">
+            <main className="mx-auto min-h-0 w-full max-w-5xl flex-1">
                 <ApprovalList
                     items={items}
                     budget={toMonthlyBudget(data.monthlyUsage)}

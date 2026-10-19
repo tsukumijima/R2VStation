@@ -276,8 +276,12 @@ export interface ApprovalItem {
     /** 画像の組の枚数 (動画は null) */
     imageCount: number | null;
     isDraft: boolean;
-    /** プロンプトの冒頭 (内容の要約) */
-    promptExcerpt: string;
+    /** 送るプロンプトの全文 (行では冒頭だけを出し、開くと全文を出す) */
+    prompt: string;
+    /** 送る参照 (種類ごとの番号と縮小画像) */
+    references: { label: string; kind: 'image' | 'video' | 'audio'; name: string; thumbnailUrl: string | null; isMissing: boolean }[];
+    /** そのテイクを開く URL (作品・セッションが分からないときは null) */
+    takePath: string | null;
     estimateJpy: number;
     /** どこから来た予約か */
     via: 'ui' | 'mcp';

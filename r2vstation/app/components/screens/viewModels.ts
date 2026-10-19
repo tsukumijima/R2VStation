@@ -336,7 +336,7 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
  */
 export function toApprovalItem(
     take: TakeView | (Omit<TakeView, 'isRejected'> & { isRejected?: boolean }),
-    names: { projectName: string; sessionName: string },
+    names: { projectName: string; sessionName: string; takePath?: string; referencePaths?: (string | null)[] },
     capabilities: readonly CapabilityEntry[],
 ): ApprovalItem {
     const engine = take.engine as TakeView['engine'] | undefined;
@@ -356,7 +356,23 @@ export function toApprovalItem(
         duration: engine?.duration ?? 0,
         imageCount: engine?.imageCount ?? null,
         isDraft: engine?.draft ?? false,
-        promptExcerpt: take.sentPrompt ?? '',
+        prompt: take.sentPrompt ?? '',
+        // 予約のときに固定した参照を、送る順と種類ごとの番号で並べる (プロンプトの @Image 1 などと対応する)
+        references: (() => {
+            const numbers = { image: 0, video: 0, audio: 0 };
+            return (take.sentReferences ?? []).map((reference, index) => {
+                // 画像は身元から求めた今の場所で出す (場所を渡されないときは記録したパス、見つからないときは null)
+                const currentPath = names.referencePaths === undefined ? reference.path : names.referencePaths[index] ?? null;
+                return {
+                    label: `${{ image: 'Image', video: 'Video', audio: 'Audio' }[reference.kind]} ${++numbers[reference.kind]}`,
+                    kind: reference.kind,
+                    name: (currentPath ?? reference.path).split('/').pop() ?? reference.path,
+                    thumbnailUrl: reference.kind === 'audio' || currentPath === null ? null : mediaUrl('thumbnails', currentPath),
+                    isMissing: currentPath === null,
+                };
+            });
+        })(),
+        takePath: names.takePath ?? null,
         estimateJpy: take.cost?.estimatedJpy ?? take.approval?.estimateJpy ?? 0,
         // 画面からは予約を作らないので、承認待ちは AI (MCP) からの予約、待ち行列は承認の記録どおり (Unlimited は記録なしで画面から)
         via: take.status === 'reserved' ? 'mcp' : take.approval?.via ?? 'ui',

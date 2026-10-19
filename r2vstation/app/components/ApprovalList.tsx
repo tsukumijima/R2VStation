@@ -6,6 +6,7 @@ import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import dayjs from 'dayjs';
 import { useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router';
 
 import { TwoStepButton } from '~/components/TwoStepButton';
 import { formatJpy } from '~/utils/PromptDoc';
@@ -172,9 +173,13 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
 
 
 /**
- * 予約と待ち行列の行の内容の要約
+ * 予約と待ち行列の行の内容
+ *
+ * 承認する人が何を送るのかを全部確かめられるよう、送る参照を番号付きで並べ、プロンプトは開くと全文を出す。
  */
 function ApprovalSummary({ item }: { item: ApprovalItem }) {
+    const navigate = useNavigate();
+    const isPromptOpen = useSignal(false);
     return (
         <div className={styles['approval-item__summary']}>
             <div className={styles['approval-item__title']}>
@@ -187,7 +192,51 @@ function ApprovalSummary({ item }: { item: ApprovalItem }) {
                 {item.projectName !== '' && `${item.projectName} · `}{item.engineLabel} · {item.modelLabel} · {item.resolution} · {item.ratio} · {/* 画像の組は尺の代わりに枚数を出す */}{item.imageCount !== null ? `${item.imageCount}枚` : `${item.duration}s`}
                 {item.isDraft === true && ' · Draft'} · {dayjs(item.createdAt).format('M/D HH:mm')}
             </div>
-            <p className={styles['approval-item__prompt']}>{item.promptExcerpt}</p>
+            {/* プロンプトの @Image 1 などと同じ番号で、送る参照を並べる */}
+            {item.references.length > 0 && (
+                <ul className={styles['approval-item__references']} aria-label="送る参照">
+                    {item.references.map(reference => (
+                        <li key={reference.label}>
+                            <Tooltip content={reference.isMissing === true ? `${reference.name} が見つかりません。投入すると失敗するので、取り消して参照を直してください。` : reference.name} delay={250} closeDelay={0}>
+                                <span className={styles['approval-item__reference']}>
+                                    {reference.thumbnailUrl !== null
+                                        ? <img src={reference.thumbnailUrl} alt="" loading="lazy" className={styles['approval-item__reference-image']} />
+                                        : <Icon icon={reference.isMissing === true ? 'solar:danger-triangle-linear' : 'solar:music-note-2-linear'} width="20" className={[styles['approval-item__reference-image'], reference.isMissing === true ? 'text-warning' : ''].join(' ')} />}
+                                    <span className={styles['approval-item__reference-label']}>{reference.label}</span>
+                                </span>
+                            </Tooltip>
+                        </li>
+                    ))}
+                </ul>
+            )}
+            <p className={[styles['approval-item__prompt'], isPromptOpen.value === true ? styles['approval-item__prompt--open'] : ''].join(' ')}>{item.prompt}</p>
+            <div className="mt-1 flex flex-wrap gap-1">
+                {item.prompt !== '' && (
+                    <Button
+                        size="sm"
+                        variant="light"
+                        className="h-7 px-2 text-xs text-app-light"
+                        aria-expanded={isPromptOpen.value}
+                        startContent={<Icon icon={isPromptOpen.value === true ? 'solar:alt-arrow-up-linear' : 'solar:alt-arrow-down-linear'} width="14" />}
+                        onPress={() => {
+                            isPromptOpen.value = !isPromptOpen.value;
+                        }}
+                    >
+                        {isPromptOpen.value === true ? 'プロンプトをたたむ' : 'プロンプトの全文を見る'}
+                    </Button>
+                )}
+                {item.takePath !== null && (
+                    <Button
+                        size="sm"
+                        variant="light"
+                        className="h-7 px-2 text-xs text-app-light"
+                        startContent={<Icon icon="solar:square-top-down-linear" width="14" />}
+                        onPress={() => navigate(item.takePath!)}
+                    >
+                        セッションで開く
+                    </Button>
+                )}
+            </div>
             {item.unavailableReason !== null && (
                 <p className={styles['approval-item__unavailable']}>
                     <Icon icon="solar:danger-triangle-linear" width="16" className="shrink-0" />
