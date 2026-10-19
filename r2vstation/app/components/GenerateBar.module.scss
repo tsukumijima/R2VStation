@@ -56,15 +56,19 @@
         gap: 2px;
     }
 
-    // 選べることが一目で分かるよう、枠線と薄い背景で輪郭を出す
     &__chip {
         flex-shrink: 0;
         min-width: 0;
         gap: 6px;
         padding: 0 10px;
-        border: 1px solid rgb(var(--color-border-light));
-        background-color: rgb(255 255 255 / 0.04);
         color: rgb(var(--text-light));
+
+        // 選択肢から選ぶボタンは、選べることが一目で分かるよう、枠線と薄い背景で輪郭を出す
+        // 音や Draft の切り替えは有効のときの色で状態を示すので、ここには含めない
+        &--select {
+            border: 1px solid rgb(var(--color-border-light));
+            background-color: rgb(255 255 255 / 0.04);
+        }
 
         // エンジンとモデルの名前は、1行に収まらないほど長いときだけ省略する
         // 固定の幅で切ると「Runway Unlimited」のような普通の長さの名前まで欠ける

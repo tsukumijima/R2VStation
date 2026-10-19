@@ -343,7 +343,7 @@ function SettingDropdown({ ariaLabel, icon, value, valueLabel, options, onSelect
                 <Button
                     size="md"
                     variant="light"
-                    className={[styles['generate-bar__chip'], isShrinkable === true ? styles['generate-bar__chip--shrinkable'] : ''].join(' ')}
+                    className={[styles['generate-bar__chip'], styles['generate-bar__chip--select'], isShrinkable === true ? styles['generate-bar__chip--shrinkable'] : ''].join(' ')}
                     aria-label={`${ariaLabel}: ${valueLabel ?? value}`}
                     startContent={<Icon icon={icon} width="18" />}
                     endContent={<Icon icon="solar:alt-arrow-down-linear" width="14" className="text-app-placeholder" />}
