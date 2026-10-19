@@ -498,6 +498,8 @@ export class Operations {
         const project = await this.findProject(projectID);
         const directory = await resolveInside(this.config.projectsRoot, project.path);
         const validName = name ? validateName(name) : '';
+        // 種類に合わないエンジンの下書きは、作った後に生成できないので先に断る
+        if (draft && (kind === 'image') !== isImageEngine(draft.engine)) throw new Error('セッションの種類に合うモデルを選んでください。');
         return serialize(directory, async () => {
             const baseName = dayjs().format('YYYYMMDD-HHmm') + (validName ? `_${validName}` : '');
             let sessionPath = '';
@@ -611,19 +613,24 @@ export class Operations {
      * @param sessionID セッション ID
      * @param prompt PromptDoc または @Image 1 / @Video 1 / @Audio 1 を含む全文
      * @param references 省略時は現在の参照の並び
+     * @param engine 省略時は現在の生成の設定
      * @returns 更新したセッション
      */
-    async savePromptDraft(projectID: string, sessionID: string, prompt: Composition['prompt'] | string, references?: Composition['references']): Promise<SessionView> {
+    async savePromptDraft(projectID: string, sessionID: string, prompt: Composition['prompt'] | string, references?: Composition['references'], engine?: Composition['engine']): Promise<SessionView> {
         return this.changeSession(projectID, sessionID, (session) => {
             const draft = structuredClone(session.draft);
             if (references) draft.references = compositionSchema.shape.references.parse(references);
+            if (engine) draft.engine = compositionSchema.shape.engine.parse(engine);
+            // 種類に合わないエンジンを保存すると、その下書きから生成できなくなる
+            if ((session.kind === 'image') !== isImageEngine(draft.engine)) throw new Error('セッションの種類に合うモデルを選んでください。');
             // 番号は種類ごとに数え、保存後の並べ替えにも追随する refId に変換する
             if (typeof prompt === 'string') {
                 const kinds = { Image: 'image', Video: 'video', Audio: 'audio' } as const;
                 const paragraphs = prompt.split('\n').map((line) => {
                     const inlines: Extract<Composition['prompt']['segments'][number], { type: 'text' }>['paragraphs'][number] = [];
                     let offset = 0;
-                    for (const match of line.matchAll(/@(Image|Video|Audio)\s+(\d+)\b/g)) {
+                    // AI や人が書く @Image1 のような空白なしの表記も同じ参照として読む
+                    for (const match of line.matchAll(/@(Image|Video|Audio)\s*(\d+)\b/g)) {
                         if (match.index! > offset) inlines.push({ type: 'text', text: line.slice(offset, match.index) });
                         const kind = kinds[match[1] as keyof typeof kinds];
                         const reference = draft.references.filter((item) => item.kind === kind)[Number(match[2]) - 1];

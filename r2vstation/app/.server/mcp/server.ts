@@ -63,6 +63,14 @@ export function createMcpServer(operations: Operations): McpServer {
         })), offset, limit));
     });
 
+    server.registerTool('create_session', {
+        description: '作品に新しいセッションを作ります。kind は video (動画) か image (画像) です。composition を渡すと、エンジンと参照とプロンプトを最初の下書きとして保存します。生成や課金は行いません。',
+        inputSchema: { projectID: sessionInput.projectID, name: z.string().default(''), kind: z.enum(['video', 'image']).default('video'), composition: compositionSchema.optional() },
+    }, async ({ projectID, name, kind, composition }) => {
+        const session = await operations.createSession(projectID, name, composition, kind);
+        return textResult({ message: 'セッションを作りました。', sessionID: session.id, name: session.name, kind: session.kind });
+    });
+
     server.registerTool('get_session', {
         description: '設定、PromptDoc、参照の並びと種類ごとの番号、展開した全文、テイクの状態と評価を返します。takeID で絞ると、そのテイクの送信全文と参照も返します。全文の @Image 1 / @Video 1 / @Audio 1 は種類ごとの番号です。',
         inputSchema: { ...sessionInput, takeID: z.string().uuid().optional(), status: takeSchema.in.shape.status.optional(), isRejected: z.boolean().optional(), ...pageInput },
@@ -92,10 +100,10 @@ export function createMcpServer(operations: Operations): McpServer {
     }, async ({ projectID, query, offset, limit }) => textResult(page(await operations.searchReferences(query, projectID), offset, limit)));
 
     server.registerTool('save_prompt_draft', {
-        description: 'セッションへプロンプトの下書きを保存します。prompt は PromptDoc (segments) または @Image 1 / @Video 1 / @Audio 1 を含む全文です。番号を参照の種類ごとの並びから refId に変換します。references を省略すると現在の並びを使います。生成や課金は行いません。',
-        inputSchema: { ...sessionInput, prompt: z.union([z.string(), compositionSchema.shape.prompt]), references: compositionSchema.shape.references.optional() },
-    }, async ({ projectID, sessionID, prompt, references }) => {
-        const session = await operations.savePromptDraft(projectID, sessionID, prompt, references);
+        description: 'セッションへプロンプトの下書きを保存します。prompt は PromptDoc (segments) または @Image 1 / @Video 1 / @Audio 1 を含む全文です。番号を参照の種類ごとの並びから refId に変換します。references を省略すると現在の並びを、engine (エンジン・モデル・解像度・縦横比・尺など) を省略すると現在の設定を使います。保存した下書きは人が開いている画面にそのまま反映されるので、予約の前に設定もここで揃えてください。生成や課金は行いません。',
+        inputSchema: { ...sessionInput, prompt: z.union([z.string(), compositionSchema.shape.prompt]), references: compositionSchema.shape.references.optional(), engine: compositionSchema.shape.engine.optional() },
+    }, async ({ projectID, sessionID, prompt, references, engine }) => {
+        const session = await operations.savePromptDraft(projectID, sessionID, prompt, references, engine);
         return textResult({ message: 'プロンプトの下書きを保存しました。', sessionID: session.id });
     });
 
