@@ -23,12 +23,19 @@ export const inlineSchema = z.union([
     z.object({ type: z.literal('ref'), identity: identitySchema, path: relativePathSchema }),
 ]);
 export const blockContentSchema = z.object({ paragraphs: z.array(z.array(inlineSchema)) });
+/** 定型文ブロックの書き換えの段落の要素 (文字か、身元で指す参照) */
+const blockInlineSchema = z.union([
+    z.object({ type: z.literal('text'), text: z.string() }),
+    z.object({ type: z.literal('ref'), identity: identitySchema, path: relativePathSchema }),
+]);
 export const compositionSchema = z.object({
     engine: engineSchema,
     references: z.array(referenceSchema),
     prompt: z.object({ segments: z.array(z.union([
         z.object({ type: z.literal('text'), paragraphs: z.array(z.array(inlineSchema)) }),
-        z.object({ type: z.literal('block'), blockId: z.string().uuid() }),
+        // overrides は、このプロンプトだけ書き換えた段落 (元のブロックの段落とは位置で対応させる)
+        // 書き換えの参照は定型文ブロックの中身と同じく身元で指す (画面は refId の参照をブロックの中で扱わない)
+        z.object({ type: z.literal('block'), blockId: z.string().uuid(), overrides: z.array(z.object({ index: z.number().int().nonnegative(), paragraph: z.array(blockInlineSchema) })).optional() }),
     ])) }),
 });
 export const ratingsSchema = z.object({

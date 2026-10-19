@@ -1,4 +1,5 @@
 import { sameFile } from '~/.server/fs';
+import { mergeBlockParagraphs } from '~/utils/blockOverrides';
 
 import type { Composition, PromptBlock } from '~/.server/schema';
 
@@ -21,9 +22,11 @@ export function expandPrompt(composition: Composition, blocks: PromptBlock[], fo
     const numbers = { image: 0, video: 0, audio: 0 };
     const references = composition.references.map((reference) => ({ ...reference, number: ++numbers[reference.kind] }));
     return composition.prompt.segments.map((segment) => {
-        const content = segment.type === 'text' ? segment : blocks.find((block) => block.id === segment.blockId)?.content;
-        if (!content) throw new Error('定型文ブロックが見つかりません。プロンプトを確認してください。');
-        return content.paragraphs.map((paragraph) => paragraph.map((inline) => {
+        const block = segment.type === 'block' ? blocks.find((item) => item.id === segment.blockId) : undefined;
+        if (segment.type === 'block' && !block) throw new Error('定型文ブロックが見つかりません。プロンプトを確認してください。');
+        // 定型文ブロックは、このプロンプトだけ書き換えた段落を元の中身に重ねて送る
+        const paragraphs = segment.type === 'text' ? segment.paragraphs : mergeBlockParagraphs(block!.content.paragraphs, segment.overrides);
+        return paragraphs.map((paragraph) => paragraph.map((inline) => {
             if (inline.type === 'text') return inline.text;
             let reference;
             if ('refId' in inline) reference = references.find((item) => item.refId === inline.refId);
