@@ -172,7 +172,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                             ariaLabel="品質"
                             icon="solar:magic-stick-3-linear"
                             value={value.quality}
-                            valueLabel={`品質 ${IMAGE_QUALITY_LABELS[value.quality] ?? value.quality}`}
+                            valueLabel={IMAGE_QUALITY_LABELS[value.quality] ?? value.quality}
                             options={model.qualities.map(quality => ({ key: quality, label: IMAGE_QUALITY_LABELS[quality] ?? quality }))}
                             onSelect={quality => update({ quality: quality as ImageQuality })}
                         />
