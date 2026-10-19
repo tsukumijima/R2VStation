@@ -50,6 +50,7 @@ export const takeSchema = z.object({
     }).optional(),
     queueKey: z.string().optional(),
     cost: z.object({
+        billingID: z.string().optional(),
         estimatedJpy: z.number(), credits: z.number().optional(), usd: z.number().optional(), tokens: z.number().optional(),
         fxRate: z.number(), fxDate: z.string(), actualJpy: z.number().optional(),
         fxSource: z.enum(['api', 'cache', 'default']).optional(), fxFetchedOn: z.string().optional(), note: z.string().optional(),
@@ -102,6 +103,14 @@ export type Session = z.infer<typeof sessionSchema>;
 export type Take = z.infer<typeof takeSchema>;
 export type Folder = z.infer<typeof folderSchema>;
 export type PromptBlock = z.infer<typeof blockSchema>;
+
+/** 複製・削除をまたいで、同じ生成の課金を識別する。
+ * @param take 計上するテイク
+ * @returns 提供元とジョブ ID、受付前は元のテイク ID
+ */
+export function generationBillingID(take: Take): string {
+    return take.cost?.billingID ?? JSON.stringify([take.engine?.engineId, take.job?.engineJobId ?? take.id]);
+}
 
 /** 同じ投入で作るテイクを返す。動画と手動追加は1件だけになる。
  * @param session テイクを含むセッション

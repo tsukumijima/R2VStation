@@ -85,6 +85,19 @@ try {
     const jobs = await records.readdir(path.join(directory, 'runway/jobs'));
     const target = (await Promise.all(jobs.map(async (name) => ({ name, data: JSON.parse(await readFile(path.join(directory, 'runway/jobs', name), 'utf8')) })))).find((entry) => entry.data.resultIndex === last.resultIndex);
     await assert.rejects(runway.poll(target.name.replace('.json', ''), signal), /画像の ID が一致/);
+    delete target.data.resultImagePaths;
+    await writeFile(path.join(directory, 'runway/jobs', target.name), JSON.stringify(target.data));
+    // 確定した失敗は画像が0枚でも終了し、Cancel がある再試行中だけは待つ
+    await page.locator(`#results > [data-item-index="${last.resultIndex}"] [data-output-mode="image"]`).evaluate((output) => {
+        output.querySelectorAll('img').forEach((image) => image.remove());
+        const failure = document.createElement('p'); failure.textContent = 'Generation failed'; output.append(failure);
+        const cancel = document.createElement('button'); cancel.textContent = 'Cancel'; output.append(cancel);
+    });
+    const failedTakeID = target.name.replace('.json', '');
+    assert.equal((await runway.poll(failedTakeID, signal)).status, 'running');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).evaluate((button) => button.remove());
+    const failure = await runway.poll(failedTakeID, signal);
+    assert.equal(failure.status, 'failed'); assert.match(failure.error, /Generation failed/);
     await writeFile(path.join(directory, 'results.json'), JSON.stringify(results, null, 2));
     console.log(`Runway image mock passed: ${results.length} groups; evidence: ${directory}`);
 } finally { await browser.close(); loader.unregister(); }

@@ -754,8 +754,10 @@ export class RunwayBrowser {
                     const output = row.locator('[data-output-mode="image"]');
                     const images = row.locator('img[role="button"][aria-roledescription="draggable"]');
                     const cancel = output.getByRole('button', { name: 'Cancel', exact: true });
-                    await images.first().or(cancel).or(output.getByText(/failed|error|rejected/i)).first().waitFor({ state: 'attached' });
+                    const failure = output.getByText(/failed|error|rejected/i);
+                    await images.first().or(cancel).or(failure).first().waitFor({ state: 'attached' });
                     if (await cancel.count()) return { status: 'running' };
+                    if (await failure.count()) return { status: 'failed', error: await failure.first().innerText() };
                     const paths = await this.imageResultPaths(row);
                     if (paths.length !== job.imageCount) throw new TransientPollError('Runway の完成画像を読み込み中です。同じ結果を再確認します。');
                     if (!job.resultImagePaths && !await this.resultOnPage(page, { ...job, state: 'attempted' })) throw new Error('完成画像の入力を再確認できません。');

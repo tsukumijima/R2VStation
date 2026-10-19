@@ -67,6 +67,7 @@ try {
         const take = { id: randomUUID(), engine: { ...engine, engineId, model: engineId === 'fal' ? engine.model : 'seedance-2.5' }, status: 'completed', cost: { estimatedJpy: 600 }, job: { completedAt: new Date().toISOString() } };
         const operations = Object.create(Operations.prototype);
         operations.config = { budget: { monthlyLimitJpy: 1000 } };
+        operations.dataDirectory = path.join(directory, 'budget-data');
         operations.listGenerationTakes = async () => [{ take }];
         assert.equal((await operations.monthlyUsage()).committedJpy, 600);
         await assert.rejects(operations.checkGenerationBudget(600, 600, true), /上限/);

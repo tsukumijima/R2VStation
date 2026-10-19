@@ -6,6 +6,7 @@ import dayjs from 'dayjs';
 import sharp from 'sharp';
 import { z } from 'zod';
 
+import { deletedBudgetSchema, generationBudgetEntry, mergeBudgetEntries, readDeletedBudget } from '~/.server/budget';
 import { listProjects, listSessions, projectFolders, projectSubfolders, type ProjectEntry, type SessionEntry } from '~/.server/catalog';
 import { capabilities, engineCapabilities, isImageEngine } from '~/.server/engines/capabilities';
 import { FalAdapter } from '~/.server/engines/fal';
@@ -102,15 +103,18 @@ export class Operations {
     async monthlyUsage(excludedTakeID?: string) {
         let actualJpy = 0;
         let committedJpy = 0;
+        const entries = await readDeletedBudget(path.join(this.dataDirectory, 'budget/deleted.json'));
         for (const { take } of await this.listGenerationTakes()) {
-            if (!take.cost || take.id === excludedTakeID) continue;
-            const chargedAt = take.job?.completedAt ?? take.job?.submittedAt ?? take.createdAt;
-            if (dayjs(chargedAt).isSame(dayjs(), 'month')) actualJpy += take.cost.actualJpy ?? 0;
+            if (take.id === excludedTakeID) continue;
+            const entry = generationBudgetEntry(take);
+            if (entry) entries.push(entry);
+        }
+        for (const entry of mergeBudgetEntries(entries)) {
+            const isCurrentMonth = dayjs(entry.chargedAt).isSame(dayjs(), 'month');
+            if (isCurrentMonth) actualJpy += entry.actualJpy ?? 0;
             // 月をまたいだ未完了分も、今後発生する支出として含める
-            const isUnconfirmedPoll = take.status === 'failed' && take.job?.error?.step === 'poll';
             // 実績額を取得できない課金エンジンも、完了分は当月の見積もりとして予算に残す
-            const isUnsettled = take.engine && capabilities(take.engine).isBillable && take.job?.completedAt && dayjs(chargedAt).isSame(dayjs(), 'month');
-            if ((['queued', 'submitting', 'generating'].includes(take.status) || isUnconfirmedPoll || isUnsettled) && take.cost.actualJpy === undefined) committedJpy += take.cost.estimatedJpy;
+            if ((entry.isPending || (entry.isUnsettled && isCurrentMonth)) && entry.actualJpy === undefined) committedJpy += entry.estimatedJpy;
         }
         return { actualJpy, committedJpy, monthlyLimitJpy: this.config.budget.monthlyLimitJpy };
     }
@@ -571,13 +575,23 @@ export class Operations {
     async deleteSession(projectID: string, sessionID: string): Promise<void> {
         const project = await this.findProject(projectID);
         const directory = await resolveInside(this.config.projectsRoot, project.path);
-        await serialize(directory, async () => {
+        await serialize(path.join(this.config.projectsRoot, '.generation-budget'), () => serialize(directory, async () => {
             const entry = await this.findSession(directory, sessionID);
             // 投入済みの履歴と予算は、完了か受付の確認が済むまで保持する
             if (entry.data.takes.some((take) => ['submitting', 'generating'].includes(take.status))) throw new Error('生成中か受付を確認中です。処理が終わってからセッションを削除してください。');
+            // ごみ箱へ移す前に、課金済みと完了確認待ちの計上を作品フォルダの外へ残す
+            const ledgerPath = path.join(this.dataDirectory, 'budget/deleted.json');
+            await serialize(ledgerPath, async () => {
+                const entries = await readDeletedBudget(ledgerPath);
+                for (const take of entry.data.takes) {
+                    const record = generationBudgetEntry(take);
+                    if (record && (record.actualJpy !== undefined || record.isUnsettled || (record.isPending && take.status !== 'queued'))) entries.push(record);
+                }
+                await writeJSON(ledgerPath, deletedBudgetSchema, { entries: mergeBudgetEntries(entries) });
+            });
             await this.media.release(entry.path);
             await recycle([entry.path]);
-        });
+        }));
         this.sync.notify();
     }
 

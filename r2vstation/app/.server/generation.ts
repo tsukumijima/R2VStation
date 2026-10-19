@@ -327,9 +327,12 @@ export class GenerationRunner {
                         message: error instanceof Error ? error.message : String(error),
                         screenshot: error instanceof RunwayError ? error.screenshot : undefined,
                     } };
+                    const status = target.status;
+                    const job = target.job;
                     for (const member of generationGroup(data, target)) {
-                        if (member.file && member.status === 'completed') continue;
-                        member.status = target.status; member.job = target.job;
+                        // 組の途中まで保存した画像は、後続の取り込みが失敗しても評価できる状態にする
+                        if (member.file) { member.status = 'completed'; delete member.queueKey; continue; }
+                        member.status = status; member.job = job;
                     }
                 });
             }

@@ -99,7 +99,7 @@ try {
             assert.ok(Math.abs(group[0].cost.actualJpy - expectedActualUsd * 150) < 1e-8);
             const promptTokens = Math.ceil('A landscape study.'.length / 3);
             const expectedEstimateUsd = isOpenAI ? 0.041 * 3686400 / 1572864 * imageCount + (promptTokens * 5 + referenceCount * 1000 * 8) / 1_000_000 :
-                imageCount * ((isLite ? 0.0336 : 0.0504) + (promptTokens + referenceCount * 1120) * (isLite ? 0.25 : 1.5) / 1_000_000);
+                imageCount * ((isLite ? 0.0336 : 0.0504) + (promptTokens + referenceCount * 1120) * (isLite ? 0.25 : 1.5) / 1_000_000 + (isLite ? 0 : 1000 * 7.5 / 1_000_000));
             assert.equal(take.cost.estimatedJpy, Math.ceil(expectedEstimateUsd * 150));
             assert.ok(group.slice(1).every((item) => !item.cost));
             for (const item of group) {

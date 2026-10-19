@@ -6,7 +6,7 @@ import { watch, type FSWatcher } from 'chokidar';
 
 import { listProjects, listSessions, type SessionEntry } from '~/.server/catalog';
 import { identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, videoExtensions, walk, writeJSON } from '~/.server/fs';
-import { folderSchema, sessionSchema, type FileIdentity, type Folder, type Take } from '~/.server/schema';
+import { folderSchema, generationBillingID, sessionSchema, type FileIdentity, type Folder, type Take } from '~/.server/schema';
 
 type LocatedFile = { path: string; identity: FileIdentity; session: SessionEntry };
 
@@ -101,6 +101,8 @@ export class FileSync {
                     const groupIDs = new Map(copy.data.takes.filter((take) => take.groupID).map((take) => [take.groupID!, crypto.randomUUID()]));
                     // 複製内のテイクは元の実体と分け、コピーしたファイルの身元へ対応付ける
                     for (const take of copy.data.takes) {
+                        // テイク ID を付け直しても、元の生成への計上は同じ識別子でまとめる
+                        if (take.cost) take.cost.billingID = generationBillingID(take);
                         take.id = takeIDs.get(take.id)!;
                         if (take.groupID) take.groupID = groupIDs.get(take.groupID);
                         if (take.draftOf) take.draftOf = takeIDs.get(take.draftOf);
