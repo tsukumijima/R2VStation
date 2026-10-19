@@ -178,8 +178,9 @@ export class ReferenceDelivery {
                 if (signal.aborted) onAbort();
             }).finally(() => signal.removeEventListener('abort', onAbort));
             // 新しいホスト名が名前解決でき、登録した参照を配信できるところまで待つ
-            // 割り当て直後から短い間隔で問い合わせると「存在しない」という応答が DNS に残り続けて解決が遅れるので、最初に10秒待ってから3秒おきに確かめる
-            const deadline = Date.now() + 60000;
+            // 新しいホスト名が公開の DNS で引けるまでの時間は Cloudflare の状況で数秒から2分ほどまで変わるので、最大3分待つ
+            // 割り当て直後から短い間隔で問い合わせると「存在しない」という応答が DNS に残って解決が遅れるので、最初に10秒待ってから問い合わせる
+            const deadline = Date.now() + 180000;
             let isReady = false;
             let failure: unknown;
             await delay(10000, undefined, { signal });
@@ -189,7 +190,7 @@ export class ReferenceDelivery {
                     if (response.ok) { isReady = true; break; }
                     failure = new Error(`Reference delivery returned ${response.status}`);
                 } catch (error) { signal.throwIfAborted(); failure = error; }
-                await delay(3000, undefined, { signal });
+                await delay(5000, undefined, { signal });
             }
             if (!isReady) throw new Error(`参照動画の公開 URL に接続できませんでした。${String(failure)}`);
             console.log(`Reference tunnel started: ${child.pid}`);
