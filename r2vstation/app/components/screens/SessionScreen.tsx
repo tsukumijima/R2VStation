@@ -827,6 +827,7 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
 
     const takePane = (
         <TakePanel
+            sessionId={session.id}
             kind={session.kind}
             takes={takes}
             currentTakeId={currentTakeId.value}

@@ -1,4 +1,4 @@
-import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Input, Kbd, Modal, ModalBody, ModalContent, ModalHeader, Tooltip } from '@heroui/react';
+import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownSection, DropdownTrigger, Input, Kbd, Modal, ModalBody, ModalContent, ModalHeader, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useComputed, useSignal, useSignalEffect } from '@preact/signals-react';
 import dayjs from 'dayjs';
@@ -8,6 +8,7 @@ import { ContextMenu } from '~/components/ContextMenu';
 import { IMAGE_QUALITY_LABELS, formatTakeName } from '~/components/GenerateViewModels';
 import { TwoStepButton } from '~/components/TwoStepButton';
 import { useLongPress } from '~/hooks/useLongPress';
+import { DEFAULT_TAKE_FILTER, setTakeFilter, takeFilters } from '~/stores/takeFilter';
 import EntryListSelection from '~/utils/EntryListSelection';
 import { formatJpy } from '~/utils/PromptDoc';
 
@@ -15,6 +16,7 @@ import styles from './TakePanel.module.scss';
 
 import type { ContextMenuItem, ContextMenuPosition } from '~/components/ContextMenu';
 import type { FinalizeOption, RatingAxis, RatingValue, SessionKind, TakeItem } from '~/components/GenerateViewModels';
+import type { RejectionFilter } from '~/stores/takeFilter';
 import type { IEntryListSelectionResult } from '~/utils/EntryListSelection';
 
 
@@ -24,6 +26,16 @@ const RATING_LABELS: Record<RatingValue, string> = {
     2: '使える',
     3: '本命',
 };
+
+/** 採否の絞り込みの選択肢 */
+const REJECTION_FILTERS: { key: RejectionFilter; label: string }[] = [
+    { key: 'all', label: 'すべて' },
+    { key: 'adopted', label: '採用だけ' },
+    { key: 'rejected', label: '不採用だけ' },
+];
+
+/** モデルの絞り込みで、手で追加したテイク (生成の記録がない) をまとめる名前 */
+const MANUAL_MODEL_LABEL = '手で追加したテイク';
 
 /** メモを保存するまでの待ち時間 (ミリ秒) */
 const MEMO_SAVE_DEBOUNCE_MS = 600;
@@ -59,6 +71,8 @@ const IMAGE_KEYBOARD_SHORTCUTS: { keys: string[]; description: string }[] = [
 ];
 
 interface TakePanelProps {
+    /** セッションの ID (絞り込みをセッションごとに覚える) */
+    sessionId: string;
     /** セッションの種類。画像は組ごとに並べ、選んだ組を分割して大きく見る */
     kind: SessionKind;
     /** セッションのテイク (生成中・待ち行列・承認待ち・失敗を含む) */
@@ -120,12 +134,24 @@ function isShortcutTarget(target: EventTarget | null): boolean {
 
 
 /**
+ * 絞り込みで使うモデルの名前 (手で追加したテイクはまとめて1つの名前にする)
+ *
+ * @param take 対象のテイク
+ * @returns 絞り込みの項目の名前
+ */
+function filterModelLabel(take: TakeItem): string {
+    return take.modelLabel === '' ? MANUAL_MODEL_LABEL : take.modelLabel;
+}
+
+
+/**
  * テイクの面: 選んだテイクの大きなプレビュー、評価と操作、番号付きのテイクの列
  *
  * 選択は Finder と同じモデル (EntryListSelection) で、複数選択中の評価と不採用は選択の全件にかかる。
  * キーボード: 映像 1/2/3、音声 Shift+1/2/3、同じキーで外す、X で不採用、←→ で前後、T でプレイヤーとタイルの切り替え、Ctrl+Z で取り消し、? でキー一覧。
  */
 export function TakePanel({
+    sessionId,
     kind,
     takes,
     currentTakeId,
@@ -149,7 +175,9 @@ export function TakePanel({
     // 画像のセッションで、選んだ組を分割で見るか、選んだ1枚を大きく見るか
     const imageView = useSignal<'group' | 'single'>('group');
     const isImage = kind === 'image';
-    const isRejectedShown = useSignal(true);
+    // 絞り込みはタブを切り替えても残すため、セッションごとにストアへ置く
+    const sessionIdSignal = useSignal(sessionId);
+    const filter = useComputed(() => takeFilters.value.get(sessionIdSignal.value) ?? DEFAULT_TAKE_FILTER);
     const isHelpOpen = useSignal(false);
     const isSentPromptOpen = useSignal(false);
     const menu = useSignal<{ takeId: string; position: ContextMenuPosition } | null>(null);
@@ -160,6 +188,10 @@ export function TakePanel({
         takesSignal.value = takes;
     }, [takes, takesSignal]);
 
+    useEffect(() => {
+        sessionIdSignal.value = sessionId;
+    }, [sessionId, sessionIdSignal]);
+
     // URL のテイクが外から変わったら、その1件を選んだ状態にそろえる
     useEffect(() => {
         currentId.value = currentTakeId;
@@ -168,12 +200,32 @@ export function TakePanel({
         }
     }, [currentTakeId, currentId, selectedIds]);
 
-    // 一覧に見せるテイク (不採用を隠す切り替えを反映し、番号の順に並べる。画像の組の中は a〜d の順)
+    // セッションで使ったモデルと件数 (絞り込みの選択肢。多い順)
+    const modelCounts = useComputed(() => {
+        const counts = new Map<string, number>();
+        for (const take of takesSignal.value) {
+            counts.set(filterModelLabel(take), (counts.get(filterModelLabel(take)) ?? 0) + 1);
+        }
+        return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    });
+    const isFiltered = useComputed(() => filter.value.rejection !== 'all' || filter.value.models.size > 0);
+
+    // 一覧に見せるテイク (採否とモデルの絞り込みを反映し、番号の順に並べる。画像の組の中は a〜d の順)
     // 別のセッションから同じ番号の組が移ってきても組が交互にならないよう、番号の次に組で並べる
     const visibleTakes = useComputed(() => takesSignal.value
-        .filter(take => isRejectedShown.value === true || take.isRejected === false)
+        .filter(take => filter.value.rejection === 'all' || take.isRejected === (filter.value.rejection === 'rejected'))
+        .filter(take => filter.value.models.size === 0 || filter.value.models.has(filterModelLabel(take)))
         .sort((a, b) => a.number - b.number || (a.groupId ?? '').localeCompare(b.groupId ?? '') || (a.groupIndex ?? 0) - (b.groupIndex ?? 0)));
     const visibleIds = useComputed(() => visibleTakes.value.map(take => take.takeId));
+
+    // 絞り込みで隠れたテイクは選択から外す (見えないテイクに評価や不採用が効かないようにする)
+    useSignalEffect(() => {
+        const visible = new Set(visibleIds.value);
+        const selected = selectedIds.peek();
+        if ([...selected].some(id => visible.has(id) === false)) {
+            selectedIds.value = new Set([...selected].filter(id => visible.has(id)));
+        }
+    });
     const currentTake = useComputed(() => takesSignal.value.find(take => take.takeId === currentId.value) ?? null);
 
     // 生成中のテイクがある間だけ、経過時間を1秒ごとに進める
@@ -373,6 +425,7 @@ export function TakePanel({
     const list = isImage === true ? (
         <ImageGroupGrid
             takes={visibleTakes.value}
+            isFiltered={isFiltered.value}
             selectedIds={selectedIds.value}
             currentId={currentId.value}
             layout={layout}
@@ -387,6 +440,7 @@ export function TakePanel({
     ) : (
         <TakeList
             takes={visibleTakes.value}
+            isFiltered={isFiltered.value}
             selectedIds={selectedIds.value}
             currentId={currentId.value}
             mode={listMode.value}
@@ -419,22 +473,89 @@ export function TakePanel({
                     </Button>
                 </Tooltip>
             )}
-            {/* 細い列でも1行に収まるよう、目のアイコンと短い文言の切り替えにする */}
-            <Tooltip content={isRejectedShown.value === true ? '不採用のテイクも一覧に出しています。押すと隠します' : '不採用のテイクを隠しています。押すと一覧に出します'}>
-                <Button
-                    size="sm"
-                    variant={isRejectedShown.value === true ? 'flat' : 'light'}
-                    aria-pressed={isRejectedShown.value}
-                    aria-label="不採用も表示"
-                    className="min-w-0 shrink-0 gap-1 px-2 text-xs text-app-light"
-                    startContent={<Icon icon={isRejectedShown.value === true ? 'solar:eye-linear' : 'solar:eye-closed-linear'} width="16" />}
-                    onPress={() => {
-                        isRejectedShown.value = !isRejectedShown.value;
+            {/* 採否とモデルで絞り込む */}
+            <Dropdown placement="bottom-end">
+                <Tooltip
+                    isDisabled={isFiltered.value === false}
+                    content={[
+                        filter.value.rejection !== 'all' ? REJECTION_FILTERS.find(item => item.key === filter.value.rejection)?.label : null,
+                        filter.value.models.size > 0 ? [...filter.value.models].join('・') : null,
+                    ].filter(label => label !== null).join(' / ') + ' に絞り込んでいます'}
+                >
+                    {/* ツールチップとメニューの両方を受けられるように包む */}
+                    <div className="min-w-0 shrink">
+                        <DropdownTrigger>
+                            <Button
+                                size="sm"
+                                variant={isFiltered.value === true ? 'flat' : 'light'}
+                                color={isFiltered.value === true ? 'primary' : 'default'}
+                                aria-label="テイクを絞り込む"
+                                className="w-full min-w-0 gap-1 px-2 text-xs"
+                                startContent={<Icon icon="solar:filter-linear" width="16" className="shrink-0" />}
+                            >
+                                {/* 細い列でも切れないよう、採否と選んだモデルの数だけを短く出す */}
+                                <span className="truncate">
+                                    {isFiltered.value === true
+                                        ? [
+                                            filter.value.rejection === 'adopted' ? '採用' : filter.value.rejection === 'rejected' ? '不採用' : null,
+                                            filter.value.models.size > 0 ? `${filter.value.models.size} モデル` : null,
+                                        ].filter(label => label !== null).join('・')
+                                        : '絞り込み'}
+                                </span>
+                            </Button>
+                        </DropdownTrigger>
+                    </div>
+                </Tooltip>
+                <DropdownMenu
+                    aria-label="テイクの絞り込み"
+                    closeOnSelect={false}
+                    onAction={(key) => {
+                        const value = String(key);
+                        if (value.startsWith('rejection:')) {
+                            setTakeFilter(sessionId, { ...filter.value, rejection: value.slice('rejection:'.length) as RejectionFilter });
+                        } else if (value === 'model-all') {
+                            setTakeFilter(sessionId, { ...filter.value, models: new Set() });
+                        } else if (value.startsWith('model:')) {
+                            // モデルは複数選べる。選んだものをもう一度押すと外す
+                            const label = value.slice('model:'.length);
+                            const next = new Set(filter.value.models);
+                            if (next.has(label) === true) {
+                                next.delete(label);
+                            } else {
+                                next.add(label);
+                            }
+                            setTakeFilter(sessionId, { ...filter.value, models: next });
+                        }
                     }}
                 >
-                    不採用
-                </Button>
-            </Tooltip>
+                    <DropdownSection title="採否" showDivider>
+                        {REJECTION_FILTERS.map(item => (
+                            <DropdownItem
+                                key={`rejection:${item.key}`}
+                                endContent={filter.value.rejection === item.key ? <Icon icon="solar:check-read-linear" width="16" /> : undefined}
+                            >
+                                {item.label}
+                            </DropdownItem>
+                        ))}
+                    </DropdownSection>
+                    <DropdownSection title="モデル">
+                        {[
+                            <DropdownItem key="model-all" endContent={filter.value.models.size === 0 ? <Icon icon="solar:check-read-linear" width="16" /> : undefined}>
+                                すべてのモデル
+                            </DropdownItem>,
+                            ...modelCounts.value.map(([label, count]) => (
+                                <DropdownItem
+                                    key={`model:${label}`}
+                                    description={`${count} 件`}
+                                    endContent={filter.value.models.has(label) === true ? <Icon icon="solar:check-read-linear" width="16" /> : undefined}
+                                >
+                                    {label}
+                                </DropdownItem>
+                            )),
+                        ]}
+                    </DropdownSection>
+                </DropdownMenu>
+            </Dropdown>
         </div>
     );
 
@@ -885,6 +1006,8 @@ function ImageStageContent({ take, now }: { take: TakeItem; now: number }) {
 
 interface ImageGroupGridProps {
     takes: TakeItem[];
+    /** 絞り込みで隠れているテイクがあるか (空のときの文言を変える) */
+    isFiltered: boolean;
     selectedIds: ReadonlySet<string>;
     currentId: string | null;
     layout: 'desktop' | 'mobile';
@@ -898,7 +1021,7 @@ interface ImageGroupGridProps {
 /**
  * 画像の組の一覧 (組ごとの縮小画像の格子)。選択は組の中の1枚ずつで、動画のテイクの一覧と同じ操作で選ぶ
  */
-function ImageGroupGrid({ takes, selectedIds, currentId, layout, now, listRef, onItemClick, onBackgroundClick, onOpenMenu }: ImageGroupGridProps) {
+function ImageGroupGrid({ takes, isFiltered, selectedIds, currentId, layout, now, listRef, onItemClick, onBackgroundClick, onOpenMenu }: ImageGroupGridProps) {
     const groups = groupImageTakes(takes);
     return (
         <div
@@ -909,7 +1032,7 @@ function ImageGroupGrid({ takes, selectedIds, currentId, layout, now, listRef, o
             aria-label="画像"
             onClick={onBackgroundClick}
         >
-            {groups.length === 0 && <p className={styles['take-list__empty']}>まだ画像はありません。生成するとここに組ごとに並びます。</p>}
+            {groups.length === 0 && <p className={styles['take-list__empty']}>{isFiltered === true ? '絞り込みに合う画像はありません。上の絞り込みで条件を変えられます。' : 'まだ画像はありません。生成するとここに組ごとに並びます。'}</p>}
             {groups.map((group) => {
                 const lead = group[0];
                 // 不採用を隠している間も組の形を保つため、隠した画像の場所は空けておく
@@ -1199,6 +1322,8 @@ function TakeActions({
 
 interface TakeListProps {
     takes: TakeItem[];
+    /** 絞り込みで隠れているテイクがあるか (空のときの文言を変える) */
+    isFiltered: boolean;
     selectedIds: ReadonlySet<string>;
     currentId: string | null;
     mode: 'thumbnail' | 'tile';
@@ -1214,7 +1339,7 @@ interface TakeListProps {
 /**
  * 番号付きのテイクの縦の列 (サムネイルかタイル画像の並び)
  */
-function TakeList({ takes, selectedIds, currentId, mode, layout, now, listRef, onItemClick, onBackgroundClick, onOpenMenu }: TakeListProps) {
+function TakeList({ takes, isFiltered, selectedIds, currentId, mode, layout, now, listRef, onItemClick, onBackgroundClick, onOpenMenu }: TakeListProps) {
     return (
         <div
             ref={listRef}
@@ -1224,7 +1349,7 @@ function TakeList({ takes, selectedIds, currentId, mode, layout, now, listRef, o
             aria-label="テイク"
             onClick={onBackgroundClick}
         >
-            {takes.length === 0 && <p className={styles['take-list__empty']}>まだテイクはありません。生成するとここに並びます。</p>}
+            {takes.length === 0 && <p className={styles['take-list__empty']}>{isFiltered === true ? '絞り込みに合うテイクはありません。上の絞り込みで条件を変えられます。' : 'まだテイクはありません。生成するとここに並びます。'}</p>}
             {takes.map(take => (
                 <TakeListItem
                     key={take.takeId}
