@@ -118,8 +118,11 @@ export function estimateCost(engine: EngineSettings, videoSeconds: number, image
             if (width * height > 2560 * 1440) notes.push('2560×1440 を超えるサイズは実験的です。');
         } else if (engine.engineId === 'google') {
             const isLite = engine.model === 'gemini-3.1-flash-lite-image';
-            usd = (({ '1K': 0.0336, '2K': 0.0504, '4K': 0.113 }[engine.resolution] ?? 0) + (referenceTokens + imageCount * 1120) * (isLite ? 0.25 : 1.5) / 1_000_000) * count;
-            notes.push('入力トークンは本文の文字数と参照画像から概算しています。完了後に使用量から更新します。');
+            // 2.1 は画像のほかに思考のトークンも $7.50/1M で課金されるので、実際の生成で見た約1,000トークンを足しておく
+            // https://ai.google.dev/gemini-api/docs/pricing
+            const thinkingUsd = isLite ? 0 : 1000 * 7.5 / 1_000_000;
+            usd = (({ '1K': 0.0336, '2K': 0.0504, '4K': 0.113 }[engine.resolution] ?? 0) + (referenceTokens + imageCount * 1120) * (isLite ? 0.25 : 1.5) / 1_000_000 + thinkingUsd) * count;
+            notes.push(isLite ? '入力トークンは本文の文字数と参照画像から概算しています。完了後に使用量から更新します。' : '入力トークンは本文の文字数と参照画像から、思考のトークンは約1,000トークンとして概算しています。完了後に使用量から更新します。');
         } else if (engine.engineId === 'runway-credits') {
             const isGPT = engine.model.startsWith('gpt-');
             const unit = isGPT ? (engine.resolution === '4K' ? 11 : 5) : engine.model === 'gemini-3.1-flash-lite-image' ? 4 : ({ '1K': 4, '2K': 6, '4K': 12 }[engine.resolution] ?? 0);
