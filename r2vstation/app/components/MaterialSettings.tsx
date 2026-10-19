@@ -177,6 +177,8 @@ function SettingField({ field, value, onChange }: { field: Field; value: string 
         return (
             <Select
                 size="sm"
+                variant="bordered"
+                classNames={{ trigger: 'border-1 border-app-light' }}
                 label={field.label}
                 selectedKeys={new Set([String(value)])}
                 disallowEmptySelection

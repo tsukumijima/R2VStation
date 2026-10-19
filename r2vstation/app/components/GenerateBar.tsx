@@ -226,7 +226,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                     ) : model.supportsAudio === true && (
                         <Tooltip content={value.generateAudio === true ? '音も生成します。押すと映像だけにします' : '映像だけを生成します。押すと音も生成します'}>
                             <Button
-                                size="sm"
+                                size="md"
                                 variant={value.generateAudio === true ? 'flat' : 'light'}
                                 color={value.generateAudio === true ? 'primary' : 'default'}
                                 className={styles['generate-bar__chip']}
@@ -241,7 +241,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                     {model.supportsDraft === true && (
                         <Tooltip content={value.draft === true ? '安く速い下書きで生成します。良いテイクだけを後で本生成します' : '最初から本生成します。押すと下書き (Draft) にします'}>
                             <Button
-                                size="sm"
+                                size="md"
                                 variant={value.draft === true ? 'flat' : 'light'}
                                 color={value.draft === true ? 'primary' : 'default'}
                                 className={styles['generate-bar__chip']}
@@ -341,7 +341,7 @@ function SettingDropdown({ ariaLabel, icon, value, valueLabel, options, onSelect
         <Dropdown placement="top-start" classNames={{ content: 'max-w-[calc(100vw-32px)]' }}>
             <DropdownTrigger>
                 <Button
-                    size="sm"
+                    size="md"
                     variant="light"
                     className={[styles['generate-bar__chip'], isShrinkable === true ? styles['generate-bar__chip--shrinkable'] : ''].join(' ')}
                     aria-label={`${ariaLabel}: ${valueLabel ?? value}`}

@@ -400,6 +400,8 @@ export function MaterialsScreen() {
                     {tool === 'matanyone2' && (
                         <Select
                             size="sm"
+                            variant="bordered"
+                            classNames={{ trigger: 'border-1 border-app-light' }}
                             label="初期マスク (任意)"
                             selectedKeys={new Set([initialCutoutPath.value === '' ? '__auto' : initialCutoutPath.value])}
                             disallowEmptySelection

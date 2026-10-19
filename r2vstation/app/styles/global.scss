@@ -122,6 +122,11 @@ input {
     font: inherit;
 }
 
+// HeroUI のメニューと選択肢の一覧は影だけでは暗い背景に溶けるので、枠線で輪郭を出す
+[data-slot='base'][data-placement] > [data-slot='content'] {
+    border: 1px solid rgb(var(--color-border-light));
+}
+
 .scrollbar-thin {
     scrollbar-width: thin;
     scrollbar-color: rgb(var(--color-border-light)) transparent;
