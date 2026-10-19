@@ -1,11 +1,14 @@
 import { z } from 'zod';
 
+import { locateReference } from '~/.server/engines/references';
 import { blockContentSchema, compositionSchema, ratingChangeSchema } from '~/.server/schema';
 import { uiStateChangeSchema } from '~/.server/ui-state';
 import { workerOptionsSchema } from '~/.server/worker';
 import { backgroundServicesContext } from '~/context';
 
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
+import type { ReferenceSearch } from '~/.server/engines/references';
+import type { Composition } from '~/.server/schema';
 
 /** loader・action の失敗を画面から読める応答へ変える。
  * @param operation リクエストの処理
@@ -114,9 +117,25 @@ export async function approvalsLoader({ context }: LoaderFunctionArgs) {
             for (const take of session.takes) entries.push({ projectID: project.id, projectName: project.name, sessionID: session.id, sessionName: session.name, sessionKind: session.kind, take });
         }
     }
+    // 承認する人が見る参照の画像は、投入のときと同じ身元の判定で今の場所から出す (記録したパスに別のファイルが置かれても取り違えない)
+    const referenceSearch: ReferenceSearch = { paths: new Map() };
+    const withReferencePaths = async <T extends { take: { sentReferences?: Composition['references']; engine?: { engineId: string } } }>(entry: T) => {
+        const referencePaths: (string | null)[] = [];
+        for (const reference of entry.take.sentReferences ?? []) {
+            try {
+                const located = await locateReference(operations.config.projectsRoot, reference, { ...referenceSearch, canRefreshContent: entry.take.engine?.engineId.startsWith('runway-') ?? false });
+                referencePaths.push(located.reference.path);
+            } catch {
+                referencePaths.push(null);
+            }
+        }
+        return { ...entry, referencePaths };
+    };
+    const pending = entries.filter(({ take }) => (take.status === 'reserved' || take.status === 'queued') && (!take.groupIndex || take.groupIndex === 1));
+    const resolved = await Promise.all(pending.map(withReferencePaths));
     return {
-        reserved: entries.filter(({ take }) => take.status === 'reserved' && (!take.groupIndex || take.groupIndex === 1)),
-        queued: entries.filter(({ take }) => take.status === 'queued' && (!take.groupIndex || take.groupIndex === 1)).sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? '')),
+        reserved: resolved.filter(({ take }) => take.status === 'reserved'),
+        queued: resolved.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? '')),
         capabilities: operations.generationCapabilities(),
         monthlyUsage: await operations.monthlyUsage(),
         ...await operations.navigation(), uiState: await operations.readUIState(),
