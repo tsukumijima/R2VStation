@@ -169,9 +169,10 @@ export function TakePanel({
     }, [currentTakeId, currentId, selectedIds]);
 
     // 一覧に見せるテイク (不採用を隠す切り替えを反映し、番号の順に並べる。画像の組の中は a〜d の順)
+    // 別のセッションから同じ番号の組が移ってきても組が交互にならないよう、番号の次に組で並べる
     const visibleTakes = useComputed(() => takesSignal.value
         .filter(take => isRejectedShown.value === true || take.isRejected === false)
-        .sort((a, b) => a.number - b.number || (a.groupIndex ?? 0) - (b.groupIndex ?? 0)));
+        .sort((a, b) => a.number - b.number || (a.groupId ?? '').localeCompare(b.groupId ?? '') || (a.groupIndex ?? 0) - (b.groupIndex ?? 0)));
     const visibleIds = useComputed(() => visibleTakes.value.map(take => take.takeId));
     const currentTake = useComputed(() => takesSignal.value.find(take => take.takeId === currentId.value) ?? null);
 
@@ -795,13 +796,18 @@ function toAspectRatio(ratio: string): number {
  */
 function groupImageTakes(takes: readonly TakeItem[]): TakeItem[][] {
     const groups: TakeItem[][] = [];
+    const byGroupId = new Map<string, TakeItem[]>();
     for (const take of takes) {
-        const last = groups.at(-1);
-        // 同じ組の画像は並びの上で隣り合うので、直前の組と同じなら加える
-        if (last !== undefined && take.groupId !== null && last[0].groupId === take.groupId) {
-            last.push(take);
-        } else {
-            groups.push([take]);
+        // 並びの上で離れていても、同じ組の画像は最初に現れた組へ加える
+        const group = take.groupId !== null ? byGroupId.get(take.groupId) : undefined;
+        if (group !== undefined) {
+            group.push(take);
+            continue;
+        }
+        const created = [take];
+        groups.push(created);
+        if (take.groupId !== null) {
+            byGroupId.set(take.groupId, created);
         }
     }
     return groups;
