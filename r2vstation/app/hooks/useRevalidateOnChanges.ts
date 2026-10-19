@@ -16,9 +16,15 @@ const REVALIDATE_DEBOUNCE_MS = 250;
 export function useRevalidateOnChanges(): void {
     const revalidator = useRevalidator();
     const revalidatorRef = useRef(revalidator);
+    // 読み直しの最中に届いた通知 (その読み直しより後の変化を含むので、終わったらもう1回読む)
+    const isPendingRef = useRef(false);
 
     useEffect(() => {
         revalidatorRef.current = revalidator;
+        if (revalidator.state === 'idle' && isPendingRef.current === true) {
+            isPendingRef.current = false;
+            void revalidator.revalidate();
+        }
     }, [revalidator]);
 
     useEffect(() => {
@@ -33,6 +39,8 @@ export function useRevalidateOnChanges(): void {
                 timer = null;
                 if (revalidatorRef.current.state === 'idle') {
                     void revalidatorRef.current.revalidate();
+                } else {
+                    isPendingRef.current = true;
                 }
             }, REVALIDATE_DEBOUNCE_MS);
         };
