@@ -585,6 +585,12 @@ export class Operations {
             if (entry.data.takes.some((take) => ['submitting', 'generating'].includes(take.status))) throw new Error('生成中か受付を確認中です。処理が終わってからセッションを削除してください。');
             await this.media.release(entry.path);
             await recycle([entry.path]);
+            // セッションを削除できたら、未投入のテイクの計上を解除する
+            const entries = entry.data.takes.flatMap((take) => {
+                const record = take.status === 'queued' && !take.job?.engineJobId && !take.job?.submittedAt ? generationBudgetEntry(take) : undefined;
+                return record ? [{ ...record, phase: 'released' as const }] : [];
+            });
+            await recordBudgetEntries(this.dataDirectory, entries);
         });
         this.sync.notify();
     }
@@ -788,13 +794,13 @@ export class Operations {
                 entry.data = await readJSON(filePath, sessionSchema);
                 const before = new Map(entry.data.takes.map((take) => [take.id, JSON.stringify(generationBudgetEntry(take))]));
                 await change(entry.data, entry.path);
-                // 課金の変化は Session.json より先に台帳へ残し、フォルダを手で移しても計上を保持する
+                // Session.json の保存が成功した後に、課金の変化を台帳へ反映する
                 const entries = entry.data.takes.flatMap((take) => {
                     const record = generationBudgetEntry(take);
                     return record && JSON.stringify(record) !== before.get(take.id) ? [record] : [];
                 });
-                await recordBudgetEntries(this.dataDirectory, entries);
                 await writeJSON(filePath, sessionSchema, entry.data);
+                await recordBudgetEntries(this.dataDirectory, entries);
             });
             this.sync.notify();
             return this.sessionView(entry);

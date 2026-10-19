@@ -74,6 +74,35 @@ function shellFileOperation(command, source, destination) {
 
 try {
     for (const kind of ['image', 'video']) {
+        await check(`${kind}: failed cancellation save retains committed budget`, async (f) => {
+            const session = await f.operations.createSession(f.project.id, 'Readonly cancellation', undefined, kind);
+            const quote = await f.operations.estimateGeneration(f.project.id, session.id);
+            f.operations.config.budget.monthlyLimitJpy = quote.cost.estimatedJpy;
+            const take = await f.operations.generate(f.project.id, session.id, { approvedEstimateJpy: quote.cost.estimatedJpy });
+            const filePath = path.resolve(f.root, session.path, 'Session.json');
+            assert.ok(filePath.startsWith(path.resolve(directory) + path.sep));
+            const literal = `'${filePath.replaceAll('\'', '\'\'')}'`;
+            execFileSync('pwsh.exe', ['-NoProfile', '-Command', `Set-ItemProperty -LiteralPath ${literal} -Name IsReadOnly -Value $true`], { windowsHide: true });
+            try { await assert.rejects(f.operations.cancelGeneration(f.project.id, session.id, take.id), /EPERM|EACCES/); }
+            finally { execFileSync('pwsh.exe', ['-NoProfile', '-Command', `Set-ItemProperty -LiteralPath ${literal} -Name IsReadOnly -Value $false`], { windowsHide: true }); }
+            assert.equal((await f.operations.readSession(f.project.id, session.id)).session.takes[0].status, 'queued');
+            await f.operations.initializeBudget();
+            assert.equal((await f.operations.monthlyUsage()).committedJpy, quote.cost.estimatedJpy);
+            await assert.rejects(f.operations.generate(f.project.id, session.id, { approvedEstimateJpy: quote.cost.estimatedJpy }), /上限/);
+        });
+        await check(`${kind}: deleting a queued session releases only the unsubmitted budget`, async (f) => {
+            await history(f, kind);
+            const session = await f.operations.createSession(f.project.id, 'Queued deletion', undefined, kind);
+            const quote = await f.operations.estimateGeneration(f.project.id, session.id);
+            f.operations.config.budget.monthlyLimitJpy = 30 + quote.cost.estimatedJpy;
+            const take = await f.operations.generate(f.project.id, session.id, { approvedEstimateJpy: quote.cost.estimatedJpy });
+            await f.operations.deleteSession(f.project.id, session.id); await f.operations.initializeBudget();
+            assert.deepEqual(await f.operations.monthlyUsage(), { actualJpy: 30, committedJpy: 0, monthlyLimitJpy: 30 + quote.cost.estimatedJpy });
+            const ledger = JSON.parse(await readFile(path.join(f.operations.dataDirectory, 'budget/ledger.json'), 'utf8'));
+            assert.equal(ledger.entries.find((entry) => entry.submissionID === take.id).phase, 'released');
+            const next = await f.operations.createSession(f.project.id, 'Next submission', undefined, kind);
+            assert.equal((await f.operations.generate(f.project.id, next.id, { approvedEstimateJpy: quote.cost.estimatedJpy })).status, 'queued');
+        });
         await check(`${kind}: project moved outside management retains charges after restart`, async (f) => {
             await history(f, kind);
             const expected = await f.operations.monthlyUsage(); assert.equal(expected.actualJpy, 30);
