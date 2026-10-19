@@ -4,16 +4,15 @@ import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 import { useLoaderData, useNavigate } from 'react-router';
 
-import { ApprovalList } from '~/components/ApprovalList';
 import { AppShell } from '~/components/AppShell';
 import { GenerateBar, findCapability } from '~/components/GenerateBar';
 import { formatTakeName } from '~/components/GenerateViewModels';
 import { PromptEditor } from '~/components/PromptEditor';
 import { ReferencePanel } from '~/components/ReferencePanel';
 import { ReferencePickerModal } from '~/components/ReferencePickerModal';
+import { ScreenHeader } from '~/components/screens/ScreenHeader';
 import {
     findCapabilityEntry,
-    toApprovalItem,
     toBlockItem,
     toCatalogItem,
     toCostEstimate,
@@ -95,7 +94,8 @@ export function SessionScreen() {
     const data = useLoaderData() as SessionScreenData;
     const navigate = useNavigate();
     // スマホはテイクの URL ならテイクの面で、セッションの URL なら編集の面で開く
-    const mobileTab = useSignal<MobileTab>(data.take !== undefined ? 'takes' : data.session !== undefined ? 'editor' : 'sessions');
+    const mobileTab = useSignal<MobileTab>(data.take !== undefined ? 'takes' : 'editor');
+    const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
     const operation = useOperation();
     const saveUIState = useSaveUIState();
     useRevalidateOnChanges();
@@ -121,51 +121,6 @@ export function SessionScreen() {
     const sessions = [...data.sessions].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
     // 表示名と、つながっていないエンジンの予約を承認できない理由は、サーバーの能力の表から引く
     const capabilities = data.generation?.capabilities ?? [];
-    // この作品の承認待ちと待ち行列 (待ち行列は投入の順に並べる)
-    const pendingEntries = data.sessions
-        .flatMap(session => session.takes
-            // 画像の組は見積もりと承認を組の先頭のテイクに持つので、2枚目以降は並べない
-            .filter(take => (take.status === 'reserved' || take.status === 'queued') && (take.groupIndex ?? 1) === 1)
-            .map(take => ({ sessionId: session.id, take, item: toApprovalItem(take, { projectName: data.project.name, sessionName: session.name }, capabilities) })))
-        .sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? ''));
-    const pendingTakes = pendingEntries.map(entry => entry.item);
-    const approvalCount = pendingTakes.filter(item => item.status === 'reserved').length;
-    const approvalOperation = useOperation();
-
-    /**
-     * 承認待ちの予約を、予約したときの見積もりで投入する
-     *
-     * @param takeId 予約のテイク
-     */
-    const approveReservation = async (takeId: string) => {
-        const entry = pendingEntries.find(item => item.take.id === takeId);
-        if (entry === undefined) {
-            return;
-        }
-        const result = await approvalOperation.run({
-            intent: 'approveReservation', projectID: projectId, sessionID: entry.sessionId, takeID: takeId, approvedEstimateJpy: entry.item.estimateJpy,
-        });
-        if (reportFailure(result) === true) {
-            void showSnackbar('success', `${takeName(entry.take.number)} の投入を承認しました。待ち行列で順番が来たら投入します。`);
-        }
-    };
-
-    /**
-     * 投入前の予約か待ち行列の1件を取り消す
-     *
-     * @param takeId 取り消すテイク
-     */
-    const cancelGeneration = async (takeId: string) => {
-        const entry = pendingEntries.find(item => item.take.id === takeId);
-        if (entry === undefined) {
-            return;
-        }
-        const result = await approvalOperation.run({ intent: 'cancelGeneration', projectID: projectId, sessionID: entry.sessionId, takeID: takeId });
-        if (reportFailure(result) === true) {
-            void showSnackbar('success', `${takeName(entry.take.number)} を取り消しました。生成はされず、料金もかかりません。`);
-        }
-    };
-
     /**
      * 新しいセッションを作って開く
      *
@@ -202,6 +157,8 @@ export function SessionScreen() {
             currentProjectId={projectId}
             onProjectChange={nextProjectId => navigate(`/projects/${nextProjectId}`)}
             onOpenProjects={() => navigate('/')}
+            // スマホの作品の画面では、上端から作品の一覧へ戻れるようにする
+            onBack={isDesktop === false ? () => navigate('/') : undefined}
             sessions={sessions.map(toSessionItem)}
             currentSessionId={data.session?.id ?? null}
             onSelectSession={(sessionId) => {
@@ -210,23 +167,7 @@ export function SessionScreen() {
             }}
             onCreateSession={createSession}
             onRenameSession={renameSession}
-            // 一覧の件数は全作品の承認待ちで、押すと全作品の承認待ちの画面を開く (スマホの「承認」タブはこの作品の分)
-            approvalCount={data.pendingApprovalCount}
-            onOpenApprovals={() => navigate('/approvals')}
             onOpenMaterials={() => navigate(`${projectPath}/materials`)}
-            onOpenLibrary={() => navigate('/library')}
-        />
-    );
-
-    const approvalPane = (
-        <ApprovalList
-            items={pendingTakes}
-            budget={data.generation !== undefined ? toMonthlyBudget(data.generation.monthlyUsage) : null}
-            // 待ち行列は全作品で1本なので、この作品の分だけが見えるここでは並べ替えない
-            reorderDisabledReason="待ち行列の並べ替えは、全作品の待ち行列が見える承認待ちの画面で行えます。"
-            onApprove={approveReservation}
-            onCancel={cancelGeneration}
-            onReorderQueue={() => undefined}
         />
     );
 
@@ -250,13 +191,9 @@ export function SessionScreen() {
                 sessionPane={sessionPane}
                 editorPane={emptyPane}
                 takePane={<div className="flex h-full items-center justify-center p-6 text-sm text-app-placeholder">セッションを開くと、ここにテイクが並びます。</div>}
-                approvalPane={approvalPane}
-                approvalCount={approvalCount}
+                mobileHeader={null}
                 {...shellLayout}
                 mobileTab={mobileTab.value}
-                onMobileTabChange={(tab) => {
-                    mobileTab.value = tab;
-                }}
             />
         );
     }
@@ -266,8 +203,6 @@ export function SessionScreen() {
             key={data.session.id}
             data={data as SessionScreenData & { session: SessionView }}
             sessionPane={sessionPane}
-            approvalPane={approvalPane}
-            approvalCount={approvalCount}
             shellLayout={shellLayout}
             onRememberUpload={(destination) => {
                 saveUIState({ lastUploadDestination: rememberUploadDestination(destination, projectId) });
@@ -373,8 +308,6 @@ function ProjectHome({ missingFolders, hasSessions, onCreateSession, onCreateMis
 interface SessionWorkspaceProps {
     data: SessionScreenData & { session: SessionView };
     sessionPane: ReactNode;
-    approvalPane: ReactNode;
-    approvalCount: number;
     /** 列の幅 (UI ステートの値と、変えたときの保存) */
     shellLayout: { sessionPaneWidthPx?: number; editorPaneWidthPx?: number; onPaneWidthsCommit: (widths: { sessionPaneWidthPx: number; editorPaneWidthPx: number }) => void };
     /** アップロードで選んだ保存先を UI ステートに覚える */
@@ -390,7 +323,7 @@ interface SessionWorkspaceProps {
  * 下書き (参照・プロンプト・生成の設定) は手元に持って即座に描き、少し待ってからまとめて保存する。
  * 読み直した下書きが手元の保存済みの内容と違うとき (エクスプローラーや MCP での変更) だけ、手元を置き換える。
  */
-function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shellLayout, onRememberUpload, mobileTab, onMobileTabChange }: SessionWorkspaceProps) {
+function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mobileTab, onMobileTabChange }: SessionWorkspaceProps) {
     const { session, project } = data;
     // Session と表示用のテイクの交差型のままだと配列の操作で採否の項目が落ちるので、表示用のテイクの配列として扱う
     const sessionTakes = session.takes as TakeView[];
@@ -921,11 +854,24 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
             sessionPane={sessionPane}
             editorPane={editorPane}
             takePane={takePane}
-            approvalPane={approvalPane}
-            approvalCount={approvalCount}
+            // スマホのセッションは、上端に作品名とセッション名を出し、編集とテイクをここで切り替える
+            mobileHeader={(
+                <ScreenHeader
+                    icon={session.kind === 'image' ? 'solar:gallery-linear' : 'solar:videocamera-record-linear'}
+                    context={project.name}
+                    title={session.name}
+                    onBack={() => navigate(`/projects/${project.id}`)}
+                    backLabel={`${project.name} のセッションの一覧に戻る`}
+                    facets={{
+                        ariaLabel: 'セッションの面',
+                        items: [{ key: 'editor', label: '編集', icon: 'solar:pen-new-square-linear' }, { key: 'takes', label: 'テイク', icon: 'solar:clapperboard-play-linear' }],
+                        selectedKey: mobileTab,
+                        onChange: key => onMobileTabChange(key as MobileTab),
+                    }}
+                />
+            )}
             {...shellLayout}
             mobileTab={mobileTab}
-            onMobileTabChange={onMobileTabChange}
         />
     );
 }

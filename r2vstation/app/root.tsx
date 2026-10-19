@@ -12,9 +12,12 @@ import {
     type MetaFunction,
 } from 'react-router';
 
+import { AppFrame } from '~/components/AppFrame';
 import Snackbar from '~/components/Snackbar';
 import { SnackbarProvider } from '~/contexts/snackbar';
 import styles from '~/styles/global.scss?url';
+
+export { rootLoader as loader } from '~/.server/route-handlers';
 
 
 export const meta: MetaFunction = () => {
@@ -22,12 +25,21 @@ export const meta: MetaFunction = () => {
         { title: 'R2VStation' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1.0' },
         { name: 'color-scheme', content: 'dark' },
+        { name: 'theme-color', content: '#202327' },
+        // ホーム画面に追加したときに、ブラウザの枠のない単独のアプリとして開く
+        { name: 'mobile-web-app-capable', content: 'yes' },
+        { name: 'apple-mobile-web-app-capable', content: 'yes' },
+        { name: 'apple-mobile-web-app-title', content: 'R2VStation' },
+        { name: 'apple-mobile-web-app-status-bar-style', content: 'black-translucent' },
     ];
 };
 
 export function links() {
     return [
         { rel: 'stylesheet', href: styles },
+        { rel: 'manifest', href: '/manifest.webmanifest' },
+        { rel: 'icon', href: '/icon.svg', type: 'image/svg+xml' },
+        { rel: 'apple-touch-icon', href: '/icons/apple-touch-icon.png' },
     ];
 }
 
@@ -101,7 +113,9 @@ export default function App() {
             <body>
                 <HeroUIProvider>
                     <SnackbarProvider>
-                        <Outlet />
+                        <AppFrame>
+                            <Outlet />
+                        </AppFrame>
                         <Snackbar />
                     </SnackbarProvider>
                     <ScrollRestoration />

@@ -1,4 +1,4 @@
-import { useLoaderData, useNavigate } from 'react-router';
+import { useLoaderData } from 'react-router';
 
 import { ApprovalList } from '~/components/ApprovalList';
 import { ScreenHeader } from '~/components/screens/ScreenHeader';
@@ -29,7 +29,6 @@ function takeName(number: number): string {
  */
 export function ApprovalsScreen() {
     const data = useLoaderData() as ApprovalsLoaderData;
-    const navigate = useNavigate();
     const operation = useOperation();
     useRevalidateOnChanges();
 
@@ -53,8 +52,8 @@ export function ApprovalsScreen() {
     };
 
     return (
-        <div className="flex h-dvh flex-col">
-            <ScreenHeader icon="solar:checklist-minimalistic-linear" title="承認待ちと待ち行列" onBack={() => navigate(-1)} />
+        <div className="flex h-full flex-col">
+            <ScreenHeader icon="solar:checklist-minimalistic-linear" context="全作品" title="承認待ちと待ち行列" />
             <main className="mx-auto min-h-0 w-full max-w-3xl flex-1">
                 <ApprovalList
                     items={items}

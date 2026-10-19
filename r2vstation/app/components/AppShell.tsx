@@ -1,7 +1,7 @@
-import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useEffect, useSyncExternalStore } from 'react';
 
+import { APP_FRAME_RAIL_PX } from '~/components/AppFrame';
 import { ListPaneResizeHandle } from '~/components/ListPaneResizeHandle';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
 import Utils from '~/utils';
@@ -23,39 +23,27 @@ export const EDITOR_PANE_DEFAULT_PX = 640;
 /** 右のテイクに必ず残す幅 (px)。プレビューとテイクの列が並ぶ最小の幅 */
 const TAKE_PANE_MIN_PX = 420;
 
-/** スマホの面 */
-export type MobileTab = 'sessions' | 'editor' | 'takes' | 'approvals';
-
-/** スマホの下端タブの並び */
-const MOBILE_TABS: { key: MobileTab; label: string; icon: string }[] = [
-    { key: 'sessions', label: 'セッション', icon: 'solar:list-linear' },
-    { key: 'editor', label: '編集', icon: 'solar:pen-new-square-linear' },
-    { key: 'takes', label: 'テイク', icon: 'solar:clapperboard-play-linear' },
-    { key: 'approvals', label: '承認', icon: 'solar:checklist-minimalistic-linear' },
-];
+/** スマホのセッションの面 */
+export type MobileTab = 'editor' | 'takes';
 
 
 interface AppShellProps {
-    /** 左の列 (スマホは「セッション」の面) */
+    /** 左の列 (スマホは作品の画面として、この列だけを出す) */
     sessionPane: ReactNode;
     /** 中央の列 (スマホは「編集」の面) */
     editorPane: ReactNode;
     /** 右の列 (スマホは「テイク」の面) */
     takePane: ReactNode;
-    /** スマホの「承認」の面 (PC では左の列の入口から別の画面で開く) */
-    approvalPane: ReactNode;
-    /** 承認待ちの件数 (スマホのタブのバッジ) */
-    approvalCount: number;
+    /** スマホのセッションの上端 (作品名・セッション名・面の切り替え)。null なら作品の画面としてセッションの一覧を出す */
+    mobileHeader: ReactNode | null;
     /** 保存されている左の列の幅 (px) */
     sessionPaneWidthPx?: number;
     /** 保存されている中央の列の幅 (px) */
     editorPaneWidthPx?: number;
     /** ドラッグで確定した列の幅を通知する (UI ステートへの保存用) */
     onPaneWidthsCommit: (widths: { sessionPaneWidthPx: number; editorPaneWidthPx: number }) => void;
-    /** スマホで表示している面 */
+    /** スマホで表示しているセッションの面 */
     mobileTab: MobileTab;
-    /** スマホの面を切り替える */
-    onMobileTabChange: (tab: MobileTab) => void;
 }
 
 
@@ -75,22 +63,22 @@ function subscribeWindowWidth(onChange: () => void): () => void {
  * 生成画面の配置
  *
  * PC は左にセッション、中央にプロンプトと参照、右にテイクの3列で、列の境目をドラッグして幅を変えられる。
- * スマホは下端のタブで4つの面を切り替える。部品はどちらの配置でも1回だけ描く。
+ * スマホは、セッションを開いていなければ作品の画面としてセッションの一覧を、開いていれば上端で切り替える編集かテイクの面を出す。
+ * 部品はどちらの配置でも1回だけ描く。
  */
 export function AppShell({
     sessionPane,
     editorPane,
     takePane,
-    approvalPane,
-    approvalCount,
+    mobileHeader,
     sessionPaneWidthPx = SESSION_PANE_DEFAULT_PX,
     editorPaneWidthPx = EDITOR_PANE_DEFAULT_PX,
     onPaneWidthsCommit,
     mobileTab,
-    onMobileTabChange,
 }: AppShellProps) {
     const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
-    const windowWidth = useSyncExternalStore(subscribeWindowWidth, () => window.innerWidth, () => 1680);
+    // 左端の全体のナビゲーションの列を除いた、3列で分け合える幅
+    const windowWidth = useSyncExternalStore(subscribeWindowWidth, () => window.innerWidth, () => 1680) - APP_FRAME_RAIL_PX;
     const sessionWidth = useSignal(sessionPaneWidthPx);
     const editorWidth = useSignal(editorPaneWidthPx);
 
@@ -107,40 +95,12 @@ export function AppShell({
     const editorMaximum = Math.max(EDITOR_PANE_MIN_PX, windowWidth - effectiveSessionWidth - TAKE_PANE_MIN_PX);
     const effectiveEditorWidth = Utils.clamp(editorWidth.value, EDITOR_PANE_MIN_PX, editorMaximum);
 
-    // スマホは表示中の面だけを描き、下端のタブで切り替える
+    // スマホは表示中の面だけを描く (セッションの面の切り替えは上端、作品をまたぐ移動は全体のナビゲーション)
     if (isDesktop === false) {
-        const panes: Record<MobileTab, ReactNode> = {
-            sessions: sessionPane,
-            editor: editorPane,
-            takes: takePane,
-            approvals: approvalPane,
-        };
         return (
             <div className={styles['app-shell-mobile']}>
-                <main className={styles['app-shell-mobile__content']}>{panes[mobileTab]}</main>
-                <nav className={styles['app-shell-mobile__tabs']} aria-label="画面の切り替え">
-                    {MOBILE_TABS.map(tab => (
-                        <button
-                            key={tab.key}
-                            type="button"
-                            className={[
-                                styles['app-shell-mobile__tab'],
-                                tab.key === mobileTab ? styles['app-shell-mobile__tab--active'] : '',
-                            ].join(' ')}
-                            aria-current={tab.key === mobileTab ? 'page' : undefined}
-                            onClick={() => onMobileTabChange(tab.key)}
-                        >
-                            <span className={styles['app-shell-mobile__tab-icon']}>
-                                <Icon icon={tab.icon} width="24" />
-                                {/* 承認待ちがあるときだけ件数を出す */}
-                                {tab.key === 'approvals' && approvalCount > 0 && (
-                                    <span className={styles['app-shell-mobile__badge']}>{approvalCount}</span>
-                                )}
-                            </span>
-                            <span>{tab.label}</span>
-                        </button>
-                    ))}
-                </nav>
+                {mobileHeader}
+                <main className={styles['app-shell-mobile__content']}>{mobileHeader === null ? sessionPane : mobileTab === 'editor' ? editorPane : takePane}</main>
             </div>
         );
     }

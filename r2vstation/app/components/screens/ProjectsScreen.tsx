@@ -4,8 +4,10 @@ import { useSignal } from '@preact/signals-react';
 import dayjs from 'dayjs';
 import { useLoaderData, useNavigate } from 'react-router';
 
+import { AppLogo } from '~/components/AppLogo';
 import { ScreenHeader } from '~/components/screens/ScreenHeader';
 import { showSnackbar } from '~/contexts/snackbar';
+import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
 import { useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
 
@@ -21,6 +23,7 @@ type ProjectEntry = ProjectsLoaderData['projects'][number];
 export function ProjectsScreen() {
     const data = useLoaderData() as ProjectsLoaderData;
     const navigate = useNavigate();
+    const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
     const operation = useOperation();
     const newName = useSignal('');
     const runningKey = useSignal<string | null>(null);
@@ -92,21 +95,11 @@ export function ProjectsScreen() {
     });
 
     return (
-        <div className="flex h-dvh flex-col">
-            <ScreenHeader
-                icon="solar:folder-linear"
-                title="作品"
-                actions={(
-                    <>
-                        <Button size="sm" variant="light" startContent={<Icon icon="solar:checklist-minimalistic-linear" width="18" />} onPress={() => navigate('/approvals')}>
-                            承認待ち
-                        </Button>
-                        <Button size="sm" variant="light" startContent={<Icon icon="solar:library-linear" width="18" />} onPress={() => navigate('/library')}>
-                            ライブラリ
-                        </Button>
-                    </>
-                )}
-            />
+        <div className="flex h-full flex-col">
+            {/* スマホには左端の列がないので、最初に開くこの画面の上端にアプリの名前とマークを出す */}
+            {isDesktop === true
+                ? <ScreenHeader icon="solar:folder-with-files-linear" title="作品" />
+                : <ScreenHeader icon={<AppLogo size={30} />} context="R2VStation" title="作品" />}
             <main className="scrollbar-thin flex-1 overflow-y-auto">
                 <div className="mx-auto max-w-3xl px-4 py-5">
                     <form

@@ -28,11 +28,10 @@ interface SessionListProps {
     onCreateSession: (kind: SessionKind) => void | Promise<void>;
     /** セッションの名前を変える。変えられたら true を返す */
     onRenameSession: (sessionId: string, name: string) => Promise<boolean>;
-    /** 承認待ちの件数 */
-    approvalCount: number;
-    onOpenApprovals: () => void;
+    /** この作品の素材ツールを開く */
     onOpenMaterials: () => void;
-    onOpenLibrary: () => void;
+    /** 作品の一覧へ戻る (スマホの作品の画面だけ。PC は左端の全体のナビゲーションで戻る) */
+    onBack?: () => void;
 }
 
 /** セッションの種類の印 */
@@ -43,7 +42,9 @@ const SESSION_KIND_ICONS: Record<SessionKind, { icon: string; label: string }> =
 
 
 /**
- * 左の列: 作品の切り替え・セッションの一覧・承認待ち / 素材ツール / ライブラリへの入口
+ * 作品の画面: 作品の切り替え・セッションの一覧・この作品の素材ツールへの入口
+ *
+ * PC は左の列に、スマホは作品の画面として全幅で出す。作品をまたぐ場所 (承認待ち・ライブラリ) は全体のナビゲーションに置く。
  *
  * セッションは右クリック・長押し・三点のボタンから名前を変更できる。
  */
@@ -57,10 +58,8 @@ export function SessionList({
     onSelectSession,
     onCreateSession,
     onRenameSession,
-    approvalCount,
-    onOpenApprovals,
     onOpenMaterials,
-    onOpenLibrary,
+    onBack,
 }: SessionListProps) {
     const creatingKind = useSignal<SessionKind | null>(null);
     const menu = useSignal<{ sessionId: string; position: ContextMenuPosition } | null>(null);
@@ -110,44 +109,51 @@ export function SessionList({
     return (
         <div className={styles['session-list']}>
             <div className={styles['session-list__header']}>
-                <Dropdown placement="bottom-start">
-                    <DropdownTrigger>
-                        <Button
-                            variant="light"
-                            className={`${styles['session-list__project']} justify-start`}
-                            startContent={<Icon icon="solar:folder-linear" width="20" />}
-                            endContent={<Icon icon="solar:alt-arrow-down-linear" width="16" />}
-                        >
-                            <span className="truncate">{currentProject?.name ?? '作品を選ぶ'}</span>
+                <div className="flex items-center gap-1">
+                    {onBack !== undefined && (
+                        <Button variant="light" isIconOnly className="shrink-0" aria-label="作品の一覧に戻る" onPress={onBack}>
+                            <Icon icon="solar:alt-arrow-left-linear" width="22" />
                         </Button>
-                    </DropdownTrigger>
-                    <DropdownMenu
-                        aria-label="作品を切り替える"
-                        selectionMode="single"
-                        selectedKeys={new Set([currentProjectId])}
-                        onAction={(key) => {
+                    )}
+                    <Dropdown placement="bottom-start">
+                        <DropdownTrigger>
+                            <Button
+                                variant="light"
+                                className={`${styles['session-list__project']} justify-start`}
+                                startContent={<Icon icon="solar:folder-linear" width="20" />}
+                                endContent={<Icon icon="solar:alt-arrow-down-linear" width="16" />}
+                            >
+                                <span className="truncate">{currentProject?.name ?? '作品を選ぶ'}</span>
+                            </Button>
+                        </DropdownTrigger>
+                        <DropdownMenu
+                            aria-label="作品を切り替える"
+                            selectionMode="single"
+                            selectedKeys={new Set([currentProjectId])}
+                            onAction={(key) => {
                             // 一覧を開く項目だけは作品の切り替えではない
-                            if (key === '__projects') {
-                                onOpenProjects();
-                            } else {
-                                onProjectChange(String(key));
-                            }
-                        }}
-                    >
-                        <DropdownSection showDivider aria-label="作品">
-                            {projects.map(project => (
-                                <DropdownItem key={project.projectId} startContent={<Icon icon="solar:folder-linear" width="18" />}>
-                                    {project.name}
-                                </DropdownItem>
-                            ))}
-                        </DropdownSection>
-                        <DropdownSection aria-label="作品の管理">
-                            <DropdownItem key="__projects" startContent={<Icon icon="solar:add-folder-linear" width="18" />}>
+                                if (key === '__projects') {
+                                    onOpenProjects();
+                                } else {
+                                    onProjectChange(String(key));
+                                }
+                            }}
+                        >
+                            <DropdownSection showDivider aria-label="作品">
+                                {projects.map(project => (
+                                    <DropdownItem key={project.projectId} startContent={<Icon icon="solar:folder-linear" width="18" />}>
+                                        {project.name}
+                                    </DropdownItem>
+                                ))}
+                            </DropdownSection>
+                            <DropdownSection aria-label="作品の管理">
+                                <DropdownItem key="__projects" startContent={<Icon icon="solar:add-folder-linear" width="18" />}>
                                 作品の一覧 (新しい作品を作る)
-                            </DropdownItem>
-                        </DropdownSection>
-                    </DropdownMenu>
-                </Dropdown>
+                                </DropdownItem>
+                            </DropdownSection>
+                        </DropdownMenu>
+                    </Dropdown>
+                </div>
                 {/* 動画のセッションは今までどおり1回で作り、画像のセッションは隣のボタンから1回で作る */}
                 <div className="mt-1 flex gap-1">
                     <Tooltip content="新しい動画のセッションを作ります" placement="bottom">
@@ -268,27 +274,10 @@ export function SessionList({
                 <Button
                     variant="light"
                     className={`${styles['session-list__nav']} justify-start`}
-                    startContent={<Icon icon="solar:checklist-minimalistic-linear" width="20" />}
-                    endContent={approvalCount > 0 ? <span className={styles['session-list__badge']}>{approvalCount}</span> : undefined}
-                    onPress={onOpenApprovals}
-                >
-                    承認待ち
-                </Button>
-                <Button
-                    variant="light"
-                    className={`${styles['session-list__nav']} justify-start`}
                     startContent={<Icon icon="solar:magic-stick-3-linear" width="20" />}
                     onPress={onOpenMaterials}
                 >
-                    素材ツール
-                </Button>
-                <Button
-                    variant="light"
-                    className={`${styles['session-list__nav']} justify-start`}
-                    startContent={<Icon icon="solar:library-linear" width="20" />}
-                    onPress={onOpenLibrary}
-                >
-                    ライブラリ
+                    この作品の素材ツール
                 </Button>
             </div>
         </div>

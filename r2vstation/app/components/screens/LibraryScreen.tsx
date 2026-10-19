@@ -2,7 +2,7 @@ import { Button, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
-import { useLoaderData, useNavigate } from 'react-router';
+import { useLoaderData } from 'react-router';
 
 import { ConfirmModal } from '~/components/ConfirmModal';
 import { StandaloneBlockEditorModal } from '~/components/PromptEditor';
@@ -58,7 +58,6 @@ function groupByCharacter(references: ReferenceItem[]): { character: string; kin
  */
 export function LibraryScreen() {
     const data = useLoaderData() as LibraryLoaderData;
-    const navigate = useNavigate();
     const blockOperation = useOperation();
     const referenceOperation = useOperation();
     const editingBlock = useSignal<PromptBlockItem | null>(null);
@@ -159,8 +158,8 @@ export function LibraryScreen() {
     };
 
     return (
-        <div className="flex h-dvh flex-col">
-            <ScreenHeader icon="solar:library-linear" title="ライブラリ" onBack={() => navigate(-1)} />
+        <div className="flex h-full flex-col">
+            <ScreenHeader icon="solar:library-linear" context="全作品で共有" title="ライブラリ" />
             <main className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
                 <div className={styles['library']}>
                     <section className={styles['library__section']}>

@@ -1,0 +1,126 @@
+.app-frame {
+    display: flex;
+    height: 100dvh;
+    overflow: hidden;
+
+    // 横には余裕があるので、名前まで読める幅の縦の列にする
+    &__rail {
+        display: flex;
+        flex-direction: column;
+        flex-shrink: 0;
+        align-items: stretch;
+        gap: 4px;
+        // AppFrame.tsx の APP_FRAME_RAIL_PX と揃える
+        width: 80px;
+        padding: 12px 6px;
+        border-right: 1px solid rgb(var(--color-border));
+        background: rgb(var(--background-dark));
+    }
+
+    &__brand {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        margin-bottom: 12px;
+        padding: 4px 0 12px;
+        border-bottom: 1px solid rgb(var(--color-border));
+    }
+
+    &__brand-name {
+        color: rgb(var(--text-normal));
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        line-height: 1.2;
+    }
+
+    &__item {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 2px;
+        padding: 8px 0 6px;
+        border-radius: 10px;
+        color: rgb(var(--text-light));
+        transition: background-color 0.15s ease, color 0.15s ease;
+
+        &:hover {
+            background: rgb(var(--color-border) / 0.6);
+            color: rgb(var(--text-normal));
+        }
+
+        &--active,
+        &--active:hover {
+            background: rgb(var(--color-primary) / 0.16);
+            color: rgb(var(--color-primary-light));
+        }
+    }
+
+    &__icon {
+        position: relative;
+        display: inline-flex;
+    }
+
+    &__label {
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1.3;
+    }
+
+    &__badge {
+        position: absolute;
+        top: -4px;
+        right: -12px;
+        min-width: 18px;
+        padding: 0 5px;
+        border-radius: 9999px;
+        background: rgb(var(--color-primary));
+        color: rgb(var(--background-white));
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 18px;
+        text-align: center;
+    }
+
+    &__content {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 100%;
+    }
+}
+
+.app-frame-mobile {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    overflow: hidden;
+
+    &__content {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+
+    &__tabs {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        flex-shrink: 0;
+        padding-bottom: env(safe-area-inset-bottom);
+        border-top: 1px solid rgb(var(--color-border));
+        background: rgb(var(--background-dark));
+
+        .app-frame__item {
+            padding: 7px 0 8px;
+            border-radius: 0;
+
+            &--active,
+            &--active:hover {
+                background: transparent;
+            }
+        }
+    }
+}

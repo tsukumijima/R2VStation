@@ -293,13 +293,33 @@ export function MaterialsScreen() {
     };
 
     const header = (
+        // 素材ツールは作品の中の場所なので、上に作品名を出し、戻る先は作品にする
         <ScreenHeader
             icon="solar:magic-stick-3-linear"
-            title={`素材ツール · ${data.project.name}`}
-            onBack={() => (window.history.length > 1 ? navigate(-1) : navigate(projectPath))}
+            context={data.project.name}
+            title="素材ツール"
+            onBack={() => navigate(projectPath)}
+            backLabel={`${data.project.name} に戻る`}
+            // スマホは素材の一覧と処理を同じ対象の2つの面として、上端で切り替える
+            facets={isDesktop === false ? {
+                ariaLabel: '素材ツールの面',
+                items: [{ key: 'files', label: '素材', icon: 'solar:folder-linear' }, { key: 'process', label: '処理', icon: 'solar:magic-stick-3-linear' }],
+                selectedKey: mobileTab.value,
+                onChange: (key) => {
+                    mobileTab.value = key as typeof mobileTab.value;
+                },
+            } : undefined}
             actions={(
-                <Button size="sm" variant="flat" color="primary" startContent={<Icon icon="solar:upload-linear" width="18" />} onPress={() => fileInputRef.current?.click()}>
-                    アップロード
+                <Button
+                    size="sm"
+                    variant="flat"
+                    color="primary"
+                    isIconOnly={isDesktop === false}
+                    aria-label="素材をアップロード"
+                    startContent={isDesktop === true ? <Icon icon="solar:upload-linear" width="18" /> : undefined}
+                    onPress={() => fileInputRef.current?.click()}
+                >
+                    {isDesktop === true ? 'アップロード' : <Icon icon="solar:upload-linear" width="18" />}
                 </Button>
             )}
         />
@@ -535,22 +555,6 @@ export function MaterialsScreen() {
                         </div>
                     )}
                 </main>
-                <nav className={styles['materials-mobile__tabs']} aria-label="画面の切り替え">
-                    {([['files', '素材', 'solar:folder-linear'], ['process', '処理', 'solar:magic-stick-3-linear']] as const).map(([key, label, icon]) => (
-                        <button
-                            key={key}
-                            type="button"
-                            className={[styles['materials-mobile__tab'], mobileTab.value === key ? styles['materials-mobile__tab--active'] : ''].join(' ')}
-                            aria-current={mobileTab.value === key ? 'page' : undefined}
-                            onClick={() => {
-                                mobileTab.value = key;
-                            }}
-                        >
-                            <Icon icon={icon} width="24" />
-                            <span>{label}</span>
-                        </button>
-                    ))}
-                </nav>
                 {modals}
             </div>
         );

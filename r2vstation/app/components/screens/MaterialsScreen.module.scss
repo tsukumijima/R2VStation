@@ -1,7 +1,7 @@
 .materials {
     display: flex;
     flex-direction: column;
-    height: 100dvh;
+    height: 100%;
     overflow: hidden;
 
     &__body {
@@ -44,7 +44,7 @@
 .materials-mobile {
     display: flex;
     flex-direction: column;
-    height: 100dvh;
+    height: 100%;
     overflow: hidden;
 
     &__content {
@@ -64,30 +64,6 @@
     &__compare {
         display: flex;
         height: 460px;
-    }
-
-    &__tabs {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        flex-shrink: 0;
-        padding-bottom: env(safe-area-inset-bottom);
-        border-top: 1px solid rgb(var(--color-border));
-        background: rgb(var(--background-dark));
-    }
-
-    &__tab {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 2px;
-        padding: 6px 0 8px;
-        color: rgb(var(--text-placeholder));
-        font-size: 11px;
-        line-height: 1.3;
-
-        &--active {
-            color: rgb(var(--color-primary));
-        }
     }
 }
 

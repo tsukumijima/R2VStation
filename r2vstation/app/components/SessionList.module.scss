@@ -152,17 +152,4 @@
         height: 36px;
         color: rgb(var(--text-light));
     }
-
-    &__badge {
-        margin-left: auto;
-        min-width: 22px;
-        padding: 0 6px;
-        border-radius: 9999px;
-        background: rgb(var(--color-primary));
-        color: rgb(var(--background-white));
-        font-size: 12px;
-        font-weight: 700;
-        line-height: 20px;
-        text-align: center;
-    }
 }
