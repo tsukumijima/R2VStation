@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -221,9 +221,10 @@ export class ReferenceDelivery {
  * @param delivery この投入が所有する動画の配信口
  * @param signal 終了通知
  * @param engineID 参照の送信先
+ * @param referenceImageSize 画像の長辺の上限。max 指定時は送信先の上限まで元の大きさを保持する
  * @returns API に送る参照
  */
-export async function prepareReferences(config: Config, dataDirectory: string, references: Composition['references'], delivery: ReferenceDelivery, signal: AbortSignal, engineID: 'modelark' | 'fal' = 'modelark'): Promise<PreparedReference[]> {
+export async function prepareReferences(config: Config, dataDirectory: string, references: Composition['references'], delivery: ReferenceDelivery, signal: AbortSignal, engineID: 'modelark' | 'fal' = 'modelark', referenceImageSize: Composition['engine']['referenceImageSize'] = 'max'): Promise<PreparedReference[]> {
     const directory = path.join(dataDirectory, 'cache/modelark');
     await mkdir(directory, { recursive: true });
     const prepared: PreparedReference[] = [];
@@ -232,7 +233,7 @@ export async function prepareReferences(config: Config, dataDirectory: string, r
     // 種類ごとの番号は元の並びを保ち、変換で順序を変えない
     for (const reference of references) {
         let { filePath } = await locateReference(config.projectsRoot, reference);
-        // 両エンジンで画像の変換条件を揃え、透過部分がある画像は PNG で保持する
+        // 透過部分がある画像は PNG で保持し、送信先と選んだ大きさに応じて縮小する
         if (reference.kind === 'image') {
             const metadata = await sharp(filePath).metadata();
             if (!metadata.width || !metadata.height) throw new Error('参照画像の大きさを読み取れません。別の画像を選んでください。');
@@ -240,15 +241,29 @@ export async function prepareReferences(config: Config, dataDirectory: string, r
             if (engineID === 'modelark' && (Math.min(metadata.width, metadata.height) < 300 || metadata.width / metadata.height < 0.4 || metadata.width / metadata.height > 2.5)) throw new Error('参照画像は短辺300ピクセル以上、縦横比 0.4〜2.5 の画像を選んでください。');
             const hasTransparency = metadata.hasAlpha && !(await sharp(filePath).stats()).isOpaque;
             const extension = hasTransparency ? '.png' : '.jpg';
-            const destination = path.join(directory, reference.identity.fingerprint + '-2048-transparent-png-jpeg85-v1' + extension);
+            // ModelArk の公式仕様に従い、各辺6000px以下・画像1枚30MB未満に収める
+            // https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api?redirect=1
+            // fal の OpenAPI に画像の辺・画素数・単体容量の上限がないため、アプリの送信上限64MBに収まる大きさにする
+            // https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max/reference-to-video
+            const maxEdge = Math.min(referenceImageSize === 'max' ? Infinity : referenceImageSize, engineID === 'modelark' ? 6000 : Infinity);
+            const maxBytes = engineID === 'modelark' ? 30 * 1000 * 1000 - 1 : Math.floor((falRequestMaxBytes - 1024) * 3 / 4);
+            const destination = path.join(directory, `${reference.identity.fingerprint}-${referenceImageSize}-${engineID}-transparent-png-jpeg85-v2${extension}`);
             // 同じ素材を同時に投入した場合も、変換条件を含むキャッシュの作成を1回にまとめる
             await serialize(destination, async () => {
                 try { await stat(destination); }
                 catch (error) {
                     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-                    const image = sharp(filePath).rotate().resize(2048, 2048, { fit: 'inside', withoutEnlargement: true });
-                    if (hasTransparency) await image.png().toFile(destination);
-                    else await image.jpeg({ quality: 85 }).toFile(destination);
+                    let edge = Math.min(maxEdge, Math.max(metadata.width!, metadata.height!));
+                    // エンコード後の容量を測り、容量上限を超えた場合だけ縦横比を保ってさらに縮小する
+                    while (true) {
+                        signal.throwIfAborted();
+                        const image = sharp(filePath).rotate().resize(edge, edge, { fit: 'inside', withoutEnlargement: true });
+                        const { data, info } = await (hasTransparency ? image.png() : image.jpeg({ quality: 85 })).toBuffer({ resolveWithObject: true });
+                        if (engineID === 'modelark' && Math.min(info.width, info.height) < 300) throw new Error('縮小した参照画像の短辺が300ピクセル未満になります。大きさの設定か参照画像を選び直してください。');
+                        if (data.length <= maxBytes) { await writeFile(destination, data); break; }
+                        if (edge <= 1) throw new Error('参照画像を送信できる容量に縮小できませんでした。別の画像を選んでください。');
+                        edge = Math.max(1, Math.floor(edge * Math.min(0.9, Math.sqrt(maxBytes / data.length) * 0.95)));
+                    }
                 }
             });
             filePath = destination;

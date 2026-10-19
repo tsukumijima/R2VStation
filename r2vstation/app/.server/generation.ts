@@ -214,7 +214,7 @@ export class GenerationRunner {
                 step = 'references';
                 // API 経由では送信先に合わせて参照を用意し、Runway はブラウザから元ファイルをアップロードする
                 const references = !draftTaskID && (adapter.id === 'modelark' || adapter.id === 'fal') ?
-                    await prepareReferences(this.operations.config, this.dataDirectory, take.sentReferences ?? [], delivery, signal, adapter.id) : [];
+                    await prepareReferences(this.operations.config, this.dataDirectory, take.sentReferences ?? [], delivery, signal, adapter.id, take.engine!.referenceImageSize) : [];
                 signal.throwIfAborted();
                 step = 'submit';
                 const project = adapter.id.startsWith('runway-') ? (await this.operations.listProjects()).projects.find((item) => item.id === entry.projectID) : undefined;

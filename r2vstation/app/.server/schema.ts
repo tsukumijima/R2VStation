@@ -12,6 +12,7 @@ export const engineSchema = z.object({
     resolution: z.string(), ratio: z.string(), duration: z.number().default(0),
     generateAudio: z.boolean().default(false), draft: z.boolean().default(false),
     imageCount: z.union([z.literal(1), z.literal(2), z.literal(4)]).optional(),
+    referenceImageSize: z.union([z.literal('max'), z.literal(2048), z.literal(1440), z.literal(1024)]).default('max').optional(),
     quality: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional(),
 });
 export const referenceSchema = z.object({

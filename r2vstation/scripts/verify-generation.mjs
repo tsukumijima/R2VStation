@@ -194,7 +194,7 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
     assert.ok(request.content.some((item) => item.image_url?.url.startsWith('data:image/jpeg;base64,')));
     assert.ok(request.content.some((item) => item.audio_url?.url.startsWith('data:audio/wav;base64,')));
     const sentImage = await sharp(Buffer.from(request.content.find((item) => item.image_url).image_url.url.split(',')[1], 'base64')).metadata();
-    assert.equal(sentImage.width, 2048);
+    assert.equal(sentImage.width, 2400);
     results.push({ check: 'approved-generation', elapsedMs: completed.elapsed, estimateJpy: generated.cost.estimatedJpy, actualJpy: completed.take.cost.actualJpy, characters: quote.characterCount, versions: record.versions.length, originalImageWidth: 2400, sentImageWidth: sentImage.width, ...await inspectOutput(sessionPath, completed.take) });
     console.log(JSON.stringify(results.at(-1)));
 

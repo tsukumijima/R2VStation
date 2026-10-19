@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -15,9 +15,14 @@ const loader = register({ namespace: 'pricing-references' });
 const { estimateCost, falVideoReferenceTokens } = await loader.import('../app/.server/engines/pricing.ts', import.meta.url);
 const { prepareReferences, ReferenceDelivery, referenceMediaInfo } = await loader.import('../app/.server/engines/references.ts', import.meta.url);
 const { Operations } = await loader.import('../app/.server/operations.ts', import.meta.url);
+const { GenerationRunner } = await loader.import('../app/.server/generation.ts', import.meta.url);
+const { TransientPollError } = await loader.import('../app/.server/engines/adapter.ts', import.meta.url);
 const { FileSync } = await loader.import('../app/.server/sync.ts', import.meta.url);
 const { configSchema } = await loader.import('../app/.server/config.ts', import.meta.url);
 const { identify } = await loader.import('../app/.server/fs.ts', import.meta.url);
+const { engineSchema } = await loader.import('../app/.server/schema.ts', import.meta.url);
+const { capabilities } = await loader.import('../app/.server/engines/capabilities.ts', import.meta.url);
+const { getReferenceLimitProblems } = await loader.import('../app/utils/PromptDoc.ts', import.meta.url);
 const execute = promisify(execFile);
 const directory = await mkdtemp(path.join(tmpdir(), 'r2vstation-pricing-references-'));
 const projectsRoot = path.join(directory, 'projects');
@@ -25,6 +30,15 @@ const dataDirectory = path.join(directory, 'data');
 const fx = { rate: 150, date: dayjs().format('YYYY-MM-DD'), source: 'cache' };
 const engine = { engineId: 'modelark', model: 'seedance-2.5', resolution: '480p', ratio: '16:9', duration: 5, generateAudio: true, draft: false };
 const results = [];
+assert.equal(engineSchema.parse(engine).referenceImageSize, 'max');
+assert.equal(engineSchema.safeParse({ ...engine, referenceImageSize: 999 }).success, false);
+assert.equal(capabilities(engine).supportsReferenceImageSize, true);
+assert.equal(capabilities({ engineId: 'fal', model: 'minimax/h3-max/reference-to-video' }).supportsReferenceImageSize, true);
+for (const engineId of ['runway-unlimited', 'runway-credits', 'openai', 'google']) {
+    const model = engineId === 'google' ? 'gemini-nano-banana-2.1' : 'gpt-image-2.5-flare';
+    assert.equal(capabilities({ engineId, model }).supportsReferenceImageSize, false);
+}
+results.push({ check: 'image-size-schema-capabilities', defaultSize: 'max', invalidSizeRejected: true, enabledProviders: ['modelark', 'fal'] });
 
 // 出典: ModelArk の最低トークン数の表。期待値は公式表から転記し、実装の式とは独立させる
 const minimums = [
@@ -82,6 +96,7 @@ global.fetch = (input, init) => {
 try {
     const project = await operations.createProject('Sample Project');
     const session = await operations.createSession(project.id, 'Pricing');
+    assert.equal((await operations.readSession(project.id, session.id)).session.draft.engine.referenceImageSize, 'max');
     const referenceDirectory = path.join(projectsRoot, project.path, '02_Reference/Other');
     const signal = new AbortController().signal;
     // 本生成は下書きに記録された元入力の尺を使い、最低量の補正は本生成の出力寸法で計算する
@@ -99,8 +114,8 @@ try {
     results.push({ check: 'modelark-draft-final', originalVideoSeconds: 2, expected: 437400, actual: finalQuote.cost.tokens });
     // アルファチャンネルがあるだけの不透明画像も JPEG へ変換し、実際の透過部分で形式を選ぶ
     const images = [
-        ['opaque-large', 2904, 1452, 1, 'image/jpeg', 2048, 1024],
-        ['transparent-large', 2904, 1452, 0.5, 'image/png', 2048, 1024],
+        ['opaque-large', 2904, 1452, 1, 'image/jpeg', 2904, 1452],
+        ['transparent-large', 2904, 1452, 0.5, 'image/png', 2904, 1452],
         ['opaque-limit', 2048, 1024, 1, 'image/jpeg', 2048, 1024],
         ['transparent-small', 1024, 512, 0.5, 'image/png', 1024, 512],
     ];
@@ -131,8 +146,69 @@ try {
         }
     }
     const cacheFiles = await readdir(path.join(dataDirectory, 'cache/modelark'));
-    assert.equal(cacheFiles.length, images.length);
+    assert.equal(cacheFiles.length, images.length * 2);
     assert.deepEqual(received[0].body.content.slice(1).map((entry) => entry.image_url.url), received[1].body.reference_image_urls);
+    // 固定値は長辺の上限として使い、小さい元画像と透過部分を保持する
+    for (const engineID of ['modelark', 'fal']) {
+        for (const size of [2048, 1440, 1024]) {
+            const prepared = await prepareReferences(config, dataDirectory, references, new ReferenceDelivery('unused'), signal, engineID, size);
+            for (const [index, reference] of prepared.entries()) {
+                const bytes = Buffer.from(reference.url.split(',')[1], 'base64');
+                const metadata = await sharp(bytes).metadata();
+                const expectedWidth = Math.min(images[index][1], size);
+                assert.deepEqual([metadata.width, metadata.height], [expectedWidth, expectedWidth / 2]);
+                assert.equal((await sharp(bytes).stats()).isOpaque, images[index][3] === 1);
+            }
+            results.push({ check: 'fixed-image-size', engineID, size, images: prepared.length });
+        }
+    }
+    assert.equal((await readdir(path.join(dataDirectory, 'cache/modelark'))).length, images.length * 2 * 4);
+    // 保存したテイクの設定が、通常の投入処理からモックの受信画像まで引き継がれることを確かめる
+    const runner = new GenerationRunner(operations, dataDirectory);
+    try {
+        for (const engineID of ['modelark', 'fal']) {
+            const settings = { ...engine, engineId: engineID, model: engineID === 'modelark' ? 'seedance-2.5' : 'minimax/h3-max/reference-to-video', referenceImageSize: 1440 };
+            const composition = { engine: settings, references: [references[0]], prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: 'Sample landscape' }]] }] } };
+            const quote = await operations.estimateGeneration(project.id, session.id, composition);
+            const maximumQuote = await operations.estimateGeneration(project.id, session.id, { ...composition, engine: { ...settings, referenceImageSize: 'max' } });
+            assert.equal(quote.cost.usd, maximumQuote.cost.usd);
+            const take = await operations.generate(project.id, session.id, { composition, approvedEstimateJpy: quote.cost.estimatedJpy });
+            const adapter = operations.adapters.find((item) => item.id === engineID);
+            await runner.run({ projectID: project.id, sessionID: session.id, take }, {
+                id: engineID, submit: adapter.submit.bind(adapter), poll: async () => { throw new TransientPollError('Mock polling paused'); },
+            });
+            const body = received.at(-1).body;
+            const url = engineID === 'modelark' ? body.content.find((item) => item.type === 'image_url').image_url.url : body.reference_image_urls[0];
+            const metadata = await sharp(Buffer.from(url.split(',')[1], 'base64')).metadata();
+            assert.deepEqual([metadata.width, metadata.height], [1440, 720]);
+            const saved = (await operations.readSession(project.id, session.id)).session.takes.find((item) => item.id === take.id);
+            assert.equal(saved.engine.referenceImageSize, 1440);
+            assert.equal(saved.status, 'generating');
+            results.push({ check: 'runner-image-size', engineID, savedSize: saved.engine.referenceImageSize, received: [metadata.width, metadata.height] });
+        }
+    } finally { await runner.close(); }
+    // 元画像が6000pxを超える場合だけ、ModelArk の入力上限へ縮小する
+    const largePath = path.join(referenceDirectory, 'large-reference.png');
+    await sharp({ create: { width: 6400, height: 3200, channels: 3, background: '#356ca1' } }).png().toFile(largePath);
+    const largeReference = { refId: randomUUID(), kind: 'image', path: path.relative(projectsRoot, largePath), identity: await identify(largePath) };
+    for (const [engineID, expectedWidth] of [['modelark', 6000], ['fal', 6400]]) {
+        const [prepared] = await prepareReferences(config, dataDirectory, [largeReference], new ReferenceDelivery('unused'), signal, engineID);
+        const metadata = await sharp(Buffer.from(prepared.url.split(',')[1], 'base64')).metadata();
+        assert.deepEqual([metadata.width, metadata.height], [expectedWidth, expectedWidth / 2]);
+        results.push({ check: 'maximum-image-size', engineID, expectedWidth, actualWidth: metadata.width });
+    }
+    // 透過 PNG が30MBを超える場合は、透過を保持したまま容量内へ縮小する
+    const noisyPath = path.join(referenceDirectory, 'large-transparent-reference.png');
+    await sharp(randomBytes(3000 * 3000 * 4), { raw: { width: 3000, height: 3000, channels: 4 } }).png().toFile(noisyPath);
+    const noisyReference = { refId: randomUUID(), kind: 'image', path: path.relative(projectsRoot, noisyPath), identity: await identify(noisyPath) };
+    assert.ok(noisyReference.identity.size >= 30_000_000);
+    const [noisyPrepared] = await prepareReferences(config, dataDirectory, [noisyReference], new ReferenceDelivery('unused'), signal);
+    const noisyBytes = Buffer.from(noisyPrepared.url.split(',')[1], 'base64');
+    const noisyMetadata = await sharp(noisyBytes).metadata();
+    assert.ok(noisyBytes.length < 30_000_000);
+    assert.ok(noisyMetadata.width < 3000);
+    assert.equal((await sharp(noisyBytes).stats()).isOpaque, false);
+    results.push({ check: 'maximum-image-bytes', originalBytes: noisyReference.identity.size, actualBytes: noisyBytes.length, width: noisyMetadata.width, alphaPreserved: true });
     // ffprobe の実測値を操作層まで通し、尺の上限と参照動画の料金まで確認する
     for (const [fps, inputDuration, outputDuration, expectedTokens] of [[24, 2, 3, 4680], [24, 5, 5, 12480], [24, 10, 10, 26130], [24, 15, 15, 39780], [60, 5, 5, 32955], [60, 5, 3, 19305]]) {
         const filePath = path.join(referenceDirectory, `video-${fps}-${inputDuration}-${outputDuration}.mp4`);
@@ -151,6 +227,27 @@ try {
         assert.equal(quote.cost.usd, expectedUsd);
         assert.match(quote.cost.note, /公式の 16:9 の例から補間/);
         results.push({ check: 'fal-probed-quote', fps, inputDuration, outputDuration, expectedTokens, actualTokens: falVideoReferenceTokens(Math.min(info.duration, outputDuration) * info.frameRate, '480p'), expectedUsd, actualUsd: quote.cost.usd });
+    }
+    // 動画と音声は別々に15秒まで許可し、それぞれが超えた場合は画面とサーバーの両方で止める
+    const audioPath = path.join(referenceDirectory, 'audio-15.wav');
+    await execute('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'sine=duration=15', '-threads', '1', audioPath], { windowsHide: true });
+    const videoPath = path.join(referenceDirectory, 'video-24-15-15.mp4');
+    const mixed = [
+        { refId: randomUUID(), kind: 'video', path: path.relative(projectsRoot, videoPath), identity: await identify(videoPath), durationSec: 15 },
+        { refId: randomUUID(), kind: 'audio', path: path.relative(projectsRoot, audioPath), identity: await identify(audioPath), durationSec: 15 },
+    ];
+    for (const [engineId, model] of [['modelark', 'seedance-2.0'], ['modelark', 'seedance-2.5'], ['fal', 'minimax/h3-max/reference-to-video']]) {
+        const settings = { ...engine, engineId, model };
+        const composition = { engine: settings, references: mixed, prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: 'Sample landscape' }]] }] } };
+        const limits = capabilities(settings).referenceLimits;
+        assert.deepEqual(getReferenceLimitProblems(mixed, limits), []);
+        await operations.estimateGeneration(project.id, session.id, composition);
+        for (const kind of ['video', 'audio']) {
+            const extra = { ...mixed.find((reference) => reference.kind === kind), refId: randomUUID() };
+            assert.equal(getReferenceLimitProblems([...mixed, extra], limits).length, 1);
+            await assert.rejects(operations.estimateGeneration(project.id, session.id, { ...composition, references: [...mixed, extra] }), /それぞれ合計15秒/);
+        }
+        results.push({ check: 'separate-duration-limits', engineId, model, acceptedSeconds: [15, 15], rejectedSeconds: [[30, 15], [15, 30]] });
     }
 } finally {
     global.fetch = originalFetch;
