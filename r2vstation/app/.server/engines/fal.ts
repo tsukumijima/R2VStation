@@ -16,7 +16,7 @@ import type { EngineAdapter, PollResult, PreparedReference } from '~/.server/eng
 import type { Take } from '~/.server/schema';
 
 const submissionSchema = z.object({ request_id: z.string().min(1) });
-const statusSchema = z.object({ status: z.enum(['IN_QUEUE', 'IN_PROGRESS', 'COMPLETED']), error: z.string().nullish() });
+const statusSchema = z.object({ status: z.enum(['IN_QUEUE', 'IN_PROGRESS', 'COMPLETED']), queue_position: z.number().int().nonnegative().nullish(), error: z.string().nullish() });
 const resultSchema = z.object({ video: z.object({ url: z.string().url() }) });
 // data URI を含む JSON のメモリ使用量を抑えるため、ModelArk と同じ64MBの送信上限を使う
 // https://fal.ai/docs/documentation/model-apis/fal-cdn#data-uris
@@ -85,7 +85,7 @@ export class FalAdapter implements EngineAdapter {
      */
     async poll(engineJobId: string, signal: AbortSignal): Promise<PollResult> {
         const task = await this.request('/' + engineJobId + '/status', { signal }, statusSchema);
-        if (task.status === 'IN_QUEUE') return { status: 'queued' };
+        if (task.status === 'IN_QUEUE') return { status: 'queued', queuePosition: task.queue_position ?? undefined };
         if (task.status === 'IN_PROGRESS') return { status: 'running' };
         if (task.error) return { status: 'failed', error: task.error };
         const result = await this.request('/' + engineJobId, { signal }, resultSchema);

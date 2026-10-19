@@ -69,18 +69,50 @@ export class Operations {
      */
     async saveUIState(change: z.infer<typeof uiStateChangeSchema>) { return saveUIState(this.dataDirectory, change); }
 
-    /** 全作品の一覧と承認待ちの総数を返す。
-     * @returns ナビゲーション用の一覧と件数
+    /** 全作品の一覧と承認待ちの総数、指定したテイクの所要時間の目安を返す。
+     * @param durationTakes 所要時間の目安を求める生成中のテイク
+     * @returns ナビゲーション用の一覧と件数、テイク ID ごとの目安の秒数
      */
-    async navigation() {
+    async navigation(durationTakes: Take[] = []) {
         const { projects } = await this.listProjects();
         let pendingApprovalCount = 0;
+        const durationSamples = new Map<string, number[]>();
+        const seenJobs = new Set<string>();
+        /** 実際の生成条件の集計キーを求める (条件が違う生成の所要時間は目安に混ぜない)。
+         * @param engine 生成時の設定
+         * @returns 条件のキー
+         */
+        const durationKey = (engine: NonNullable<Take['engine']>) => JSON.stringify([engine.engineId, engine.model,
+            // Draft は設定の解像度に関係なく 480p で作るので、実際の解像度と下書きかどうかで分ける
+            engine.draft ? '480p' : engine.resolution, engine.draft,
+            ...(isImageEngine(engine) ? [engine.imageCount ?? 1, engine.quality ?? null] : [engine.duration])]);
+        const requestedKeys = new Set(durationTakes.flatMap((take) => take.engine ? [durationKey(take.engine)] : []));
         for (const project of projects) {
             for (const session of await listSessions(await resolveInside(this.config.projectsRoot, project.path))) {
                 pendingApprovalCount += session.data.takes.filter((take) => take.status === 'reserved' && (!take.groupIndex || take.groupIndex === 1)).length;
+                if (requestedKeys.size === 0) continue;
+                // 全作品のセッションを読む際に履歴も集計し、複製されたテイクや同時に生成した画像の組は1件にまとめる
+                for (const take of session.data.takes) {
+                    if (!take.engine || take.origin !== 'generated' || take.status !== 'completed' || !take.job?.submittedAt || !take.job.completedAt) continue;
+                    const key = durationKey(take.engine);
+                    if (!requestedKeys.has(key)) continue;
+                    const seconds = dayjs(take.job.completedAt).diff(dayjs(take.job.submittedAt), 'millisecond') / 1000;
+                    if (!Number.isFinite(seconds) || seconds <= 0) continue;
+                    const jobKey = JSON.stringify([take.engine.engineId, take.job.engineJobId ?? take.groupID ?? take.id]);
+                    if (seenJobs.has(jobKey)) continue;
+                    seenJobs.add(jobKey);
+                    durationSamples.set(key, [...durationSamples.get(key) ?? [], seconds]);
+                }
             }
         }
-        return { projects, pendingApprovalCount };
+        const estimatedDurationSeconds: Record<string, number | null> = {};
+        for (const take of durationTakes) {
+            // 同じ条件の履歴がなければ目安を出さない (画面は動き続けるバーにする)
+            const samples = take.engine ? durationSamples.get(durationKey(take.engine))?.sort((left, right) => left - right) : undefined;
+            const middle = samples ? Math.floor(samples.length / 2) : 0;
+            estimatedDurationSeconds[take.id] = samples ? (samples[middle] + samples[Math.floor((samples.length - 1) / 2)]) / 2 : null;
+        }
+        return { projects, pendingApprovalCount, estimatedDurationSeconds };
     }
 
     /** 全作品からジョブを集める。待ち行列の正本も Session.json に置く。
@@ -785,10 +817,10 @@ export class Operations {
     /** 手作業で変わったファイルを同期してから、セッションを読み書きする。
      * @param projectID 作品 ID
      * @param sessionID セッション ID
-     * @param change 更新処理
+     * @param change 更新処理 (false を返すと保存と通知を省く)
      * @returns 更新後の表示用データ
      */
-    async changeSession(projectID: string, sessionID: string, change: (session: Session, directory: string) => void | Promise<void>): Promise<SessionView> {
+    async changeSession(projectID: string, sessionID: string, change: (session: Session, directory: string) => void | false | Promise<void | false>): Promise<SessionView> {
         const project = await this.findProject(projectID);
         const directory = await resolveInside(this.config.projectsRoot, project.path);
         // 走査による ID の修復前に、曖昧な ID を使った編集を拒否する
@@ -797,19 +829,21 @@ export class Operations {
         return serialize(directory, async () => {
             const entry = await this.findSession(directory, sessionID);
             const filePath = path.join(entry.path, 'Session.json');
+            let hasChanged = false;
             await serialize(filePath, async () => {
                 entry.data = await readJSON(filePath, sessionSchema);
                 const before = new Map(entry.data.takes.map((take) => [take.id, JSON.stringify(generationBudgetEntry(take))]));
-                await change(entry.data, entry.path);
+                if (await change(entry.data, entry.path) === false) return;
                 // Session.json の保存が成功した後に、課金の変化を台帳へ反映する
                 const entries = entry.data.takes.flatMap((take) => {
                     const record = generationBudgetEntry(take);
                     return record && JSON.stringify(record) !== before.get(take.id) ? [record] : [];
                 });
                 await writeJSON(filePath, sessionSchema, entry.data);
+                hasChanged = true;
                 await recordBudgetEntries(this.dataDirectory, entries);
             });
-            this.sync.notify();
+            if (hasChanged) this.sync.notify();
             return this.sessionView(entry);
         });
     }

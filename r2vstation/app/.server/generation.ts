@@ -218,27 +218,49 @@ export class GenerationRunner {
                 signal.throwIfAborted();
                 step = 'submit';
                 const project = adapter.id.startsWith('runway-') ? (await this.operations.listProjects()).projects.find((item) => item.id === entry.projectID) : undefined;
+                // 同期型の画像 API は応答までが生成時間なので、呼び出す前に投入時刻を残す
+                let submittedAt = new Date().toISOString();
+                const isSynchronous = adapter.id === 'openai' || adapter.id === 'google';
+                if (isSynchronous) await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
+                    const target = data.takes.find((item) => item.id === take.id)!;
+                    for (const member of generationGroup(data, target)) member.job = { ...member.job, submittedAt, engineStatus: 'running' };
+                });
                 const result = await adapter.submit(take, references, draftTaskID, signal, project ? { ...project, sessionID: entry.sessionID } : undefined);
+                if (!isSynchronous) submittedAt = new Date().toISOString();
                 const updated = await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
                     target.status = 'generating';
-                    target.job = { engineJobId: result.engineJobId, submittedAt: new Date().toISOString() };
+                    target.job = { engineJobId: result.engineJobId, submittedAt };
                     for (const member of generationGroup(data, target)) { member.status = target.status; member.job = target.job; }
                 });
                 take = updated.takes.find((item) => item.id === take.id)!;
             }
             if (!take.job?.engineJobId) throw new Error('完了待ちに必要なタスク ID がありません。');
+            const engineJobID = take.job.engineJobId;
             step = 'poll';
             while (!signal.aborted) {
-                const result = await adapter.poll(take.job.engineJobId, signal);
+                const result = await adapter.poll(engineJobID, signal);
                 this.pollRetryAt.delete(take.id);
                 if (result.status === 'failed') { step = 'engine'; throw new Error(result.error ?? 'エンジンで生成に失敗しました。'); }
                 if (result.status === 'unknown') throw new Error('エンジンが未対応の状態を返しました。タスクの履歴を確認してください。');
-                if (result.status !== 'succeeded') { await delay(2000, undefined, { signal }); continue; }
+                if (result.status !== 'succeeded') {
+                    // 値が変わったときだけ保存し、待ち順やパーセンテージが表示から消えた場合も正本へ反映する
+                    const engineStatus = result.status;
+                    if (take.job?.engineStatus !== engineStatus || take.job?.queuePosition !== result.queuePosition || take.job?.progress !== result.progress) {
+                        const updated = await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
+                            const target = data.takes.find((item) => item.id === take.id)!;
+                            if (target.status !== 'generating' || !target.job || target.job.engineJobId !== engineJobID) return false;
+                            if (target.job.engineStatus === engineStatus && target.job.queuePosition === result.queuePosition && target.job.progress === result.progress) return false;
+                            for (const member of generationGroup(data, target)) member.job = { ...member.job, engineStatus, queuePosition: result.queuePosition, progress: result.progress };
+                        });
+                        take = updated.takes.find((item) => item.id === take.id)!;
+                    }
+                    await delay(2000, undefined, { signal }); continue;
+                }
                 // 課金実績は取り込みの成否に関係なく、エンジンの成功が分かった時点で残す
                 await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
-                    target.job = { ...target.job, completedAt: new Date().toISOString() };
+                    target.job = { ...target.job, completedAt: target.job?.completedAt ?? new Date().toISOString() };
                     if (target.cost && result.tokens !== undefined) {
                         target.cost.tokens = result.tokens;
                         target.cost.usd = result.tokens / 1_000_000 * modelarkTokenPrice(target.engine!, (target.cost.referenceVideoSeconds ?? 0) > 0);
@@ -277,7 +299,7 @@ export class GenerationRunner {
                             await assertAbsent(destination);
                             await copyFile(imagePath, destination, constants.COPYFILE_EXCL);
                             target.file = { name, identity: await identify(destination) };
-                            target.job = { ...leader.job, completedAt: new Date().toISOString() };
+                            target.job = { ...leader.job };
                         });
                     }
                     await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {

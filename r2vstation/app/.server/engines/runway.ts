@@ -756,7 +756,7 @@ export class RunwayBrowser {
                     const cancel = output.getByRole('button', { name: 'Cancel', exact: true });
                     const failure = output.getByText(/failed|error|rejected/i);
                     await images.first().or(cancel).or(failure).first().waitFor({ state: 'attached' });
-                    if (await cancel.count()) return { status: 'running' };
+                    if (await cancel.count()) return this.readProgress(output);
                     if (await failure.count()) return { status: 'failed', error: await failure.first().innerText() };
                     const paths = await this.imageResultPaths(row);
                     if (paths.length !== job.imageCount) throw new TransientPollError('Runway の完成画像を読み込み中です。同じ結果を再確認します。');
@@ -781,9 +781,8 @@ export class RunwayBrowser {
                     await this.saveJob(takeID, job);
                     return { status: 'succeeded', videoUrl: `runway:${takeID}` };
                 }
-                const text = await output.innerText();
                 // 再試行中の表示にも failed が含まれ得るため、処理中の Cancel を先に判定する
-                if (await row.getByRole('button', { name: 'Cancel', exact: true }).count() > 0) return { status: /queued|waiting/i.test(text) ? 'queued' : 'running' };
+                if (await row.getByRole('button', { name: 'Cancel', exact: true }).count() > 0) return this.readProgress(output);
                 if (await failure.count() > 0) throw new Error(await failure.innerText());
                 if (await unavailable.count() === 0) break;
                 if (attempt === 1) throw new Error('この生成結果は Runway で取得できなくなっています。Runway の履歴を確認してください。');
@@ -792,6 +791,19 @@ export class RunwayBrowser {
             }
             throw new Error('Runway の結果の状態を読み取れません。セッションの履歴を確認してください。');
         });
+    }
+
+    /** 対象の出力領域に表示された待ち状態とパーセンテージだけを読む。
+     * @param output 入力を照合済みの結果行の出力領域
+     * @returns 状態と、パーセンテージが表示されている場合の割合
+     */
+    private async readProgress(output: Locator): Promise<PollResult> {
+        const text = await output.innerText();
+        const status = /queued|waiting/i.test(text) ? 'queued' : 'running';
+        // 同じ出力領域にパーセンテージが1つだけあるときに限り、表示値を採用する
+        const percentages = [...text.matchAll(/(?<![\d.+-])\b(\d{1,3}(?:\.\d+)?)\s*%/g)];
+        const percent = percentages.length === 1 ? Number(percentages[0][1]) : undefined;
+        return { status, progress: status === 'running' && percent !== undefined && percent <= 100 ? percent / 100 : undefined };
     }
 
     /** Runway のダウンロードボタンから、同じ結果を一時ファイルへ保存する。

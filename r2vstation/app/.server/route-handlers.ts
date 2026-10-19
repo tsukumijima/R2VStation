@@ -58,7 +58,9 @@ export async function projectLoader({ context, params, request }: LoaderFunction
     const data = await operations.openProject(projectID);
     const references = await operations.searchReferences(new URL(request.url).searchParams.get('q') ?? '', projectID);
     const uiState = await operations.saveUIState({ lastProjectID: projectID });
-    return { ...data, ...await operations.navigation(), references, blocks: await operations.listBlocks(), uiState };
+    const durationTakes = data.sessions.flatMap((session) => session.takes.filter((take) =>
+        take.status === 'generating' || (take.status === 'submitting' && take.job?.submittedAt !== undefined)));
+    return { ...data, ...await operations.navigation(durationTakes), references, blocks: await operations.listBlocks(), uiState };
 }
 export type ProjectLoaderData = Awaited<ReturnType<typeof projectLoader>>;
 

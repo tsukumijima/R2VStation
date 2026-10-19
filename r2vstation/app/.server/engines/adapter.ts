@@ -7,6 +7,7 @@ export type PreparedReference = { kind: Composition['references'][number]['kind'
 export type GenerationProject = { id: string; name: string; path: string; sessionID: string };
 export type PollResult = {
     status: 'queued' | 'running' | 'succeeded' | 'failed' | 'unknown';
+    queuePosition?: number; progress?: number;
     videoUrl?: string; tokens?: number; error?: string;
     imageUrls?: string[]; actualUsd?: number; usage?: Record<string, unknown>;
 };

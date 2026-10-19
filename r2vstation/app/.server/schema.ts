@@ -53,6 +53,8 @@ export const takeSchema = z.object({
     file: fileSchema.optional(), tile: fileSchema.optional(),
     job: z.object({
         engineJobId: z.string().optional(), submittedAt: z.string().optional(), completedAt: z.string().optional(),
+        engineStatus: z.enum(['queued', 'running']).optional(), queuePosition: z.number().int().nonnegative().optional(),
+        progress: z.number().min(0).max(1).optional(),
         error: z.object({ step: z.string(), message: z.string(), screenshot: z.string().optional() }).optional(),
     }).optional(),
     queueKey: z.string().optional(),
