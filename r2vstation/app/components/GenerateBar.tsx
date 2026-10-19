@@ -8,8 +8,16 @@ import { formatJpy } from '~/utils/PromptDoc';
 
 import styles from './GenerateBar.module.scss';
 
-import type { CostEstimate, EngineOption, EngineSettings, ImageCount, ImageQuality, ModelCapability, MonthlyBudget } from '~/components/GenerateViewModels';
+import type { CostEstimate, EngineOption, EngineSettings, ImageCount, ImageQuality, ModelCapability, MonthlyBudget, ReferenceImageSize } from '~/components/GenerateViewModels';
 
+
+/** 参照画像を送る大きさの選択肢 (既定は元の画質のまま。料金は画像の大きさで変わらない) */
+const REFERENCE_IMAGE_SIZES: { value: ReferenceImageSize; label: string; shortLabel: string; description: string }[] = [
+    { value: 'max', label: '元の画質のまま', shortLabel: '参照 元画質', description: 'エンジンの上限を超える画像だけ、上限まで縮小して送ります' },
+    { value: 2048, label: '長辺 2048px', shortLabel: '参照 2048px', description: 'これより大きい画像だけ縮小します (拡大はしません)' },
+    { value: 1440, label: '長辺 1440px', shortLabel: '参照 1440px', description: 'これより大きい画像だけ縮小します (拡大はしません)' },
+    { value: 1024, label: '長辺 1024px', shortLabel: '参照 1024px', description: 'これより大きい画像だけ縮小します (拡大はしません)' },
+];
 
 /** 1回に作る画像の枚数の選択肢 (モデルが作れない枚数は理由を添えて選べなくする) */
 const IMAGE_COUNTS: ImageCount[] = [1, 2, 4];
@@ -72,6 +80,8 @@ export function normalizeEngineSettings(engines: readonly EngineOption[], settin
         quality: model.qualities.length === 0
             ? undefined
             : (model.qualities.includes(settings.quality ?? 'medium') ? settings.quality ?? 'medium' : model.qualities[0]) as ImageQuality,
+        // 参照画像の大きさは、エンジンを替えても選んだ値を保つ (効かないエンジンでは使われない)
+        referenceImageSize: settings.referenceImageSize ?? 'max',
     };
 }
 
@@ -252,6 +262,17 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                             Draft
                             </Button>
                         </Tooltip>
+                    )}
+                    {/* 画像を縮小して送るエンジンだけ、参照画像を送る大きさを選べる */}
+                    {model.supportsReferenceImageSize === true && (
+                        <SettingDropdown
+                            ariaLabel="参照画像の大きさ"
+                            icon="solar:gallery-minimalistic-linear"
+                            value={String(value.referenceImageSize ?? 'max')}
+                            valueLabel={REFERENCE_IMAGE_SIZES.find(size => String(size.value) === String(value.referenceImageSize ?? 'max'))?.shortLabel}
+                            options={REFERENCE_IMAGE_SIZES.map(size => ({ key: String(size.value), label: size.label, description: size.description }))}
+                            onSelect={size => update({ referenceImageSize: size === 'max' ? 'max' : Number(size) as ReferenceImageSize })}
+                        />
                     )}
                 </div>
             )}
