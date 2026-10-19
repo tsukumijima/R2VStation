@@ -7,6 +7,7 @@ import { useSignal } from '@preact/signals-react';
 import dayjs from 'dayjs';
 import { useEffect, useRef } from 'react';
 
+import { TwoStepButton } from '~/components/TwoStepButton';
 import { formatJpy } from '~/utils/PromptDoc';
 import { sortableAccessibility } from '~/utils/sortableAccessibility';
 
@@ -37,7 +38,7 @@ interface ApprovalListProps {
 /**
  * 承認待ちの予約と待ち行列
  *
- * 予約は内容と見積もりを見て「約 ¥X で投入」を押す。金額をボタンに書いているので、生成バーと違って1回で投入する。
+ * 予約は内容と見積もりを見て「約 ¥X で投入」を押す。課金のある予約は生成バーと同じく、もう一度押したときに投入する。
  * 待ち行列はドラッグで並べ替え、取り消せる。
  */
 export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueue, disabledReason = null, reorderDisabledReason = null }: ApprovalListProps) {
@@ -47,7 +48,6 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
     const reserved = items.filter(item => item.status === 'reserved');
     // 並べ替えを落とした瞬間に新しい並びを見せるため、待ち行列を手元に写して先に動かす
     const queue = useSignal(items.filter(item => item.status === 'queued'));
-    const runningIds = useSignal<ReadonlySet<string>>(new Set());
 
     // 親が描き直すたびに一覧は作り直されるので、待ち行列の中身と順番が変わったときだけ写し直す
     // (並べ替えの直後に、サーバーの返事より前の古い順番へ戻さないため)
@@ -80,20 +80,6 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
         const moved = arrayMove(queue.value, ids.indexOf(String(active.id)), ids.indexOf(String(over.id)));
         queue.value = moved;
         onReorderQueue(moved.map(item => item.takeId));
-    };
-
-    /**
-     * 予約を投入し、終わるまでその行のボタンを読み込み中にする
-     *
-     * @param takeId 投入する予約
-     */
-    const approve = async (takeId: string) => {
-        runningIds.value = new Set([...runningIds.value, takeId]);
-        try {
-            await onApprove(takeId);
-        } finally {
-            runningIds.value = new Set([...runningIds.value].filter(id => id !== takeId));
-        }
     };
 
     return (
@@ -139,16 +125,15 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
                                 >
                                     {/* 押せないボタンでもツールチップを出せるように包む */}
                                     <span>
-                                        <Button
+                                        <TwoStepButton
                                             size="sm"
-                                            color="primary"
+                                            isTwoStep={item.estimateJpy > 0}
+                                            label={item.estimateJpy > 0 ? `約 ¥${formatJpy(item.estimateJpy)} で投入` : '追加の料金なしで投入'}
+                                            armedLabel={`もう一度押して ¥${formatJpy(item.estimateJpy)} で投入`}
+                                            icon="solar:videocamera-record-linear"
                                             isDisabled={isOverBudget || isDisabled || item.unavailableReason !== null}
-                                            isLoading={runningIds.value.has(item.takeId)}
-                                            startContent={runningIds.value.has(item.takeId) === false ? <Icon icon="solar:videocamera-record-linear" width="18" /> : undefined}
-                                            onPress={() => void approve(item.takeId)}
-                                        >
-                                            {item.estimateJpy > 0 ? `約 ¥${formatJpy(item.estimateJpy)} で投入` : '追加の料金なしで投入'}
-                                        </Button>
+                                            onConfirm={() => onApprove(item.takeId)}
+                                        />
                                     </span>
                                 </Tooltip>
                             </div>
