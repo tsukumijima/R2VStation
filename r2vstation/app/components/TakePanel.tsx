@@ -5,6 +5,7 @@ import dayjs from 'dayjs';
 import { useEffect, useRef } from 'react';
 
 import { ContextMenu } from '~/components/ContextMenu';
+import { IMAGE_QUALITY_LABELS, formatTakeName } from '~/components/GenerateViewModels';
 import { TwoStepButton } from '~/components/TwoStepButton';
 import { useLongPress } from '~/hooks/useLongPress';
 import EntryListSelection from '~/utils/EntryListSelection';
@@ -13,7 +14,7 @@ import { formatJpy } from '~/utils/PromptDoc';
 import styles from './TakePanel.module.scss';
 
 import type { ContextMenuItem, ContextMenuPosition } from '~/components/ContextMenu';
-import type { FinalizeOption, RatingAxis, RatingValue, TakeItem } from '~/components/GenerateViewModels';
+import type { FinalizeOption, RatingAxis, RatingValue, SessionKind, TakeItem } from '~/components/GenerateViewModels';
 import type { IEntryListSelectionResult } from '~/utils/EntryListSelection';
 
 
@@ -26,6 +27,9 @@ const RATING_LABELS: Record<RatingValue, string> = {
 
 /** メモを保存するまでの待ち時間 (ミリ秒) */
 const MEMO_SAVE_DEBOUNCE_MS = 600;
+
+/** 画像の組の一覧で、1つの組が取る高さの上限 (px) */
+const IMAGE_GROUP_MAX_HEIGHT_PX = 150;
 
 /** 左右のスワイプと見なす横の移動量 (px) */
 const SWIPE_THRESHOLD_PX = 60;
@@ -42,8 +46,21 @@ const KEYBOARD_SHORTCUTS: { keys: string[]; description: string }[] = [
     { keys: ['?'], description: 'このキーの一覧を出す' },
 ];
 
+/** 画像のセッションのキー操作の一覧 (? で出す) */
+const IMAGE_KEYBOARD_SHORTCUTS: { keys: string[]; description: string }[] = [
+    { keys: ['1', '2', '3'], description: '評価 (部分的に使える / 使える / 本命)。同じキーで外す' },
+    { keys: ['X'], description: '不採用にする / 不採用から戻す' },
+    { keys: ['←', '→'], description: '前後の画像へ移る (↑↓ も同じ。Shift で範囲を選ぶ)' },
+    { keys: ['Enter'], description: '選んだ1枚を大きく見る' },
+    { keys: ['Esc'], description: '組の表示に戻る' },
+    { keys: ['Ctrl', 'A'], description: 'すべての画像を選ぶ (評価と不採用は選んだ全件にかかる)' },
+    { keys: ['Ctrl', 'Z'], description: '直前の評価・不採用・メモの操作を元に戻す' },
+    { keys: ['?'], description: 'このキーの一覧を出す' },
+];
 
 interface TakePanelProps {
+    /** セッションの種類。画像は組ごとに並べ、選んだ組を分割して大きく見る */
+    kind: SessionKind;
     /** セッションのテイク (生成中・待ち行列・承認待ち・失敗を含む) */
     takes: TakeItem[];
     /** いま大きく見ているテイク (URL のテイク) */
@@ -70,16 +87,6 @@ interface TakePanelProps {
     onOpenInMaterials: (takeId: string) => void;
 }
 
-
-/**
- * テイク番号を「Take03」の形にする
- *
- * @param take テイク
- * @returns 表示名
- */
-function takeName(take: TakeItem): string {
-    return `Take${String(take.number).padStart(2, '0')}`;
-}
 
 /**
  * 経過時間を「3分12秒」の形にする
@@ -119,6 +126,7 @@ function isShortcutTarget(target: EventTarget | null): boolean {
  * キーボード: 映像 1/2/3、音声 Shift+1/2/3、同じキーで外す、X で不採用、←→ で前後、T でプレイヤーとタイルの切り替え、Ctrl+Z で取り消し、? でキー一覧。
  */
 export function TakePanel({
+    kind,
     takes,
     currentTakeId,
     onCurrentTakeChange,
@@ -138,6 +146,9 @@ export function TakePanel({
     const currentId = useSignal(currentTakeId);
     const previewMode = useSignal<'player' | 'tile'>('player');
     const listMode = useSignal<'thumbnail' | 'tile'>('thumbnail');
+    // 画像のセッションで、選んだ組を分割で見るか、選んだ1枚を大きく見るか
+    const imageView = useSignal<'group' | 'single'>('group');
+    const isImage = kind === 'image';
     const isRejectedShown = useSignal(true);
     const isHelpOpen = useSignal(false);
     const isSentPromptOpen = useSignal(false);
@@ -157,10 +168,10 @@ export function TakePanel({
         }
     }, [currentTakeId, currentId, selectedIds]);
 
-    // 一覧に見せるテイク (不採用を隠す切り替えを反映し、番号の順に並べる)
+    // 一覧に見せるテイク (不採用を隠す切り替えを反映し、番号の順に並べる。画像の組の中は a〜d の順)
     const visibleTakes = useComputed(() => takesSignal.value
         .filter(take => isRejectedShown.value === true || take.isRejected === false)
-        .sort((a, b) => a.number - b.number));
+        .sort((a, b) => a.number - b.number || (a.groupIndex ?? 0) - (b.groupIndex ?? 0)));
     const visibleIds = useComputed(() => visibleTakes.value.map(take => take.takeId));
     const currentTake = useComputed(() => takesSignal.value.find(take => take.takeId === currentId.value) ?? null);
 
@@ -270,9 +281,17 @@ export function TakePanel({
                 return;
             }
             const digit = /^Digit([123])$/.exec(event.code);
-            if (digit !== null && take !== null) {
+            // ボタンの上の Enter はそのボタンを押す操作なので、画像の表示の切り替えには使わない
+            const isOnButton = event.target instanceof HTMLElement && event.target.closest('button, a') !== null;
+            // 画像は評価が1つだけなので、Shift つきの数字 (音声の評価) は受け付けない
+            if (digit !== null && take !== null && (isImage === false || event.shiftKey === false)) {
                 event.preventDefault();
                 rate(take.takeId, event.shiftKey === true ? 'audio' : 'video', Number(digit[1]) as RatingValue);
+            } else if (isImage === true && event.key === 'Enter' && take !== null && isOnButton === false) {
+                event.preventDefault();
+                imageView.value = 'single';
+            } else if (isImage === true && event.key === 'Escape') {
+                imageView.value = 'group';
             } else if (event.code === 'KeyX' && take !== null) {
                 event.preventDefault();
                 toggleRejected(take.takeId);
@@ -282,7 +301,7 @@ export function TakePanel({
             } else if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
                 event.preventDefault();
                 move(1, event.shiftKey);
-            } else if (event.code === 'KeyT') {
+            } else if (event.code === 'KeyT' && isImage === false) {
                 event.preventDefault();
                 previewMode.value = previewMode.value === 'player' ? 'tile' : 'player';
             } else if (event.key === '?') {
@@ -302,6 +321,8 @@ export function TakePanel({
      */
     const handleItemClick = (event: React.MouseEvent, takeId: string) => {
         event.stopPropagation();
+        // 画像の一覧から選んだら、その組を分割で見せる
+        imageView.value = 'group';
         const ids = visibleIds.value;
         if (event.shiftKey === true) {
             applySelection(EntryListSelection.extendRange(ids, snapshot(), takeId, event.metaKey === true || event.ctrlKey === true));
@@ -335,14 +356,34 @@ export function TakePanel({
                 isDisabled: take.sentPrompt === null,
                 onAction: () => onRestorePrompt(take.takeId),
             },
-            { key: 'materials', label: '素材ツールで開く', icon: 'solar:magic-stick-3-linear', isDisabled: take.videoUrl === null, onAction: () => onOpenInMaterials(take.takeId) },
+            { key: 'materials', label: '素材ツールで開く', icon: 'solar:magic-stick-3-linear', isDisabled: take.fileUrl === null, onAction: () => onOpenInMaterials(take.takeId) },
         ];
     };
 
     const take = currentTake.value;
     const menuTake = menu.value === null ? null : takesSignal.value.find(item => item.takeId === menu.value?.takeId) ?? null;
+    // いま見ている画像と同じ組の画像 (a〜d の順。組でない画像はその1枚だけ)
+    const groupTakes = take === null
+        ? []
+        : take.groupId === null
+            ? [take]
+            : takesSignal.value.filter(item => item.groupId === take.groupId).sort((a, b) => (a.groupIndex ?? 0) - (b.groupIndex ?? 0));
 
-    const list = (
+    const list = isImage === true ? (
+        <ImageGroupGrid
+            takes={visibleTakes.value}
+            selectedIds={selectedIds.value}
+            currentId={currentId.value}
+            layout={layout}
+            now={now.value}
+            listRef={listRef}
+            onItemClick={handleItemClick}
+            onBackgroundClick={() => applySelection(EntryListSelection.clearSelection(snapshot()))}
+            onOpenMenu={(takeId, position) => {
+                menu.value = { takeId, position };
+            }}
+        />
+    ) : (
         <TakeList
             takes={visibleTakes.value}
             selectedIds={selectedIds.value}
@@ -361,19 +402,22 @@ export function TakePanel({
 
     const listToolbar = (
         <div className={styles['take-panel__list-toolbar']}>
-            <Tooltip content={listMode.value === 'thumbnail' ? 'タイル画像の並びにします (全テイクの構成を見比べられます)' : 'サムネイルの並びに戻します'}>
-                <Button
-                    size="sm"
-                    variant="light"
-                    isIconOnly
-                    aria-label={listMode.value === 'thumbnail' ? 'タイル画像の並びにする' : 'サムネイルの並びにする'}
-                    onPress={() => {
-                        listMode.value = listMode.value === 'thumbnail' ? 'tile' : 'thumbnail';
-                    }}
-                >
-                    <Icon icon={listMode.value === 'thumbnail' ? 'solar:widget-4-linear' : 'solar:list-linear'} width="18" />
-                </Button>
-            </Tooltip>
+            {/* 画像はタイル画像を作らないので、並びの切り替えを出さない */}
+            {isImage === false && (
+                <Tooltip content={listMode.value === 'thumbnail' ? 'タイル画像の並びにします (全テイクの構成を見比べられます)' : 'サムネイルの並びに戻します'}>
+                    <Button
+                        size="sm"
+                        variant="light"
+                        isIconOnly
+                        aria-label={listMode.value === 'thumbnail' ? 'タイル画像の並びにする' : 'サムネイルの並びにする'}
+                        onPress={() => {
+                            listMode.value = listMode.value === 'thumbnail' ? 'tile' : 'thumbnail';
+                        }}
+                    >
+                        <Icon icon={listMode.value === 'thumbnail' ? 'solar:widget-4-linear' : 'solar:list-linear'} width="18" />
+                    </Button>
+                </Tooltip>
+            )}
             {/* 細い列でも1行に収まるよう、目のアイコンと短い文言の切り替えにする */}
             <Tooltip content={isRejectedShown.value === true ? '不採用のテイクも一覧に出しています。押すと隠します' : '不採用のテイクを隠しています。押すと一覧に出します'}>
                 <Button
@@ -396,10 +440,22 @@ export function TakePanel({
     return (
         // 外側の箱は、テイクの面の幅で配置を変える (コンテナークエリ) ための入れ物
         <div className={styles['take-panel-container']}>
-            <div className={[styles['take-panel'], styles[`take-panel--${layout}`], styles[`take-panel--list-${listMode.value}`]].join(' ')}>
+            <div className={[styles['take-panel'], styles[`take-panel--${layout}`], styles[`take-panel--list-${isImage === true ? 'image' : listMode.value}`]].join(' ')}>
                 <div className={styles['take-panel__detail']}>
                     <TakePreview
                         take={take}
+                        image={isImage === true ? {
+                            groupTakes,
+                            view: imageView.value,
+                            onViewChange: (view) => {
+                                imageView.value = view;
+                            },
+                            // 分割の1枚を押したら、その1枚を選んで大きく見る
+                            onSelectImage: (takeId) => {
+                                applySelection(EntryListSelection.selectSingle(visibleIds.value, snapshot(), takeId));
+                                imageView.value = 'single';
+                            },
+                        } : null}
                         mode={previewMode.value}
                         now={now.value}
                         onModeChange={(mode) => {
@@ -419,6 +475,7 @@ export function TakePanel({
                         <TakeActions
                             key={take.takeId}
                             take={take}
+                            kind={kind}
                             selectionCount={selectedIds.value.has(take.takeId) === true ? selectedIds.value.size : 1}
                             layout={layout}
                             finalizeOptions={finalizeOptions}
@@ -450,7 +507,7 @@ export function TakePanel({
 
                 <ContextMenu
                     position={menu.value?.position ?? null}
-                    ariaLabel={menuTake !== null ? `${takeName(menuTake)} の操作` : 'テイクの操作'}
+                    ariaLabel={menuTake !== null ? `${formatTakeName(menuTake)} の操作` : 'テイクの操作'}
                     items={menuTake !== null ? menuItemsFor(menuTake) : []}
                     onClose={() => {
                         menu.value = null;
@@ -467,7 +524,7 @@ export function TakePanel({
                         </ModalHeader>
                         <ModalBody className="pb-6">
                             <dl className={styles['shortcut-list']}>
-                                {KEYBOARD_SHORTCUTS.map(shortcut => (
+                                {(isImage === true ? IMAGE_KEYBOARD_SHORTCUTS : KEYBOARD_SHORTCUTS).map(shortcut => (
                                     <div key={shortcut.description} className={styles['shortcut-list__row']}>
                                         <dt className="flex shrink-0 gap-1">{shortcut.keys.map(key => <Kbd key={key}>{key}</Kbd>)}</dt>
                                         <dd>{shortcut.description}</dd>
@@ -485,8 +542,20 @@ export function TakePanel({
 
 // ***** 大きなプレビュー *****
 
+/** 画像のセッションの大きな表示 (選んだ組の分割と、選んだ1枚) */
+interface ImagePreview {
+    /** いま見ている画像と同じ組の画像 (a〜d の順) */
+    groupTakes: TakeItem[];
+    view: 'group' | 'single';
+    onViewChange: (view: 'group' | 'single') => void;
+    /** 分割の1枚を選んで大きく見る */
+    onSelectImage: (takeId: string) => void;
+}
+
 interface TakePreviewProps {
     take: TakeItem | null;
+    /** 画像のセッションの表示 (動画は null) */
+    image: ImagePreview | null;
     mode: 'player' | 'tile';
     now: number;
     onModeChange: (mode: 'player' | 'tile') => void;
@@ -498,40 +567,71 @@ interface TakePreviewProps {
 
 /**
  * 選んだテイクの大きなプレビュー (動画プレイヤーかタイル画像)。まだ動画がないテイクは状態を出す
+ *
+ * 画像のセッションでは、選んだ組を枚数に合わせて分割して見せ、分割の1枚を押すとその1枚を大きく見せる。
  */
-function TakePreview({ take, mode, now, onModeChange, onSwipe, onOpenMenu, onOpenHelp }: TakePreviewProps) {
+function TakePreview({ take, image, mode, now, onModeChange, onSwipe, onOpenMenu, onOpenHelp }: TakePreviewProps) {
     const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
     return (
         <div className={styles['take-preview']}>
             <div className={styles['take-preview__header']}>
-                <ButtonGroup size="sm" variant="flat">
-                    <Button
-                        aria-pressed={mode === 'player'}
-                        color={mode === 'player' ? 'primary' : 'default'}
-                        startContent={<Icon icon="solar:play-linear" width="16" />}
-                        onPress={() => onModeChange('player')}
-                    >
+                {image !== null ? (
+                    // 面が狭いときは文言を隠してアイコンだけにし、テイク名の場所を残す
+                    <ButtonGroup size="sm" variant="flat" className="shrink-0">
+                        <Button
+                            aria-pressed={image.view === 'group'}
+                            aria-label="組で見る"
+                            color={image.view === 'group' ? 'primary' : 'default'}
+                            className="min-w-0"
+                            startContent={<Icon icon="solar:widget-linear" width="16" />}
+                            onPress={() => image.onViewChange('group')}
+                        >
+                            <span className={styles['take-preview__mode-label']}>組</span>
+                        </Button>
+                        <Button
+                            aria-pressed={image.view === 'single'}
+                            aria-label="1枚で見る"
+                            color={image.view === 'single' ? 'primary' : 'default'}
+                            className="min-w-0"
+                            startContent={<Icon icon="solar:gallery-linear" width="16" />}
+                            onPress={() => image.onViewChange('single')}
+                        >
+                            <span className={styles['take-preview__mode-label']}>1枚</span>
+                        </Button>
+                    </ButtonGroup>
+                ) : (
+                    <ButtonGroup size="sm" variant="flat">
+                        <Button
+                            aria-pressed={mode === 'player'}
+                            color={mode === 'player' ? 'primary' : 'default'}
+                            startContent={<Icon icon="solar:play-linear" width="16" />}
+                            onPress={() => onModeChange('player')}
+                        >
                         プレイヤー
-                    </Button>
-                    <Button
-                        aria-pressed={mode === 'tile'}
-                        color={mode === 'tile' ? 'primary' : 'default'}
-                        startContent={<Icon icon="solar:widget-4-linear" width="16" />}
-                        onPress={() => onModeChange('tile')}
-                    >
+                        </Button>
+                        <Button
+                            aria-pressed={mode === 'tile'}
+                            color={mode === 'tile' ? 'primary' : 'default'}
+                            startContent={<Icon icon="solar:widget-4-linear" width="16" />}
+                            onPress={() => onModeChange('tile')}
+                        >
                         タイル
-                    </Button>
-                </ButtonGroup>
+                        </Button>
+                    </ButtonGroup>
+                )}
                 {take !== null && (
                     <div className={styles['take-preview__title']}>
-                        <span className="font-bold">{takeName(take)}</span>
+                        <span className="shrink-0 font-bold">{formatTakeName(take)}</span>
                         <span className="text-app-light">{take.modelLabel}</span>
                         <span className={styles['take-preview__meta']}>
                             {/* 手で置いた動画は生成の設定を持たないので、そのことだけを出す */}
                             {take.isManual === true
                                 ? take.engineLabel
-                                : `${take.engineLabel} · ${take.resolution} · ${take.ratio} · ${take.duration}s · v${take.version}`}
+                                : image !== null
+                                    // 画像は尺の代わりに品質を出す (品質を選べないモデルは出さない)
+                                    ? `${take.engineLabel} · ${take.resolution} · ${take.ratio}${take.quality !== null ? ` · 品質 ${IMAGE_QUALITY_LABELS[take.quality] ?? take.quality}` : ''} · v${take.version}`
+                                    : `${take.engineLabel} · ${take.resolution} · ${take.ratio} · ${take.duration}s · v${take.version}`}
                             {take.isDraft === true && ' · Draft'}
                             {take.draftOfNumber !== null && ` · Take${String(take.draftOfNumber).padStart(2, '0')} の本生成`}
                         </span>
@@ -578,7 +678,9 @@ function TakePreview({ take, mode, now, onModeChange, onSwipe, onOpenMenu, onOpe
                     }
                 }}
             >
-                <PreviewStage take={take} mode={mode} now={now} />
+                {image !== null
+                    ? <ImageStage take={take} image={image} now={now} />
+                    : <PreviewStage take={take} mode={mode} now={now} />}
             </div>
         </div>
     );
@@ -630,11 +732,11 @@ function PreviewStage({ take, mode, now }: { take: TakeItem | null; mode: 'playe
     }
     if (mode === 'tile') {
         return take.tileUrl !== null
-            ? <img key={take.tileUrl} src={take.tileUrl} alt={`${takeName(take)} のタイル画像`} className={styles['take-preview__tile']} />
+            ? <img key={take.tileUrl} src={take.tileUrl} alt={`${formatTakeName(take)} のタイル画像`} className={styles['take-preview__tile']} />
             : <StageMessage icon="svg-spinners:ring-resize" title="タイル画像を作っています" description="T でプレイヤーに切り替えると再生できます。" />;
     }
-    return take.videoUrl !== null
-        ? <video key={take.videoUrl} src={take.videoUrl} poster={take.thumbnailUrl ?? undefined} controls loop playsInline className={styles['take-preview__video']} />
+    return take.fileUrl !== null
+        ? <video key={take.fileUrl} src={take.fileUrl} poster={take.thumbnailUrl ?? undefined} controls loop playsInline className={styles['take-preview__video']} />
         : <StageMessage icon="solar:danger-triangle-linear" title="動画のファイルが見つかりません" />;
 }
 
@@ -651,11 +753,255 @@ function StageMessage({ icon, title, description, tone }: { icon: string; title:
     );
 }
 
+/**
+ * まだ動画や画像がないテイクの、縮小画像の上に重ねる状態の印を求める
+ *
+ * @param take テイク
+ * @param now いまの時刻 (ミリ秒。生成中の経過時間に使う)
+ * @returns 印のアイコンと文言 (届いたテイクは null)
+ */
+function takeStatusBadge(take: TakeItem, now: number): { icon: string; label: string } | null {
+    switch (take.status) {
+        case 'reserved': return { icon: 'solar:checklist-minimalistic-linear', label: '承認待ち' };
+        case 'queued': return { icon: 'solar:hourglass-linear', label: '待ち行列' };
+        case 'submitting': return take.isSubmissionUnknown === true
+            ? { icon: 'solar:question-circle-linear', label: '投入不明' }
+            : { icon: 'svg-spinners:ring-resize', label: '投入中' };
+        case 'generating': return { icon: 'svg-spinners:ring-resize', label: take.submittedAt !== null ? formatElapsed(take.submittedAt, now) : '生成中' };
+        case 'failed': return { icon: 'solar:danger-triangle-linear', label: '失敗' };
+        default: return null;
+    }
+}
+
+
+// ***** 画像の組 *****
+
+/**
+ * 画像の縦横比を、幅を高さで割った値にする (CSS の aspect-ratio にも使う)
+ *
+ * @param ratio 生成の設定の縦横比 (16:9 など。Auto は入力に合わせるので正方形で代用する)
+ * @returns 幅 / 高さ
+ */
+function toAspectRatio(ratio: string): number {
+    const match = /^(\d+):(\d+)$/.exec(ratio);
+    return match !== null ? Number(match[1]) / Number(match[2]) : 1;
+}
+
+/**
+ * 番号の順に並んだ画像を、同時に作った組ごとにまとめる
+ *
+ * @param takes 番号と組の中の順で並べたテイク
+ * @returns 組の並び (組でない画像は1枚の組にする)
+ */
+function groupImageTakes(takes: readonly TakeItem[]): TakeItem[][] {
+    const groups: TakeItem[][] = [];
+    for (const take of takes) {
+        const last = groups.at(-1);
+        // 同じ組の画像は並びの上で隣り合うので、直前の組と同じなら加える
+        if (last !== undefined && take.groupId !== null && last[0].groupId === take.groupId) {
+            last.push(take);
+        } else {
+            groups.push([take]);
+        }
+    }
+    return groups;
+}
+
+/**
+ * 画像のセッションの大きな表示
+ *
+ * 選んだ組を枚数に合わせて分割する (2枚は左右、4枚は上下左右)。1枚の表示では選んだ画像だけを大きく見せ、押すと組の表示に戻る。
+ */
+function ImageStage({ take, image, now }: { take: TakeItem | null; image: ImagePreview; now: number }) {
+    if (take === null) {
+        return <StageMessage icon="solar:gallery-linear" title="画像を選ぶと、ここに大きく表示します" />;
+    }
+    // 組のどの画像もまだ届いていないときは、組の先頭が持つ状態 (承認待ち・生成中・失敗) を出す
+    if (image.groupTakes.every(item => item.status !== 'completed')) {
+        const lead = image.groupTakes.find(item => (item.groupIndex ?? 1) === 1) ?? take;
+        return <PreviewStage take={lead} mode="player" now={now} />;
+    }
+    if (image.view === 'single' || image.groupTakes.length <= 1) {
+        const canReturn = image.groupTakes.length > 1;
+        return (
+            <button
+                type="button"
+                className={styles['image-stage__single']}
+                aria-label={canReturn === true ? `${formatTakeName(take)}。押すと組の表示に戻ります` : formatTakeName(take)}
+                onClick={() => {
+                    if (canReturn === true) {
+                        image.onViewChange('group');
+                    }
+                }}
+            >
+                <ImageStageContent take={take} now={now} />
+            </button>
+        );
+    }
+    const size = Math.max(image.groupTakes.length, take.groupSize ?? 1) > 2 ? 4 : 2;
+    return (
+        <div className={[styles['image-stage'], styles[`image-stage--${size}`]].join(' ')}>
+            {image.groupTakes.map(item => (
+                <button
+                    key={item.takeId}
+                    type="button"
+                    className={[
+                        styles['image-stage__cell'],
+                        item.takeId === take.takeId ? styles['image-stage__cell--current'] : '',
+                        item.isRejected === true ? styles['image-stage__cell--rejected'] : '',
+                    ].join(' ')}
+                    aria-label={`${formatTakeName(item)} を大きく見る`}
+                    aria-pressed={item.takeId === take.takeId}
+                    onClick={() => image.onSelectImage(item.takeId)}
+                >
+                    <ImageStageContent take={item} now={now} />
+                </button>
+            ))}
+        </div>
+    );
+}
+
+/**
+ * 大きな表示の1枚 (届いていない画像は状態を出す)
+ */
+function ImageStageContent({ take, now }: { take: TakeItem; now: number }) {
+    if (take.status === 'completed' && take.fileUrl !== null) {
+        return <img key={take.fileUrl} src={take.fileUrl} alt={formatTakeName(take)} draggable={false} className={styles['image-stage__image']} />;
+    }
+    const badge = takeStatusBadge(take, now) ?? { icon: 'solar:danger-triangle-linear', label: '画像のファイルが見つかりません' };
+    return (
+        <span className={styles['image-stage__status']}>
+            <Icon icon={badge.icon} width="28" />
+            {badge.label}
+        </span>
+    );
+}
+
+interface ImageGroupGridProps {
+    takes: TakeItem[];
+    selectedIds: ReadonlySet<string>;
+    currentId: string | null;
+    layout: 'desktop' | 'mobile';
+    now: number;
+    listRef: React.RefObject<HTMLDivElement | null>;
+    onItemClick: (event: React.MouseEvent, takeId: string) => void;
+    onBackgroundClick: () => void;
+    onOpenMenu: (takeId: string, position: ContextMenuPosition) => void;
+}
+
+/**
+ * 画像の組の一覧 (組ごとの縮小画像の格子)。選択は組の中の1枚ずつで、動画のテイクの一覧と同じ操作で選ぶ
+ */
+function ImageGroupGrid({ takes, selectedIds, currentId, layout, now, listRef, onItemClick, onBackgroundClick, onOpenMenu }: ImageGroupGridProps) {
+    const groups = groupImageTakes(takes);
+    return (
+        <div
+            ref={listRef}
+            className={`${styles['image-grid']} ${styles[`image-grid--${layout}`]} scrollbar-thin`}
+            role="listbox"
+            aria-multiselectable="true"
+            aria-label="画像"
+            onClick={onBackgroundClick}
+        >
+            {groups.length === 0 && <p className={styles['take-list__empty']}>まだ画像はありません。生成するとここに組ごとに並びます。</p>}
+            {groups.map((group) => {
+                const lead = group[0];
+                // 不採用を隠している間も組の形を保つため、隠した画像の場所は空けておく
+                const size = Math.max(lead.groupSize ?? 1, group.length);
+                const slots = Array.from({ length: size }, (_, index) => ({ index: index + 1, take: group.find(item => (item.groupIndex ?? 1) === index + 1) ?? null }));
+                // 縦長の画像の組が一覧の縦を占めないよう、組の高さが上限に収まる幅までに抑える
+                const columns = size > 1 ? 2 : 1;
+                const rows = size > 2 ? 2 : 1;
+                const maxWidthPx = IMAGE_GROUP_MAX_HEIGHT_PX * columns * toAspectRatio(lead.ratio) / rows;
+                return (
+                    <div key={lead.groupId ?? lead.takeId} className={styles['image-group']}>
+                        <span className={styles['take-item__number']}>{String(lead.number).padStart(2, '0')}</span>
+                        <div className={[styles['image-group__cells'], styles[`image-group__cells--${size > 2 ? 4 : size}`]].join(' ')} style={{ maxWidth: maxWidthPx }}>
+                            {slots.map(({ index, take }) => take !== null ? (
+                                <ImageGroupCell
+                                    key={take.takeId}
+                                    take={take}
+                                    now={now}
+                                    isSelected={selectedIds.has(take.takeId)}
+                                    isCurrent={take.takeId === currentId}
+                                    onClick={event => onItemClick(event, take.takeId)}
+                                    onOpenMenu={position => onOpenMenu(take.takeId, position)}
+                                />
+                            ) : (
+                                <div key={`slot-${index}`} className={styles['image-group__empty']} style={{ aspectRatio: toAspectRatio(lead.ratio) }} />
+                            ))}
+                        </div>
+                    </div>
+                );
+            })}
+        </div>
+    );
+}
+
+interface ImageGroupCellProps {
+    take: TakeItem;
+    now: number;
+    isSelected: boolean;
+    isCurrent: boolean;
+    onClick: (event: React.MouseEvent) => void;
+    onOpenMenu: (position: ContextMenuPosition) => void;
+}
+
+/**
+ * 画像の組の一覧の1枚
+ */
+function ImageGroupCell({ take, now, isSelected, isCurrent, onClick, onOpenMenu }: ImageGroupCellProps) {
+    const longPressHandlers = useLongPress(onOpenMenu);
+    const statusBadge = takeStatusBadge(take, now);
+    return (
+        <div
+            data-take-id={take.takeId}
+            role="option"
+            aria-selected={isSelected}
+            aria-label={formatTakeName(take)}
+            tabIndex={-1}
+            className={[
+                styles['image-cell'],
+                isCurrent === true ? styles['image-cell--current'] : '',
+                isSelected === true ? styles['image-cell--selected'] : '',
+                take.isRejected === true ? styles['image-cell--rejected'] : '',
+                take.status === 'failed' ? styles['image-cell--failed'] : '',
+            ].join(' ')}
+            style={{ aspectRatio: toAspectRatio(take.ratio) }}
+            onClick={onClick}
+            onKeyDown={() => undefined}
+            onContextMenu={(event) => {
+                event.preventDefault();
+                onOpenMenu({ x: event.clientX, y: event.clientY });
+            }}
+            {...longPressHandlers}
+        >
+            {take.status === 'completed' && take.thumbnailUrl !== null && <img src={take.thumbnailUrl} alt="" draggable={false} loading="lazy" className={styles['image-cell__image']} />}
+            {/* 小さい縮小画像には文言が入らないので、状態はアイコンだけを出して文言は読み上げに渡す */}
+            {statusBadge !== null && (
+                <span className={styles['image-cell__status']}>
+                    <Icon icon={statusBadge.icon} width="16" />
+                    <span className="sr-only">{statusBadge.label}</span>
+                </span>
+            )}
+            {/* 付けた評価とメモの印を、画像の隅に小さく出す */}
+            {(take.ratings.video !== null || take.memo !== '') && (
+                <span className={styles['take-item__badges']}>
+                    {take.ratings.video !== null && <span className={styles['take-item__badge']}><Icon icon="solar:star-bold" width="10" />{take.ratings.video}</span>}
+                    {take.memo !== '' && <span className={styles['take-item__badge']}><Icon icon="solar:notes-linear" width="11" /></span>}
+                </span>
+            )}
+        </div>
+    );
+}
+
 
 // ***** 評価と操作 *****
 
 interface TakeActionsProps {
     take: TakeItem;
+    /** 画像は評価が1つだけなので、映像と音声に分けない */
+    kind: SessionKind;
     /** 操作がかかる件数 (選択に含まれていれば選択の件数) */
     selectionCount: number;
     layout: 'desktop' | 'mobile';
@@ -675,6 +1021,7 @@ interface TakeActionsProps {
  */
 function TakeActions({
     take,
+    kind,
     selectionCount,
     layout,
     finalizeOptions,
@@ -726,25 +1073,28 @@ function TakeActions({
     return (
         <div className={styles['take-actions']}>
             <div className={styles['take-actions__row']}>
-                {(['video', 'audio'] as const).map(axis => (
-                    <div key={axis} className={styles['rating']} role="group" aria-label={axis === 'video' ? '映像の評価' : '音声の評価'}>
-                        <span className={styles['rating__label']}>{axis === 'video' ? '映像' : '音声'}</span>
-                        {([1, 2, 3] as const).map(value => (
-                            <Tooltip key={value} content={`${axis === 'video' ? '映像' : '音声'}: ${RATING_LABELS[value]}${countSuffix} (${axis === 'audio' ? 'Shift+' : ''}${value})`}>
-                                <button
-                                    type="button"
-                                    className={[styles['rating__star'], (take.ratings[axis] ?? 0) >= value ? styles['rating__star--on'] : ''].join(' ')}
-                                    aria-label={`${RATING_LABELS[value]}${countSuffix}`}
-                                    aria-pressed={take.ratings[axis] === value}
-                                    disabled={isCompleted === false}
-                                    onClick={() => onRate(axis, value)}
-                                >
-                                    <Icon icon={(take.ratings[axis] ?? 0) >= value ? 'solar:star-bold' : 'solar:star-linear'} width={layout === 'mobile' ? 26 : 20} />
-                                </button>
-                            </Tooltip>
-                        ))}
-                    </div>
-                ))}
+                {(kind === 'image' ? ['video'] as const : ['video', 'audio'] as const).map((axis) => {
+                    const axisLabel = kind === 'image' ? '評価' : axis === 'video' ? '映像' : '音声';
+                    return (
+                        <div key={axis} className={styles['rating']} role="group" aria-label={kind === 'image' ? '評価' : `${axisLabel}の評価`}>
+                            <span className={styles['rating__label']}>{axisLabel}</span>
+                            {([1, 2, 3] as const).map(value => (
+                                <Tooltip key={value} content={`${axisLabel}: ${RATING_LABELS[value]}${countSuffix} (${axis === 'audio' ? 'Shift+' : ''}${value})`}>
+                                    <button
+                                        type="button"
+                                        className={[styles['rating__star'], (take.ratings[axis] ?? 0) >= value ? styles['rating__star--on'] : ''].join(' ')}
+                                        aria-label={`${RATING_LABELS[value]}${countSuffix}`}
+                                        aria-pressed={take.ratings[axis] === value}
+                                        disabled={isCompleted === false}
+                                        onClick={() => onRate(axis, value)}
+                                    >
+                                        <Icon icon={(take.ratings[axis] ?? 0) >= value ? 'solar:star-bold' : 'solar:star-linear'} width={layout === 'mobile' ? 26 : 20} />
+                                    </button>
+                                </Tooltip>
+                            ))}
+                        </div>
+                    );
+                })}
                 <Button
                     size={buttonSize}
                     variant="flat"
@@ -901,19 +1251,8 @@ interface TakeListItemProps {
 function TakeListItem({ take, mode, now, isSelected, isCurrent, onClick, onOpenMenu }: TakeListItemProps) {
     const longPressHandlers = useLongPress(onOpenMenu);
     const imageUrl = mode === 'tile' ? take.tileUrl ?? take.thumbnailUrl : take.thumbnailUrl;
-    const statusBadge = (() => {
-        // 動画がまだないテイクは、状態の印を画像の上に重ねる
-        switch (take.status) {
-            case 'reserved': return { icon: 'solar:checklist-minimalistic-linear', label: '承認待ち' };
-            case 'queued': return { icon: 'solar:hourglass-linear', label: '待ち行列' };
-            case 'submitting': return take.isSubmissionUnknown === true
-                ? { icon: 'solar:question-circle-linear', label: '投入不明' }
-                : { icon: 'svg-spinners:ring-resize', label: '投入中' };
-            case 'generating': return { icon: 'svg-spinners:ring-resize', label: take.submittedAt !== null ? formatElapsed(take.submittedAt, now) : '生成中' };
-            case 'failed': return { icon: 'solar:danger-triangle-linear', label: '失敗' };
-            default: return null;
-        }
-    })();
+    // 動画がまだないテイクは、状態の印を画像の上に重ねる
+    const statusBadge = takeStatusBadge(take, now);
 
     return (
         <div

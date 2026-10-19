@@ -9,7 +9,7 @@ import { useLongPress } from '~/hooks/useLongPress';
 import styles from './SessionList.module.scss';
 
 import type { ContextMenuPosition } from '~/components/ContextMenu';
-import type { ProjectItem, SessionItem } from '~/components/GenerateViewModels';
+import type { ProjectItem, SessionItem, SessionKind } from '~/components/GenerateViewModels';
 
 
 interface SessionListProps {
@@ -25,7 +25,7 @@ interface SessionListProps {
     /** セッションを開く */
     onSelectSession: (sessionId: string) => void;
     /** 新しいセッションを作る (作った後に開くのは呼び出し側) */
-    onCreateSession: () => void | Promise<void>;
+    onCreateSession: (kind: SessionKind) => void | Promise<void>;
     /** セッションの名前を変える。変えられたら true を返す */
     onRenameSession: (sessionId: string, name: string) => Promise<boolean>;
     /** 承認待ちの件数 */
@@ -34,6 +34,12 @@ interface SessionListProps {
     onOpenMaterials: () => void;
     onOpenLibrary: () => void;
 }
+
+/** セッションの種類の印 */
+const SESSION_KIND_ICONS: Record<SessionKind, { icon: string; label: string }> = {
+    video: { icon: 'solar:videocamera-record-linear', label: '動画' },
+    image: { icon: 'solar:gallery-linear', label: '画像' },
+};
 
 
 /**
@@ -56,7 +62,7 @@ export function SessionList({
     onOpenMaterials,
     onOpenLibrary,
 }: SessionListProps) {
-    const isCreating = useSignal(false);
+    const creatingKind = useSignal<SessionKind | null>(null);
     const menu = useSignal<{ sessionId: string; position: ContextMenuPosition } | null>(null);
     const renameTarget = useSignal<SessionItem | null>(null);
     const renameDraft = useSignal('');
@@ -65,13 +71,15 @@ export function SessionList({
 
     /**
      * 新しいセッションを作り、作り終わるまでボタンを読み込み中にする
+     *
+     * @param kind 作るセッションの種類
      */
-    const handleCreate = async () => {
-        isCreating.value = true;
+    const handleCreate = async (kind: SessionKind) => {
+        creatingKind.value = kind;
         try {
-            await onCreateSession();
+            await onCreateSession(kind);
         } finally {
-            isCreating.value = false;
+            creatingKind.value = null;
         }
     };
 
@@ -140,16 +148,35 @@ export function SessionList({
                         </DropdownSection>
                     </DropdownMenu>
                 </Dropdown>
-                <Button
-                    color="primary"
-                    variant="flat"
-                    className="mt-1 w-full justify-start"
-                    isLoading={isCreating.value}
-                    startContent={isCreating.value === false ? <Icon icon="solar:add-circle-linear" width="20" /> : undefined}
-                    onPress={() => void handleCreate()}
-                >
-                    新しいセッション
-                </Button>
+                {/* 動画のセッションは今までどおり1回で作り、画像のセッションは隣のボタンから1回で作る */}
+                <div className="mt-1 flex gap-1">
+                    <Tooltip content="新しい動画のセッションを作ります" placement="bottom">
+                        <Button
+                            color="primary"
+                            variant="flat"
+                            className="min-w-0 flex-1 justify-start"
+                            isLoading={creatingKind.value === 'video'}
+                            isDisabled={creatingKind.value === 'image'}
+                            startContent={creatingKind.value !== 'video' ? <Icon icon="solar:add-circle-linear" width="20" /> : undefined}
+                            onPress={() => void handleCreate('video')}
+                        >
+                            新しいセッション
+                        </Button>
+                    </Tooltip>
+                    <Tooltip content="新しい画像のセッションを作ります" placement="bottom">
+                        <Button
+                            color="primary"
+                            variant="flat"
+                            isIconOnly
+                            aria-label="新しい画像のセッション"
+                            isLoading={creatingKind.value === 'image'}
+                            isDisabled={creatingKind.value === 'video'}
+                            onPress={() => void handleCreate('image')}
+                        >
+                            <Icon icon="solar:gallery-add-linear" width="20" />
+                        </Button>
+                    </Tooltip>
+                </div>
             </div>
 
             <ul className={`${styles['session-list__items']} scrollbar-thin`} aria-label="セッション">
@@ -295,7 +322,11 @@ function SessionRow({ session, isCurrent, onSelect, onOpenMenu }: SessionRowProp
                 }}
                 {...longPressHandlers}
             >
-                <span className={styles['session-list__item-name']}>{session.name}</span>
+                <span className={styles['session-list__item-name']}>
+                    {/* 動画と画像のセッションを同じ一覧に並べるので、名前の前に種類の印を付ける */}
+                    <Icon icon={SESSION_KIND_ICONS[session.kind].icon} width="14" className={styles['session-list__item-kind']} aria-label={SESSION_KIND_ICONS[session.kind].label} />
+                    <span className="truncate">{session.name}</span>
+                </span>
                 <span className={styles['session-list__item-meta']}>
                     <span>{dayjs(session.createdAt).format('M/D HH:mm')}</span>
                     <span>{session.takeCount} テイク</span>

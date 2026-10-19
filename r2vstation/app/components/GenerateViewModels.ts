@@ -96,7 +96,29 @@ export interface EngineSettings {
     duration: number;
     generateAudio: boolean;
     draft: boolean;
+    /** 画像のセッションで1回に作る枚数 (動画では持たない) */
+    imageCount?: ImageCount;
+    /** 画像の品質 (品質を選べるモデルだけが持つ) */
+    quality?: ImageQuality;
 }
+
+/** セッションの種類 */
+export type SessionKind = 'video' | 'image';
+
+/** 画像のセッションで1回に作る枚数 */
+export type ImageCount = 1 | 2 | 4;
+
+/** 画像の品質 */
+export type ImageQuality = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+/** 画像の品質の表示名 (OpenAI の段階の名前に合わせる) */
+export const IMAGE_QUALITY_LABELS: Partial<Record<string, string>> = {
+    low: 'Low',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'XHigh',
+    max: 'Max',
+};
 
 /** モデルの能力 (エンジンとの組み合わせごと) */
 export interface ModelCapability {
@@ -119,6 +141,10 @@ export interface ModelCapability {
     /** 展開後の文字数の上限 (上限が公表されていないエンジンは null) */
     promptMaxChars: number | null;
     referenceLimits: ReferenceLimits;
+    /** 1回に作れる画像の枚数 (動画のモデルは空) */
+    imageCounts: number[];
+    /** 選べる画像の品質 (品質を選べないモデルは空) */
+    qualities: string[];
 }
 
 /** エンジンの選択肢 */
@@ -169,6 +195,7 @@ export interface ProjectItem {
 
 export interface SessionItem {
     sessionId: string;
+    kind: SessionKind;
     name: string;
     createdAt: string;
     takeCount: number;
@@ -203,7 +230,8 @@ export interface TakeItem {
     isSubmissionUnknown: boolean;
     /** Rejected フォルダにあるか */
     isRejected: boolean;
-    videoUrl: string | null;
+    /** 生成した動画か画像のファイルそのもの */
+    fileUrl: string | null;
     thumbnailUrl: string | null;
     tileUrl: string | null;
     ratings: { video: RatingValue | null; audio: RatingValue | null };
@@ -216,6 +244,14 @@ export interface TakeItem {
     error: { step: string; message: string } | null;
     /** 本生成の元の下書きのテイク番号 */
     draftOfNumber: number | null;
+    /** 同時に作った画像の組の識別子 (動画と手で置いたテイクは null) */
+    groupId: string | null;
+    /** 組の中の何枚目か (1 始まり。組でなければ null) */
+    groupIndex: number | null;
+    /** 組の枚数 (組でなければ null) */
+    groupSize: number | null;
+    /** 画像の品質 (品質を選べないモデルと動画は null) */
+    quality: string | null;
 }
 
 /** 下書きの本生成で選べる解像度と、その見積もり */
@@ -237,6 +273,8 @@ export interface ApprovalItem {
     resolution: string;
     ratio: string;
     duration: number;
+    /** 画像の組の枚数 (動画は null) */
+    imageCount: number | null;
     isDraft: boolean;
     /** プロンプトの冒頭 (内容の要約) */
     promptExcerpt: string;
@@ -246,4 +284,20 @@ export interface ApprovalItem {
     /** 投入できない理由 (アダプタがまだないエンジンの予約)。投入できるなら null */
     unavailableReason: string | null;
     createdAt: string;
+}
+
+
+/**
+ * テイクの表示名を「Take03」の形にする。2枚以上の画像の組は、組の中の順を a〜d で付ける (Take03b)
+ *
+ * @param take テイク番号と、画像の組の中の順と枚数
+ * @returns 表示名
+ */
+export function formatTakeName(take: { number: number; groupIndex?: number | null; groupSize?: number | null }): string {
+    const name = `Take${String(take.number).padStart(2, '0')}`;
+    // 1枚だけの組はファイル名にも a を付けないので、表示も番号だけにする
+    if (take.groupIndex === null || take.groupIndex === undefined || (take.groupSize ?? 1) <= 1) {
+        return name;
+    }
+    return `${name}${String.fromCharCode(96 + take.groupIndex)}`;
 }

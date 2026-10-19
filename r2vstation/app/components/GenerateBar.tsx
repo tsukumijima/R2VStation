@@ -2,12 +2,17 @@ import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Tooltip 
 import { Icon } from '@iconify-icon/react';
 import dayjs from 'dayjs';
 
+import { IMAGE_QUALITY_LABELS } from '~/components/GenerateViewModels';
 import { TwoStepButton } from '~/components/TwoStepButton';
 import { formatJpy } from '~/utils/PromptDoc';
 
 import styles from './GenerateBar.module.scss';
 
-import type { CostEstimate, EngineOption, EngineSettings, ModelCapability, MonthlyBudget } from '~/components/GenerateViewModels';
+import type { CostEstimate, EngineOption, EngineSettings, ImageCount, ImageQuality, ModelCapability, MonthlyBudget } from '~/components/GenerateViewModels';
+
+
+/** 1回に作る画像の枚数の選択肢 (モデルが作れない枚数は理由を添えて選べなくする) */
+const IMAGE_COUNTS: ImageCount[] = [1, 2, 4];
 
 
 interface GenerateBarProps {
@@ -60,6 +65,13 @@ export function normalizeEngineSettings(engines: readonly EngineOption[], settin
         // 音声を切る設定がないモデルは、音声つきに固定する
         generateAudio: model.isAudioAlwaysOn === true ? true : model.supportsAudio === true ? settings.generateAudio : false,
         draft: model.supportsDraft === true ? settings.draft : false,
+        // 画像の枚数と品質は、選べるモデルだけが持つ (エンジンを替えて選べなくなった枚数は1枚に戻す)
+        imageCount: model.imageCounts.length === 0
+            ? undefined
+            : (model.imageCounts.includes(settings.imageCount ?? 1) ? settings.imageCount ?? 1 : model.imageCounts[0]) as ImageCount,
+        quality: model.qualities.length === 0
+            ? undefined
+            : (model.qualities.includes(settings.quality ?? 'medium') ? settings.quality ?? 'medium' : model.qualities[0]) as ImageQuality,
     };
 }
 
@@ -68,9 +80,12 @@ export function normalizeEngineSettings(engines: readonly EngineOption[], settin
  * 生成バー: エンジン・モデル・解像度・縦横比・尺・音・Draft の選択、見積もり、生成ボタン
  *
  * 選べるものはエンジンとモデルの能力から決める。課金のあるエンジンは生成ボタンが2段階になる。
+ * 画像のモデルでは、尺・音・Draft の代わりに枚数と品質 (選べるモデルだけ) を選ぶ。
  */
 export function GenerateBar({ engines, value, onChange, estimate, budget, blockedReasons, isEstimatePending, onGenerate }: GenerateBarProps) {
     const { engine, model } = findCapability(engines, value);
+    // 画像のモデルは枚数を選べるので、それで画像の生成バーにする
+    const isImage = model.imageCounts.length > 0;
 
     /**
      * 設定の一部を変えて、能力に合わせて直してから通知する
@@ -122,18 +137,29 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                     <span>{reasons.map(reason => reason.replace(/。$/, '')).join('。')}。</span>
                 </div>
             )}
-            <div className={styles['generate-bar__settings']}>
-                {/* Draft のときは選んだ解像度ではなく 480p の下書きを作るので、そのことを解像度の欄に出す */}
-                {value.draft === true ? (
-                    <Tooltip content="Draft のときは 480p の下書きを作ります。良いテイクは、テイクの「本生成」で 1080p にします。" placement="top">
-                        <span className={styles['generate-bar__draft-resolution']} tabIndex={0}>
-                            <Icon icon="solar:high-quality-linear" width="18" />
-                            480p 下書き
-                            <Icon icon="solar:arrow-right-linear" width="14" className="text-app-placeholder" />
-                            本生成 1080p
-                        </span>
-                    </Tooltip>
-                ) : (
+            {/* 画像のモデルは尺・音・Draft を持たないので、枚数・縦横比・解像度・品質だけを並べる */}
+            {isImage === true ? (
+                <div className={styles['generate-bar__settings']}>
+                    <SettingDropdown
+                        ariaLabel="枚数"
+                        icon="solar:gallery-wide-linear"
+                        value={String(value.imageCount ?? 1)}
+                        valueLabel={`${value.imageCount ?? 1}枚`}
+                        options={IMAGE_COUNTS.map(count => ({
+                            key: String(count),
+                            label: `${count}枚`,
+                            description: model.imageCounts.includes(count) === false ? `${engine.label} では ${count}枚を選べません` : undefined,
+                            isDisabled: model.imageCounts.includes(count) === false,
+                        }))}
+                        onSelect={count => update({ imageCount: Number(count) as ImageCount })}
+                    />
+                    <SettingDropdown
+                        ariaLabel="縦横比"
+                        icon="solar:crop-linear"
+                        value={value.ratio}
+                        options={model.ratios.map(ratio => ({ key: ratio, label: ratio }))}
+                        onSelect={ratio => update({ ratio })}
+                    />
                     <SettingDropdown
                         ariaLabel="解像度"
                         icon="solar:high-quality-linear"
@@ -141,62 +167,94 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                         options={model.resolutions.map(resolution => ({ key: resolution, label: resolution }))}
                         onSelect={resolution => update({ resolution })}
                     />
-                )}
-                <SettingDropdown
-                    ariaLabel="縦横比"
-                    icon="solar:crop-linear"
-                    value={value.ratio}
-                    options={model.ratios.map(ratio => ({ key: ratio, label: ratio }))}
-                    onSelect={ratio => update({ ratio })}
-                />
-                <SettingDropdown
-                    ariaLabel="尺"
-                    icon="solar:stopwatch-linear"
-                    value={String(value.duration)}
-                    valueLabel={`${value.duration}s`}
-                    options={durations.map(duration => ({ key: String(duration), label: `${duration} 秒` }))}
-                    onSelect={duration => update({ duration: Number(duration) })}
-                />
-                {/* 音声を切る設定がないモデルは切り替えを出さず、音声つきに固定であることを理由とともに出す */}
-                {model.isAudioAlwaysOn === true ? (
-                    <Tooltip content="このモデルは必ず音声つきで生成します。音声を切る設定はありません">
-                        <span className={`${styles['generate-bar__draft-resolution']} text-primary`} tabIndex={0} aria-label="音: 必ず音声つき">
-                            <Icon icon="solar:volume-loud-linear" width="18" />
+                    {model.qualities.length > 0 && value.quality !== undefined && (
+                        <SettingDropdown
+                            ariaLabel="品質"
+                            icon="solar:magic-stick-3-linear"
+                            value={value.quality}
+                            valueLabel={`品質 ${IMAGE_QUALITY_LABELS[value.quality] ?? value.quality}`}
+                            options={model.qualities.map(quality => ({ key: quality, label: IMAGE_QUALITY_LABELS[quality] ?? quality }))}
+                            onSelect={quality => update({ quality: quality as ImageQuality })}
+                        />
+                    )}
+                </div>
+            ) : (
+                <div className={styles['generate-bar__settings']}>
+                    {/* Draft のときは選んだ解像度ではなく 480p の下書きを作るので、そのことを解像度の欄に出す */}
+                    {value.draft === true ? (
+                        <Tooltip content="Draft のときは 480p の下書きを作ります。良いテイクは、テイクの「本生成」で 1080p にします。" placement="top">
+                            <span className={styles['generate-bar__draft-resolution']} tabIndex={0}>
+                                <Icon icon="solar:high-quality-linear" width="18" />
+                            480p 下書き
+                                <Icon icon="solar:arrow-right-linear" width="14" className="text-app-placeholder" />
+                            本生成 1080p
+                            </span>
+                        </Tooltip>
+                    ) : (
+                        <SettingDropdown
+                            ariaLabel="解像度"
+                            icon="solar:high-quality-linear"
+                            value={value.resolution}
+                            options={model.resolutions.map(resolution => ({ key: resolution, label: resolution }))}
+                            onSelect={resolution => update({ resolution })}
+                        />
+                    )}
+                    <SettingDropdown
+                        ariaLabel="縦横比"
+                        icon="solar:crop-linear"
+                        value={value.ratio}
+                        options={model.ratios.map(ratio => ({ key: ratio, label: ratio }))}
+                        onSelect={ratio => update({ ratio })}
+                    />
+                    <SettingDropdown
+                        ariaLabel="尺"
+                        icon="solar:stopwatch-linear"
+                        value={String(value.duration)}
+                        valueLabel={`${value.duration}s`}
+                        options={durations.map(duration => ({ key: String(duration), label: `${duration} 秒` }))}
+                        onSelect={duration => update({ duration: Number(duration) })}
+                    />
+                    {/* 音声を切る設定がないモデルは切り替えを出さず、音声つきに固定であることを理由とともに出す */}
+                    {model.isAudioAlwaysOn === true ? (
+                        <Tooltip content="このモデルは必ず音声つきで生成します。音声を切る設定はありません">
+                            <span className={`${styles['generate-bar__draft-resolution']} text-primary`} tabIndex={0} aria-label="音: 必ず音声つき">
+                                <Icon icon="solar:volume-loud-linear" width="18" />
                             音
-                            <Icon icon="solar:lock-keyhole-minimalistic-linear" width="14" className="text-app-placeholder" />
-                        </span>
-                    </Tooltip>
-                ) : model.supportsAudio === true && (
-                    <Tooltip content={value.generateAudio === true ? '音も生成します。押すと映像だけにします' : '映像だけを生成します。押すと音も生成します'}>
-                        <Button
-                            size="sm"
-                            variant={value.generateAudio === true ? 'flat' : 'light'}
-                            color={value.generateAudio === true ? 'primary' : 'default'}
-                            className={styles['generate-bar__chip']}
-                            aria-pressed={value.generateAudio}
-                            startContent={<Icon icon={value.generateAudio === true ? 'solar:volume-loud-linear' : 'solar:volume-cross-linear'} width="18" />}
-                            onPress={() => update({ generateAudio: !value.generateAudio })}
-                        >
+                                <Icon icon="solar:lock-keyhole-minimalistic-linear" width="14" className="text-app-placeholder" />
+                            </span>
+                        </Tooltip>
+                    ) : model.supportsAudio === true && (
+                        <Tooltip content={value.generateAudio === true ? '音も生成します。押すと映像だけにします' : '映像だけを生成します。押すと音も生成します'}>
+                            <Button
+                                size="sm"
+                                variant={value.generateAudio === true ? 'flat' : 'light'}
+                                color={value.generateAudio === true ? 'primary' : 'default'}
+                                className={styles['generate-bar__chip']}
+                                aria-pressed={value.generateAudio}
+                                startContent={<Icon icon={value.generateAudio === true ? 'solar:volume-loud-linear' : 'solar:volume-cross-linear'} width="18" />}
+                                onPress={() => update({ generateAudio: !value.generateAudio })}
+                            >
                             音
-                        </Button>
-                    </Tooltip>
-                )}
-                {model.supportsDraft === true && (
-                    <Tooltip content={value.draft === true ? '安く速い下書きで生成します。良いテイクだけを後で本生成します' : '最初から本生成します。押すと下書き (Draft) にします'}>
-                        <Button
-                            size="sm"
-                            variant={value.draft === true ? 'flat' : 'light'}
-                            color={value.draft === true ? 'primary' : 'default'}
-                            className={styles['generate-bar__chip']}
-                            aria-pressed={value.draft}
-                            startContent={<Icon icon="solar:pen-2-linear" width="18" />}
-                            onPress={() => update({ draft: !value.draft })}
-                        >
+                            </Button>
+                        </Tooltip>
+                    )}
+                    {model.supportsDraft === true && (
+                        <Tooltip content={value.draft === true ? '安く速い下書きで生成します。良いテイクだけを後で本生成します' : '最初から本生成します。押すと下書き (Draft) にします'}>
+                            <Button
+                                size="sm"
+                                variant={value.draft === true ? 'flat' : 'light'}
+                                color={value.draft === true ? 'primary' : 'default'}
+                                className={styles['generate-bar__chip']}
+                                aria-pressed={value.draft}
+                                startContent={<Icon icon="solar:pen-2-linear" width="18" />}
+                                onPress={() => update({ draft: !value.draft })}
+                            >
                             Draft
-                        </Button>
-                    </Tooltip>
-                )}
-            </div>
+                            </Button>
+                        </Tooltip>
+                    )}
+                </div>
+            )}
             <div className={styles['generate-bar__main']}>
                 <SettingDropdown
                     ariaLabel="エンジン"
@@ -249,7 +307,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                         isTwoStep={engine.isBillable}
                         label="生成"
                         armedLabel={`約 ¥${formatJpy(estimate?.jpy ?? 0)} で生成`}
-                        icon="solar:videocamera-record-linear"
+                        icon={isImage === true ? 'solar:gallery-add-linear' : 'solar:videocamera-record-linear'}
                         className={styles['generate-bar__generate']}
                         isDisabled={reasons.length > 0 || estimate === null}
                         onConfirm={onGenerate}

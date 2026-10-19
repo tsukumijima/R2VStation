@@ -41,10 +41,19 @@
         width: clamp(280px, 46%, 560px);
     }
 
+    // 画像の組の一覧は、組の中の縮小画像が見分けられる幅にし、広い面では2列に並べる
+    &--list-image &__column {
+        width: clamp(176px, 34%, 340px);
+    }
+
     // テイクの面が狭いときは、プレビューを大きく残すためにサムネイルの列を細くする
     @container (max-width: 560px) {
         &--desktop.take-panel--list-thumbnail &__column {
             width: 124px;
+        }
+
+        &--desktop.take-panel--list-image &__column {
+            width: 150px;
         }
     }
 
@@ -113,6 +122,13 @@
         white-space: nowrap;
     }
 
+    // 画像の「組 / 1枚」の文言は、面が狭いときに隠す
+    &__mode-label {
+        @container (max-width: 560px) {
+            display: none;
+        }
+    }
+
     &__meta {
         overflow: hidden;
         color: rgb(var(--text-placeholder));
@@ -179,6 +195,180 @@
 
     &--warning &__description {
         color: #ffd9a8;
+    }
+}
+
+// ***** 画像の組の大きな表示 *****
+
+.image-stage {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    gap: 4px;
+    width: 100%;
+    height: 100%;
+    padding: 4px;
+
+    // 4枚は上下左右の4分割
+    &--4 {
+        grid-template-rows: repeat(2, minmax(0, 1fr));
+    }
+
+    &__cell,
+    &__single {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 0;
+        min-height: 0;
+        border-radius: 4px;
+    }
+
+    &__single {
+        width: 100%;
+        height: 100%;
+    }
+
+    // 分割の画像は中央へ寄せ、余白を外側に回す (各枠の中央に置くと、組の画像の間が大きく空く)
+    &--2 &__cell:nth-child(1),
+    &--4 &__cell:nth-child(odd) {
+        justify-content: flex-end;
+    }
+
+    &--2 &__cell:nth-child(2),
+    &--4 &__cell:nth-child(even) {
+        justify-content: flex-start;
+    }
+
+    &--4 &__cell:nth-child(-n + 2) {
+        align-items: flex-end;
+    }
+
+    &--4 &__cell:nth-child(n + 3) {
+        align-items: flex-start;
+    }
+
+    &__cell:hover {
+        background: rgb(255 255 255 / 0.05);
+    }
+
+    // 画像の枠そのものを囲むため、画像を枠いっぱいに伸ばさずに縮めて収める
+    &__image {
+        display: block;
+        max-width: 100%;
+        max-height: 100%;
+        border-radius: 2px;
+        pointer-events: none;
+    }
+
+    &__cell--current &__image {
+        outline: 2px solid rgb(var(--color-primary));
+        outline-offset: 1px;
+    }
+
+    &__cell--rejected &__image {
+        opacity: 0.35;
+    }
+
+    &__status {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        color: rgb(var(--text-light));
+        font-size: 12px;
+    }
+}
+
+// ***** 画像の組の一覧 *****
+
+.image-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    flex: 1 1 auto;
+    align-content: start;
+    gap: 6px;
+    min-height: 0;
+    padding: 6px;
+    overflow-y: auto;
+
+    // 列が細いときは、組を1列に縦へ並べる
+    &--desktop {
+        grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+    }
+}
+
+.image-group {
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+    min-width: 0;
+
+    &__cells {
+        display: grid;
+        flex: 1 1 auto;
+        gap: 3px;
+        min-width: 0;
+
+        &--2,
+        &--4 {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+
+    &__empty {
+        border-radius: 4px;
+        background: rgb(255 255 255 / 0.04);
+    }
+}
+
+.image-cell {
+    position: relative;
+    overflow: hidden;
+    border-radius: 4px;
+    background: rgb(0 0 0 / 0.4);
+    cursor: pointer;
+    user-select: none;
+    -webkit-touch-callout: none;
+
+    &:hover {
+        box-shadow: 0 0 0 2px hsl(var(--color-entry-current) / 0.6);
+    }
+
+    &--selected,
+    &--selected:hover {
+        box-shadow: 0 0 0 2px hsl(var(--color-entry-current));
+    }
+
+    &--current {
+        outline: 2px solid rgb(var(--color-primary));
+        outline-offset: 1px;
+    }
+
+    &--rejected &__image {
+        opacity: 0.35;
+    }
+
+    &__image {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        pointer-events: none;
+    }
+
+    &__status {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgb(0 0 0 / 0.55);
+        color: rgb(var(--text-light));
+    }
+
+    &--failed &__status {
+        color: #ffb4b4;
     }
 }
 

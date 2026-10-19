@@ -199,7 +199,7 @@ function ApprovalSummary({ item }: { item: ApprovalItem }) {
                 {item.via === 'mcp' && <Chip size="sm" variant="flat" color="secondary" className="shrink-0">AI からの予約</Chip>}
             </div>
             <div className={styles['approval-item__meta']}>
-                {item.projectName !== '' && `${item.projectName} · `}{item.engineLabel} · {item.modelLabel} · {item.resolution} · {item.ratio} · {item.duration}s
+                {item.projectName !== '' && `${item.projectName} · `}{item.engineLabel} · {item.modelLabel} · {item.resolution} · {item.ratio} · {/* 画像の組は尺の代わりに枚数を出す */}{item.imageCount !== null ? `${item.imageCount}枚` : `${item.duration}s`}
                 {item.isDraft === true && ' · Draft'} · {dayjs(item.createdAt).format('M/D HH:mm')}
             </div>
             <p className={styles['approval-item__prompt']}>{item.promptExcerpt}</p>

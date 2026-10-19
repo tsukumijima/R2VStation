@@ -102,11 +102,18 @@
     }
 
     &__item-name {
-        overflow: hidden;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        min-width: 0;
         font-size: 14px;
         line-height: 1.5;
-        text-overflow: ellipsis;
         white-space: nowrap;
+    }
+
+    &__item-kind {
+        flex-shrink: 0;
+        color: rgb(var(--text-placeholder));
     }
 
     // 日時・テイク数・生成中の印を1行に保ち、狭い列では末尾から隠す

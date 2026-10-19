@@ -33,7 +33,8 @@ export function ApprovalsScreen() {
     const operation = useOperation();
     useRevalidateOnChanges();
 
-    const entries = [...data.reserved, ...data.queued];
+    // 画像の組は見積もりと承認を組の先頭のテイクに持つので、2枚目以降は並べない
+    const entries = [...data.reserved, ...data.queued].filter(entry => (entry.take.groupIndex ?? 1) === 1);
     // 表示名と、つながっていないエンジンの予約を承認できない理由は、サーバーの能力の表から引く
     const items = entries.map(entry => toApprovalItem(entry.take, { projectName: entry.projectName, sessionName: entry.sessionName }, data.capabilities));
 

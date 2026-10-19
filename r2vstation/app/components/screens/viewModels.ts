@@ -74,6 +74,8 @@ export function toEngineOptions(capabilities: GenerationData['capabilities']): E
                     supportsDraft: entry.supportsDraft,
                     promptMaxChars: entry.promptMaxChars,
                     referenceLimits: entry.referenceLimits,
+                    imageCounts: entry.imageCounts,
+                    qualities: entry.qualities,
                 })),
             };
         });
@@ -271,9 +273,11 @@ export function isSubmissionUnknown(take: Pick<TakeView, 'status' | 'job'>): boo
 export function toSessionItem(session: SessionView): SessionItem {
     return {
         sessionId: session.id,
+        kind: session.kind,
         name: session.name,
         createdAt: session.createdAt,
-        takeCount: session.takes.filter(take => take.status !== 'deleted').length,
+        // 画像のセッションは、1回の生成 (組) を1テイクとして数える
+        takeCount: new Set(session.takes.filter(take => take.status !== 'deleted').map(take => take.groupID ?? take.id)).size,
         hasActiveTakes: hasActiveTakes(session),
     };
 }
@@ -305,7 +309,7 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
         isManual: engine === undefined,
         isSubmissionUnknown: isSubmissionUnknown(take),
         isRejected: take.isRejected,
-        videoUrl: take.path !== undefined ? mediaUrl('files', take.path) : null,
+        fileUrl: take.path !== undefined ? mediaUrl('files', take.path) : null,
         thumbnailUrl: take.path !== undefined ? mediaUrl('thumbnails', take.path) : null,
         tileUrl: take.tilePath !== undefined ? mediaUrl('files', take.tilePath) : null,
         ratings: take.ratings,
@@ -315,6 +319,10 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
         createdAt: take.createdAt,
         error: take.job?.error ?? null,
         draftOfNumber: take.draftOf !== undefined ? takes.find(entry => entry.id === take.draftOf)?.number ?? null : null,
+        groupId: take.groupID ?? null,
+        groupIndex: take.groupIndex ?? null,
+        groupSize: take.groupSize ?? null,
+        quality: engine?.quality ?? null,
     };
 }
 
@@ -346,6 +354,7 @@ export function toApprovalItem(
         resolution: engine?.resolution ?? '',
         ratio: engine?.ratio ?? '',
         duration: engine?.duration ?? 0,
+        imageCount: engine?.imageCount ?? null,
         isDraft: engine?.draft ?? false,
         promptExcerpt: take.sentPrompt ?? '',
         estimateJpy: take.cost?.estimatedJpy ?? take.approval?.estimateJpy ?? 0,

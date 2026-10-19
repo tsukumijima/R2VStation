@@ -7,6 +7,7 @@ import { useLoaderData, useNavigate } from 'react-router';
 import { ApprovalList } from '~/components/ApprovalList';
 import { AppShell } from '~/components/AppShell';
 import { GenerateBar, findCapability } from '~/components/GenerateBar';
+import { formatTakeName } from '~/components/GenerateViewModels';
 import { PromptEditor } from '~/components/PromptEditor';
 import { ReferencePanel } from '~/components/ReferencePanel';
 import { ReferencePickerModal } from '~/components/ReferencePickerModal';
@@ -39,7 +40,7 @@ import { createUUID } from '~/utils/uuid';
 
 import type { ReactNode } from 'react';
 import type { MobileTab } from '~/components/AppShell';
-import type { BlockInline, EngineSettings, PromptDoc, RatingAxis, RatingValue, ReferenceItem, TakeItem } from '~/components/GenerateViewModels';
+import type { BlockInline, EngineSettings, PromptDoc, RatingAxis, RatingValue, ReferenceItem, SessionKind, TakeItem } from '~/components/GenerateViewModels';
 import type { PromptEditorHandle } from '~/components/PromptEditor';
 import type { DraftReference, GenerationData, GenerationEstimate, ReferenceView, SessionView, TakeView } from '~/components/screens/viewModels';
 import type { OperationResult } from '~/hooks/useOperation';
@@ -123,7 +124,8 @@ export function SessionScreen() {
     // この作品の承認待ちと待ち行列 (待ち行列は投入の順に並べる)
     const pendingEntries = data.sessions
         .flatMap(session => session.takes
-            .filter(take => take.status === 'reserved' || take.status === 'queued')
+            // 画像の組は見積もりと承認を組の先頭のテイクに持つので、2枚目以降は並べない
+            .filter(take => (take.status === 'reserved' || take.status === 'queued') && (take.groupIndex ?? 1) === 1)
             .map(take => ({ sessionId: session.id, take, item: toApprovalItem(take, { projectName: data.project.name, sessionName: session.name }, capabilities) })))
         .sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? ''));
     const pendingTakes = pendingEntries.map(entry => entry.item);
@@ -166,11 +168,13 @@ export function SessionScreen() {
 
     /**
      * 新しいセッションを作って開く
+     *
+     * @param kind 作るセッションの種類
      */
-    const createSession = async () => {
-        const result = await operation.run<{ id: string; name: string }>({ intent: 'createSession', name: '' }, projectPath);
+    const createSession = async (kind: SessionKind) => {
+        const result = await operation.run<{ id: string; name: string }>({ intent: 'createSession', name: '', kind }, projectPath);
         if (reportFailure(result) === true) {
-            void showSnackbar('success', `セッション「${result.result.name}」を作りました。参照を並べてプロンプトを書けます。`);
+            void showSnackbar('success', `${kind === 'image' ? '画像の' : ''}セッション「${result.result.name}」を作りました。参照を並べてプロンプトを書けます。`);
             mobileTab.value = 'editor';
             navigate(`${projectPath}/sessions/${result.result.id}`);
         }
@@ -282,7 +286,7 @@ export function SessionScreen() {
 interface ProjectHomeProps {
     missingFolders: string[];
     hasSessions: boolean;
-    onCreateSession: () => Promise<void>;
+    onCreateSession: (kind: SessionKind) => Promise<void>;
     onCreateMissingFolders: () => Promise<void>;
 }
 
@@ -291,28 +295,48 @@ interface ProjectHomeProps {
  */
 function ProjectHome({ missingFolders, hasSessions, onCreateSession, onCreateMissingFolders }: ProjectHomeProps) {
     const isCreatingFolders = useSignal(false);
-    const isCreatingSession = useSignal(false);
+    const creatingKind = useSignal<SessionKind | null>(null);
+
+    /**
+     * 新しいセッションを作り、作り終わるまでボタンを読み込み中にする
+     *
+     * @param kind 作るセッションの種類
+     */
+    const create = async (kind: SessionKind) => {
+        creatingKind.value = kind;
+        try {
+            await onCreateSession(kind);
+        } finally {
+            creatingKind.value = null;
+        }
+    };
+
     return (
         <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
             <Icon icon="solar:clapperboard-play-linear" width="48" className="text-app-light" />
             <p className="text-sm leading-[1.6] text-app-light">
                 {hasSessions === true ? '左の一覧からセッションを開くか、新しいセッションを作ります。' : 'まだセッションがありません。新しいセッションを作ると、参照を並べてプロンプトを書けます。'}
             </p>
-            <Button
-                color="primary"
-                isLoading={isCreatingSession.value}
-                startContent={isCreatingSession.value === false ? <Icon icon="solar:add-circle-linear" width="20" /> : undefined}
-                onPress={async () => {
-                    isCreatingSession.value = true;
-                    try {
-                        await onCreateSession();
-                    } finally {
-                        isCreatingSession.value = false;
-                    }
-                }}
-            >
-                新しいセッションを作る
-            </Button>
+            <div className="flex flex-wrap justify-center gap-2">
+                <Button
+                    color="primary"
+                    isLoading={creatingKind.value === 'video'}
+                    isDisabled={creatingKind.value === 'image'}
+                    startContent={creatingKind.value !== 'video' ? <Icon icon="solar:add-circle-linear" width="20" /> : undefined}
+                    onPress={() => void create('video')}
+                >
+                    新しいセッションを作る
+                </Button>
+                <Button
+                    variant="flat"
+                    isLoading={creatingKind.value === 'image'}
+                    isDisabled={creatingKind.value === 'video'}
+                    startContent={creatingKind.value !== 'image' ? <Icon icon="solar:gallery-add-linear" width="20" /> : undefined}
+                    onPress={() => void create('image')}
+                >
+                    画像のセッションを作る
+                </Button>
+            </div>
             {/* 型に合っていない作品フォルダは、移動や改名をせず、足りないフォルダの作成だけを提案する */}
             {missingFolders.length > 0 && (
                 <div className="mt-2 max-w-md rounded-lg bg-warning/10 p-3 text-left text-sm leading-[1.6]">
@@ -511,7 +535,8 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
     // 説明文と現在地は loader から引くので、読み直すたびに作り直す (現在地は記録したパスではなく身元で求める)
     const references = draft.value.references.map(reference => toReferenceItem(reference, catalog, session.referenceAvailability));
     const generation = data.generation;
-    const engines = generation !== undefined ? toEngineOptions(generation.capabilities) : [];
+    // 生成バーには、このセッションの種類 (動画か画像か) で使えるエンジンだけを出す
+    const engines = generation !== undefined ? toEngineOptions(generation.capabilities.filter(entry => entry.kind === session.kind)) : [];
     const { model } = findCapability(engines, draft.value.engine as EngineSettings);
     const characters = [...new Set(catalog
         .map(reference => /^Library\/Characters\/([^/]+)\//.exec(reference.path)?.[1])
@@ -600,7 +625,7 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
      * @param takeIds 対象
      * @returns 「Take03・Take04」の形
      */
-    const takeNames = (takeIds: string[]) => takes.filter(take => takeIds.includes(take.takeId)).map(take => takeName(take.number)).join('・');
+    const takeNames = (takeIds: string[]) => takes.filter(take => takeIds.includes(take.takeId)).map(formatTakeName).join('・');
 
     const limitProblems = getReferenceLimitProblems(references, model.referenceLimits);
     const promptLength = expandPromptDoc(draft.value.prompt as PromptDoc, references, blocks).length;
@@ -654,7 +679,9 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
         // 課金のないエンジン (Runway Unlimited) では金額を出さない
         const isBillable = takeEngine !== undefined && findCapabilityEntry(generation?.capabilities ?? [], takeEngine)?.isBillable !== false;
         const price = isBillable === true ? ` (約 ¥${formatJpy(estimateJpy)})` : '';
-        return `${takeName(take.number)} を待ち行列に積みました${price}。順番が来たら投入し、届いたらテイクの一覧に並びます。`;
+        // 画像の組は、何枚を同時に作るかも添える
+        const count = (take.groupSize ?? 1) > 1 ? ` (${take.groupSize}枚)` : '';
+        return `${takeName(take.number)}${count} を待ち行列に積みました${price}。順番が来たら投入し、届いたらテイクの一覧に並びます。`;
     };
 
     /**
@@ -800,6 +827,7 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
 
     const takePane = (
         <TakePanel
+            kind={session.kind}
             takes={takes}
             currentTakeId={currentTakeId.value}
             onCurrentTakeChange={selectTake}
@@ -808,8 +836,9 @@ function SessionWorkspace({ data, sessionPane, approvalPane, approvalCount, shel
                 overrideTakes(takeIds, take => ({ ratings: { ...take.ratings, [axis]: value } }));
                 const result = await runTakeOperation({ intent: 'rateTakes', takeIDs: takeIds, ratings: { [axis]: value } });
                 if (reportFailure(result) === true) {
-                    const axisName = axis === 'video' ? '映像' : '音声';
-                    const label = value === null ? `${axisName}の評価を外しました` : `${axisName}を「${['', '部分的に使える', '使える', '本命'][value]}」にしました`;
+                    // 画像は評価が1つだけなので、映像と音声を言い分けない
+                    const axisName = session.kind === 'image' ? '' : axis === 'video' ? '映像' : '音声';
+                    const label = value === null ? `${axisName}の評価を外しました` : `${axisName === '' ? '評価' : axisName}を「${['', '部分的に使える', '使える', '本命'][value]}」にしました`;
                     void showSnackbar('success', `${takeNames(takeIds)} の${label}。`, {
                         timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
                         action: { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: undoTakeOperation },

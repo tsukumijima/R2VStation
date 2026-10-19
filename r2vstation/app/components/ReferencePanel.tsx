@@ -39,6 +39,13 @@ export const REFERENCE_KIND_ICONS: Record<ReferenceKind, string> = {
     audio: 'solar:soundwave-linear',
 };
 
+/** 種類の表示名 (追加のメニューで、選べる種類を伝える) */
+const KIND_LABELS: Record<ReferenceKind, string> = {
+    image: '画像',
+    video: '動画',
+    audio: '音声',
+};
+
 /** タッチでドラッグを始めるまでの長押しの時間 (ミリ秒)。動かさずに離すとメニューを開く */
 const TOUCH_DRAG_DELAY_MS = 250;
 
@@ -205,7 +212,7 @@ export function ReferencePanel({
                                     }
                                 }}
                             >
-                                <DropdownItem key="upload" description={isSingleImage === true ? '動かす画像を1枚選んで作品に保存します' : '画像・動画・音声を選んで作品に保存します'} startContent={<Icon icon="solar:upload-linear" width="20" />}>
+                                <DropdownItem key="upload" description={isSingleImage === true ? '動かす画像を1枚選んで作品に保存します' : `${acceptedKinds.map(kind => KIND_LABELS[kind]).join('・')}を選んで作品に保存します`} startContent={<Icon icon="solar:upload-linear" width="20" />}>
                                     ファイルをアップロード
                                 </DropdownItem>
                                 <DropdownItem key="folder" description="作品と Library にあるファイルから選びます" startContent={<Icon icon="solar:folder-open-linear" width="20" />}>
