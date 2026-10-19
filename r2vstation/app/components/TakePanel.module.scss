@@ -617,3 +617,18 @@
         }
     }
 }
+
+// ***** 生成の進み具合 *****
+
+.take-progress {
+    margin-top: 8px;
+
+    // 一覧の縮小画像の下端に重ねる細いバー
+    &--compact {
+        position: absolute;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        z-index: 1;
+    }
+}

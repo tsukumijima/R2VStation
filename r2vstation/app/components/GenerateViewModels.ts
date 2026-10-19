@@ -240,6 +240,14 @@ export interface TakeItem {
     /** 送った全文 (展開後) */
     sentPrompt: string | null;
     submittedAt: string | null;
+    /** エンジン側の状態 (順番待ちか生成中か。分からなければ null) */
+    engineState: 'queued' | 'running' | null;
+    /** エンジン側の順番待ちの何番目か (分からなければ null) */
+    queuePosition: number | null;
+    /** エンジンが自分の画面に出している進み具合 (0〜1。Runway だけ。分からなければ null) */
+    engineProgress: number | null;
+    /** 同じ条件で過去に完了したテイクの所要時間の中央値 (秒。目安がなければ null) */
+    expectedSeconds: number | null;
     createdAt: string;
     /** 失敗の理由 (工程名と内容) */
     error: { step: string; message: string } | null;

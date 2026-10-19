@@ -289,9 +289,10 @@ export function toSessionItem(session: SessionView): SessionItem {
  * @param take テイク
  * @param takes 同じセッションのテイク (本生成の元の番号を引くため)
  * @param capabilities サーバーの能力の表 (エンジンとモデルの表示名を引くため)
+ * @param expectedSeconds 同じ条件の過去のテイクの所要時間の目安 (秒。なければ null)
  * @returns 部品の形
  */
-export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilities: readonly CapabilityEntry[]): TakeItem {
+export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilities: readonly CapabilityEntry[], expectedSeconds: number | null = null): TakeItem {
     // 手で置いた動画のテイクはエンジン設定を持たないので、設定の項目は空にして「手動で追加」と出す
     const engine = take.engine as TakeView['engine'] | undefined;
     // いまの能力の表にない組み合わせ (以前のモデルなど) は、識別子をそのまま出す
@@ -317,6 +318,10 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
         memo: take.memo,
         sentPrompt: take.sentPrompt ?? null,
         submittedAt: take.job?.submittedAt ?? null,
+        engineState: take.job?.engineStatus ?? null,
+        queuePosition: take.job?.queuePosition ?? null,
+        engineProgress: take.job?.progress ?? null,
+        expectedSeconds,
         createdAt: take.createdAt,
         error: take.job?.error ?? null,
         draftOfNumber: take.draftOf !== undefined ? takes.find(entry => entry.id === take.draftOf)?.number ?? null : null,

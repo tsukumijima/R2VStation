@@ -1,4 +1,4 @@
-import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownSection, DropdownTrigger, Input, Kbd, Modal, ModalBody, ModalContent, ModalHeader, Tooltip } from '@heroui/react';
+import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownSection, DropdownTrigger, Input, Kbd, Modal, ModalBody, ModalContent, ModalHeader, Progress, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useComputed, useSignal, useSignalEffect } from '@preact/signals-react';
 import dayjs from 'dayjs';
@@ -14,6 +14,7 @@ import { formatJpy } from '~/utils/PromptDoc';
 
 import styles from './TakePanel.module.scss';
 
+import type { ReactNode } from 'react';
 import type { ContextMenuItem, ContextMenuPosition } from '~/components/ContextMenu';
 import type { FinalizeOption, RatingAxis, RatingValue, SessionKind, TakeItem } from '~/components/GenerateViewModels';
 import type { RejectionFilter } from '~/stores/takeFilter';
@@ -113,6 +114,51 @@ function formatElapsed(from: string, now: number): string {
     const seconds = Math.max(0, dayjs(now).diff(dayjs(from), 'second'));
     const minutes = Math.floor(seconds / 60);
     return minutes > 0 ? `${minutes}分${seconds % 60}秒` : `${seconds}秒`;
+}
+
+/**
+ * 秒数を「3分12秒」の形にする
+ *
+ * @param seconds 秒数
+ * @returns 表示用の文字列
+ */
+function formatSeconds(seconds: number): string {
+    const rounded = Math.round(seconds);
+    const minutes = Math.floor(rounded / 60);
+    return minutes > 0 ? `${minutes}分${rounded % 60}秒` : `${rounded}秒`;
+}
+
+/**
+ * 生成中のテイクの進み具合を求める
+ *
+ * エンジンが出している割合 (Runway) を最優先にし、なければ過去の同じ条件の所要時間を目安に経過時間から割合を出す。
+ * 順番待ちと、目安を過ぎたときと、目安がないときは割合を出さず (null)、動き続けるバーにする。
+ *
+ * @param take テイク
+ * @param now いまの時刻 (ミリ秒)
+ * @returns 割合 (0〜1、分からなければ null) と、バーの横に出す文言
+ */
+function generationProgress(take: TakeItem, now: number): { ratio: number | null; label: string } {
+    // OpenAI と Google の画像は応答を待つ間が生成なので、エンジン側で生成中なら目安の計算へ進む
+    if (take.status === 'submitting' && take.engineState !== 'running') {
+        return { ratio: null, label: '投入しています' };
+    }
+    if (take.engineState === 'queued') {
+        return { ratio: null, label: take.queuePosition !== null ? `${take.engineLabel} で順番待ち (${take.queuePosition} 番目)` : `${take.engineLabel} で順番待ち` };
+    }
+    if (take.engineProgress !== null) {
+        return { ratio: take.engineProgress, label: `${take.engineLabel} の表示で ${Math.round(take.engineProgress * 100)}%` };
+    }
+    if (take.expectedSeconds !== null && take.submittedAt !== null) {
+        const elapsed = Math.max(0, dayjs(now).diff(dayjs(take.submittedAt), 'second'));
+        // 目安を過ぎても止まって見えないよう、割合は出さずに動き続けるバーにする
+        if (elapsed >= take.expectedSeconds) {
+            return { ratio: null, label: `目安の ${formatSeconds(take.expectedSeconds)} を過ぎています` };
+        }
+        const ratio = Math.min(0.95, elapsed / take.expectedSeconds);
+        return { ratio, label: `目安 ${formatSeconds(take.expectedSeconds)} のうち ${Math.round(ratio * 100)}%` };
+    }
+    return { ratio: null, label: '生成中 (所要時間の目安はまだありません)' };
 }
 
 /**
@@ -839,7 +885,9 @@ function PreviewStage({ take, mode, now }: { take: TakeItem | null; mode: 'playe
                 icon="svg-spinners:ring-resize"
                 title={take.status === 'submitting' ? '投入しています' : '生成中'}
                 description={take.submittedAt !== null ? `${formatElapsed(take.submittedAt, now)}経過` : undefined}
-            />
+            >
+                <GenerationProgress take={take} now={now} />
+            </StageMessage>
         );
     }
     if (take.status === 'failed') {
@@ -865,13 +913,38 @@ function PreviewStage({ take, mode, now }: { take: TakeItem | null; mode: 'playe
 /**
  * プレビューの領域に出す状態の表示
  */
-function StageMessage({ icon, title, description, tone }: { icon: string; title: string; description?: string; tone?: 'danger' | 'warning' }) {
+function StageMessage({ icon, title, description, tone, children }: { icon: string; title: string; description?: string; tone?: 'danger' | 'warning'; children?: ReactNode }) {
     return (
         <div className={[styles['stage-message'], tone !== undefined ? styles[`stage-message--${tone}`] : ''].join(' ')}>
             <Icon icon={icon} width="40" />
             <p className="font-bold">{title}</p>
             {description !== undefined && <p className={styles['stage-message__description']}>{description}</p>}
+            {children}
         </div>
+    );
+}
+
+/**
+ * 生成中のテイクの進み具合のバー (割合が分からないときは動き続けるバー)
+ *
+ * @param props.take テイク
+ * @param props.now いまの時刻 (ミリ秒)
+ * @param props.isCompact 一覧の縮小画像の下端に重ねる細いバーにするか (文言は読み上げだけに渡す)
+ */
+function GenerationProgress({ take, now, isCompact = false }: { take: TakeItem; now: number; isCompact?: boolean }) {
+    const progress = generationProgress(take, now);
+    return (
+        <Progress
+            size="sm"
+            color="primary"
+            aria-label={progress.label}
+            value={progress.ratio !== null ? progress.ratio * 100 : undefined}
+            isIndeterminate={progress.ratio === null}
+            label={isCompact === true ? undefined : progress.label}
+            classNames={isCompact === true
+                ? { base: styles['take-progress--compact'], track: 'rounded-none bg-black/40', indicator: 'rounded-none' }
+                : { base: `${styles['take-progress']} w-80 max-w-[80%]`, label: 'text-xs text-app-light', track: 'bg-white/10' }}
+        />
     );
 }
 
@@ -1113,6 +1186,7 @@ function ImageGroupCell({ take, now, isSelected, isCurrent, onClick, onOpenMenu 
                     <span className="sr-only">{statusBadge.label}</span>
                 </span>
             )}
+            {(take.status === 'generating' || (take.status === 'submitting' && take.isSubmissionUnknown === false)) && <GenerationProgress take={take} now={now} isCompact />}
             {/* 付けた評価とメモの印を、画像の隅に小さく出す */}
             {(take.ratings.video !== null || take.memo !== '') && (
                 <span className={styles['take-item__badges']}>
@@ -1416,6 +1490,8 @@ function TakeListItem({ take, mode, now, isSelected, isCurrent, onClick, onOpenM
                         {statusBadge.label}
                     </span>
                 )}
+                {/* 生成中は縮小画像の下端に進み具合の細いバーを重ねる */}
+                {(take.status === 'generating' || (take.status === 'submitting' && take.isSubmissionUnknown === false)) && <GenerationProgress take={take} now={now} isCompact />}
                 {/* 付けた評価と下書きの印を、画像の隅に小さく出す */}
                 <span className={styles['take-item__badges']}>
                     {take.isDraft === true && <span className={styles['take-item__badge']}>Draft</span>}

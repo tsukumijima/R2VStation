@@ -536,7 +536,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
 
     const takes = sessionTakes
         .filter(take => take.status !== 'deleted')
-        .map(take => ({ ...toTakeItem(take, sessionTakes, generation?.capabilities ?? []), ...takeOverrides.value.get(take.id) }));
+        .map(take => ({ ...toTakeItem(take, sessionTakes, generation?.capabilities ?? [], data.estimatedDurationSeconds?.[take.id] ?? null), ...takeOverrides.value.get(take.id) }));
 
     /**
      * テイクの見た目を先に変える
