@@ -24,6 +24,17 @@ export async function respond<T>(operation: () => Promise<T>): Promise<T | Respo
     }
 }
 
+/** 全画面に共通のナビゲーションが使う、全作品の承認待ちの件数を返す。
+ * @param args loader の引数
+ * @returns 承認待ちの件数
+ */
+export async function rootLoader({ context }: LoaderFunctionArgs) {
+    const { operations } = context.get(backgroundServicesContext);
+    const { pendingApprovalCount } = await operations.navigation();
+    return { pendingApprovalCount };
+}
+export type RootLoaderData = Awaited<ReturnType<typeof rootLoader>>;
+
 /** 作品一覧を返す。
  * @param args loader の引数
  * @returns 一覧データ
