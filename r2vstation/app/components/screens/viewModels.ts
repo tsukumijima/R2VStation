@@ -77,7 +77,6 @@ export function toEngineOptions(capabilities: GenerationData['capabilities']): E
                     referenceLimits: entry.referenceLimits,
                     imageCounts: entry.imageCounts,
                     qualities: entry.qualities,
-                    supportsReferenceImageSize: entry.supportsReferenceImageSize,
                 })),
             };
         });

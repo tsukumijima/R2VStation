@@ -101,12 +101,7 @@ export interface EngineSettings {
     imageCount?: ImageCount;
     /** 画像の品質 (品質を選べるモデルだけが持つ) */
     quality?: ImageQuality;
-    /** 参照画像を送る大きさ ('max' は元の解像度のまま、エンジンの上限を超える画像だけ縮小する) */
-    referenceImageSize?: ReferenceImageSize;
 }
-
-/** 参照画像を送る大きさ (固定値は長辺の px) */
-export type ReferenceImageSize = 'max' | 2048 | 1440 | 1024;
 
 /** セッションの種類 */
 export type SessionKind = 'video' | 'image';
@@ -151,8 +146,6 @@ export interface ModelCapability {
     imageCounts: number[];
     /** 選べる画像の品質 (品質を選べないモデルは空) */
     qualities: string[];
-    /** 参照画像を送る大きさを選べるか (画像を縮小して送るエンジンだけ) */
-    supportsReferenceImageSize: boolean;
 }
 
 /** エンジンの選択肢 */
