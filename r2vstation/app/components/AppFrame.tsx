@@ -165,7 +165,7 @@ export function AppFrame({ children }: { children: ReactNode }) {
             )}
             <div className={isDesktop === true ? styles['app-frame__content'] : styles['app-frame-mobile__content']}>{children}</div>
             {isTabsShown === true && (
-                <nav className={styles['app-frame-mobile__tabs']} aria-label="R2VStation のナビゲーション">
+                <nav className={styles['app-frame-mobile__tabs']} aria-label="R2VStation のナビゲーション" data-snackbar-anchor="">
                     {items}
                     <ReservationBadge variant="tab" />
                 </nav>

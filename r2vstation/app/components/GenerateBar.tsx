@@ -31,6 +31,8 @@ interface GenerateBarProps {
     onGenerate: () => void | Promise<void>;
     /** 'compact' はスマホの畳んだシートに置く1段 (モデル・見積もり・生成ボタン) */
     variant?: 'full' | 'compact';
+    /** スナックバーをこの生成バーの上に出すか (スマホで引き出したシートの下端にあるとき) */
+    isSnackbarAnchor?: boolean;
 }
 
 
@@ -84,7 +86,7 @@ export function normalizeEngineSettings(engines: readonly EngineOption[], settin
  * 選べるものはエンジンとモデルの能力から決める。課金のあるエンジンは生成ボタンが2段階になる。
  * 画像のモデルでは、尺・音・Draft の代わりに枚数と品質 (選べるモデルだけ) を選ぶ。
  */
-export function GenerateBar({ engines, value, onChange, estimate, budget, blockedReasons, isEstimatePending, onGenerate, variant = 'full' }: GenerateBarProps) {
+export function GenerateBar({ engines, value, onChange, estimate, budget, blockedReasons, isEstimatePending, onGenerate, variant = 'full', isSnackbarAnchor = false }: GenerateBarProps) {
     const { engine, model } = findCapability(engines, value);
     // 画像のモデルは枚数を選べるので、それで画像の生成バーにする
     const isImage = model.imageCounts.length > 0;
@@ -177,7 +179,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
     }
 
     return (
-        <div className={styles['generate-bar']}>
+        <div className={styles['generate-bar']} data-snackbar-anchor={isSnackbarAnchor === true ? '' : undefined}>
             {/* 押せない理由があるときだけ、何を直せば押せるかを出す */}
             {reasons.length > 0 && (
                 <div className={styles['generate-bar__blocked']} role="status">

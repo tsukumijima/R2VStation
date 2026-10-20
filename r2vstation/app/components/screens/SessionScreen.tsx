@@ -750,6 +750,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
         blockedReasons,
         isEstimatePending: isDraftSaved === false || (generation?.estimate === undefined && generation?.estimateError === undefined),
         onGenerate: generate,
+        // スマホで引き出したシートでは、スナックバーを下端の生成バーの上に出す
+        isSnackbarAnchor: isDesktop === false && isSheetOpen.value === true,
     };
 
     const formContent = (
@@ -1010,6 +1012,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             <section
                 className={[styles['form-sheet'], isSheetOpen.value === true ? styles['form-sheet--open'] : ''].join(' ')}
                 aria-label="プロンプトと参照のフォーム"
+                // 畳んだシートは下端の帯なので、スナックバーをその上に出す (引き出したときは中の生成バーの上)
+                data-snackbar-anchor={isSheetOpen.value === false ? '' : undefined}
             >
                 <button
                     type="button"

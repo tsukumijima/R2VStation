@@ -82,15 +82,7 @@ export async function showSnackbar(level: SnackbarLevel, text: string, options?:
         hide,
     };
 
-    // 同じ種類 (エラーかそれ以外か) の表示中のスナックバーは、新しいものに置き換える
-    // 縦に積むと互いに重なり、画面の上端の操作 (テイクの見出しなど) を隠すため
-    for (const shown of snackbarsSignal.value) {
-        if ((shown.level === 'error') === (level === 'error') && shown.destroying === false) {
-            void shown.hide();
-        }
-    }
-
-    // 新しいスナックバーを追加
+    // 新しいスナックバーを追加 (下から上へ積み上げる)
     snackbarsSignal.value = [...snackbarsSignal.value, snackbar];
 
     // 少し待ってからすぐに表示する

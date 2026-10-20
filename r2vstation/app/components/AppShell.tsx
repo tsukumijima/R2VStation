@@ -124,7 +124,8 @@ export function AppShell({ sessionPane, isSessionPaneCollapsed, formPane, mainPa
                     />
                 </section>
             )}
-            <main className={[styles['app-shell__pane'], styles['app-shell__pane--main']].join(' ')}>
+            {/* スナックバーは結果の流れの列の中で中央に出し、左のフォームの生成ボタンを隠さない */}
+            <main className={[styles['app-shell__pane'], styles['app-shell__pane--main']].join(' ')} data-snackbar-area="">
                 {mainPane}
             </main>
         </div>
