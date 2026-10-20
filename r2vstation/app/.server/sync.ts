@@ -227,7 +227,15 @@ export class FileSync {
                         try {
                             let isOriginal = false;
                             // 旧パスの画像も身元を確かめ、元タイルの現在地へ追随する
-                            try { isOriginal = sameFile(take.tile.identity, await identify(oldTile)); }
+                            try {
+                                const identity = await identify(oldTile);
+                                isOriginal = sameFile(take.tile.identity, identity);
+                                // フォルダごとコピーして戻したときはファイル ID だけが変わるので、動画と同じく指紋が同じなら同じタイルとして記録し直す
+                                if (!isOriginal && identity.fingerprint === take.tile.identity.fingerprint) {
+                                    take.tile = { name: take.tile.name, identity };
+                                    isOriginal = true;
+                                }
+                            }
                             catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
                             if (!isOriginal) {
                                 let located: string | undefined;
