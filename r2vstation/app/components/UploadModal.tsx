@@ -38,6 +38,8 @@ interface UploadModalProps {
     /** 選んだ保存先を次の既定として覚える (サーバーの UI ステートへの保存は呼び出し側) */
     onRemember: (destination: UploadDestination) => void;
     onClose: () => void;
+    /** 面の題名 (省略時はアップロード) */
+    title?: string;
 }
 
 
@@ -46,7 +48,7 @@ interface UploadModalProps {
  *
  * 種類を選ぶと保存先のフォルダが決まる。直前の選択を既定にするので、多くの場合はそのまま保存を押すだけで済む。
  */
-export function UploadModal({ files, canUseProject, characters, onUpload, onRemember, onClose }: UploadModalProps) {
+export function UploadModal({ files, canUseProject, characters, onUpload, onRemember, onClose, title = '保存先を選んでアップロード' }: UploadModalProps) {
     const destination = useSignal<UploadDestination>(lastUploadDestination.value);
     const isUploading = useSignal(false);
 
@@ -97,7 +99,7 @@ export function UploadModal({ files, canUseProject, characters, onUpload, onReme
             <ModalContent>
                 <ModalHeader className="flex items-center gap-2">
                     <Icon icon="solar:upload-linear" width="22" />
-                    保存先を選んでアップロード
+                    {title}
                 </ModalHeader>
                 <ModalBody>
                     <div className="text-sm text-app-light">

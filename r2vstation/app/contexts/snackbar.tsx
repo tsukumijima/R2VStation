@@ -16,13 +16,15 @@ export type SnackbarAction = {
 export type SnackbarShowOptions = {
     timeout?: number;
     action?: SnackbarAction;
+    /** その場で選べる操作が2つ以上あるとき (「参照欄に追加」と「素材ツールで開く」など) */
+    actions?: SnackbarAction[];
 };
 
 export interface Snackbar {
     id: string;
     level: SnackbarLevel;
     text: string;
-    action?: SnackbarAction;
+    actions: SnackbarAction[];
     showing: boolean;
     destroying: boolean;
     hide: () => Promise<void>;
@@ -30,18 +32,18 @@ export interface Snackbar {
 
 const snackbarsSignal = signal<Snackbar[]>([]);
 
-function resolveShowOptions(options?: number | SnackbarShowOptions): Required<Pick<SnackbarShowOptions, 'timeout'>> & Pick<SnackbarShowOptions, 'action'> {
+function resolveShowOptions(options?: number | SnackbarShowOptions): { timeout: number; actions: SnackbarAction[] } {
     if (typeof options === 'number') {
-        return { timeout: options };
+        return { timeout: options, actions: [] };
     }
     return {
         timeout: options?.timeout ?? DEFAULT_SNACKBAR_TIMEOUT_SEC,
-        action: options?.action,
+        actions: [...(options?.action !== undefined ? [options.action] : []), ...(options?.actions ?? [])],
     };
 }
 
 export async function showSnackbar(level: SnackbarLevel, text: string, options?: number | SnackbarShowOptions): Promise<void> {
-    const { timeout, action } = resolveShowOptions(options);
+    const { timeout, actions } = resolveShowOptions(options);
     // crypto.randomUUID() は https か localhost でしか使えず、別のマシンから http で開いたときに落ちるので nanoid で作る
     const snackbarID = nanoid();
     // 表示の状態は閉じる処理 (別の関数) からも書き換えるので、1つの入れ物にまとめる
@@ -74,7 +76,7 @@ export async function showSnackbar(level: SnackbarLevel, text: string, options?:
         id: snackbarID,
         level,
         text,
-        action,
+        actions,
         showing: false,
         destroying: false,
         hide,

@@ -1,0 +1,408 @@
+// 結果の流れの1枚のカード (生成ごと)
+.take-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: 6px;
+    padding: 8px 10px 10px;
+    border-radius: 10px;
+    background: rgb(var(--background-normal) / 0.35);
+    box-shadow: 0 0 0 1px rgb(var(--color-border) / 0.7);
+    transition: box-shadow 0.15s ease, background-color 0.15s ease;
+
+    // いま選んでいるカード (キー操作の対象)
+    &--current {
+        background: rgb(var(--background-normal) / 0.6);
+        box-shadow: 0 0 0 2px rgb(var(--color-primary));
+    }
+
+    // 複数選択に含まれるカード
+    &--selected {
+        background: hsl(var(--color-entry-current) / 0.25);
+        box-shadow: 0 0 0 2px hsl(var(--color-entry-current));
+    }
+
+    &--rejected &__body {
+        opacity: 0.4;
+    }
+
+    // 本体の高さは画像の読み込み前に決める (開いたときに一番下の位置がずれないように)
+    // 縦長の動画が画面を占めないよう、画面の高さの6割で止める
+    &__body {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: min(62dvh, calc((100cqw - 20px) / var(--card-aspect)));
+        overflow: hidden;
+        border-radius: 6px;
+        background: rgb(0 0 0 / 0.45);
+    }
+
+    &__media {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+
+        &--tile {
+            cursor: zoom-in;
+        }
+    }
+}
+
+// ***** 見出し *****
+
+.card-header {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+
+    &__row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        min-height: 28px;
+    }
+
+    &__number {
+        flex-shrink: 0;
+        font-size: 15px;
+        font-weight: 700;
+    }
+
+    &__image {
+        flex-shrink: 0;
+        margin-left: -6px;
+        color: rgb(var(--color-primary-light));
+        font-size: 13px;
+        font-weight: 700;
+    }
+
+    &__model {
+        flex: 0 1 auto;
+        min-width: 0;
+        max-width: 40%;
+        overflow: hidden;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__meta {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        color: rgb(var(--text-placeholder));
+        font-size: 12px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+
+        // 狭いカードでは、評価と不採用の場所を残すために設定を隠す
+        @container (max-width: 640px) {
+            display: none;
+        }
+    }
+
+    // スマホの幅では、モデルの名前も隠して評価の星と不採用とメニューを1行に収める
+    @container (max-width: 480px) {
+        &__model {
+            display: none;
+        }
+
+        &__actions {
+            gap: 0;
+        }
+    }
+
+    &__actions {
+        display: flex;
+        align-items: center;
+        flex-shrink: 0;
+        gap: 4px;
+        margin-left: auto;
+    }
+
+    &__prompt {
+        display: flex;
+        align-items: center;
+        flex: 1 1 auto;
+        gap: 6px;
+        min-width: 0;
+        padding: 2px 6px 2px 0;
+        border-radius: 6px;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        text-align: left;
+
+        &:hover {
+            color: rgb(var(--text-normal));
+        }
+    }
+
+    &__version {
+        flex-shrink: 0;
+        padding: 0 6px;
+        border-radius: 4px;
+        background: rgb(var(--color-primary) / 0.16);
+        color: rgb(var(--color-primary-light));
+        font-size: 12px;
+        font-weight: 700;
+    }
+
+    &__restore {
+        flex-shrink: 0;
+        min-width: 0;
+        height: 26px;
+        padding: 0 8px;
+        color: rgb(var(--text-light));
+    }
+
+    // 狭いカードでは「この版をフォームに戻す」をアイコンだけにする
+    &__restore-label {
+        @container (max-width: 520px) {
+            display: none;
+        }
+    }
+
+    &__no-prompt {
+        color: rgb(var(--text-placeholder));
+        font-size: 12px;
+    }
+}
+
+.rating {
+    display: flex;
+    align-items: center;
+
+    &__label {
+        margin-right: 2px;
+        color: rgb(var(--text-placeholder));
+        font-size: 11px;
+    }
+
+    &__star {
+        display: inline-flex;
+        padding: 3px 1px;
+        color: rgb(var(--text-placeholder));
+        transition: color 0.1s ease;
+
+        &:hover:not(:disabled) {
+            color: rgb(var(--color-highlight));
+        }
+
+        &:disabled {
+            opacity: 0.4;
+        }
+
+        &--on {
+            color: rgb(var(--color-highlight));
+        }
+    }
+}
+
+.sent-prompt {
+    padding: 6px 8px 8px;
+    border-radius: 6px;
+    background: rgb(0 0 0 / 0.25);
+
+    &__text {
+        max-height: 30dvh;
+        overflow-y: auto;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        line-height: 1.6;
+        white-space: pre-wrap;
+        word-break: break-word;
+    }
+}
+
+// ***** 本体の状態 *****
+
+.stage-message {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    max-width: 480px;
+    padding: 16px;
+    color: rgb(var(--text-light));
+    text-align: center;
+
+    &__description {
+        color: rgb(var(--text-placeholder));
+        font-size: 13px;
+        line-height: 1.6;
+    }
+
+    &--danger,
+    &--danger &__description {
+        color: #ffb4b4;
+    }
+
+    // 投入できたか分からないテイクは、失敗とも生成中とも違う注意の色にする
+    &--warning {
+        color: #ffc27a;
+    }
+
+    &--warning &__description {
+        color: #ffd9a8;
+    }
+}
+
+.take-progress--compact {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+}
+
+.approval-references {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    margin-top: 4px;
+
+    &__item {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 2px;
+        color: rgb(var(--text-light));
+        font-size: 11px;
+
+        img,
+        iconify-icon {
+            width: 48px;
+            height: 48px;
+            object-fit: cover;
+            border-radius: 4px;
+            background: rgb(0 0 0 / 0.4);
+        }
+    }
+}
+
+// ***** 画像の組 *****
+
+.image-body {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    gap: 4px;
+    width: 100%;
+    height: 100%;
+    padding: 4px;
+
+    // 3〜4枚は上下左右の4分割
+    &--4 {
+        grid-template-rows: repeat(2, minmax(0, 1fr));
+    }
+
+    &__cell,
+    &__single {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 0;
+        min-height: 0;
+        border-radius: 4px;
+    }
+
+    &__single {
+        width: 100%;
+        height: 100%;
+    }
+
+    // 分割の画像は中央へ寄せ、余白を外側に回す (各枠の中央に置くと、組の画像の間が大きく空く)
+    &--2 &__cell:nth-child(1),
+    &--4 &__cell:nth-child(odd) {
+        justify-content: flex-end;
+    }
+
+    &--2 &__cell:nth-child(2),
+    &--4 &__cell:nth-child(even) {
+        justify-content: flex-start;
+    }
+
+    &--4 &__cell:nth-child(-n + 2) {
+        align-items: flex-end;
+    }
+
+    &--4 &__cell:nth-child(n + 3) {
+        align-items: flex-start;
+    }
+
+    &__cell:hover {
+        background: rgb(255 255 255 / 0.05);
+    }
+
+    // 画像の枠そのものを囲むため、画像を枠いっぱいに伸ばさずに縮めて収める
+    &__image {
+        display: block;
+        max-width: 100%;
+        max-height: 100%;
+        border-radius: 2px;
+        pointer-events: none;
+    }
+
+    &__cell--selected &__image {
+        outline: 2px solid rgb(var(--color-primary));
+        outline-offset: 1px;
+    }
+
+    &__cell--rejected &__image {
+        opacity: 0.35;
+    }
+
+    &__status {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        color: rgb(var(--text-light));
+        font-size: 12px;
+    }
+
+    &__badge {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        display: inline-flex;
+        align-items: center;
+        gap: 1px;
+        padding: 0 4px;
+        border-radius: 4px;
+        background: rgb(0 0 0 / 0.65);
+        color: rgb(var(--color-highlight));
+        font-size: 11px;
+    }
+}
+
+// ***** 下の操作 *****
+
+.card-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+
+    &__memo {
+        flex: 1 1 180px;
+        min-width: 0;
+    }
+
+    &__warning {
+        display: flex;
+        flex: 1 1 240px;
+        gap: 4px;
+        color: #ffc27a;
+        font-size: 12px;
+        line-height: 1.5;
+    }
+}

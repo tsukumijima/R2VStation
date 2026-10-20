@@ -1,19 +1,23 @@
 import { signal } from '@preact/signals-react';
 
 
-/** 採否の絞り込み */
-export type RejectionFilter = 'all' | 'adopted' | 'rejected';
+/** 評価と採否の絞り込み (結果の流れの上部のチップ) */
+export type RatingFilter = 'all' | 'best' | 'usable' | 'unrated' | 'rejected';
 
-/** テイク一覧の絞り込み (モデルが空ならすべてのモデル) */
+/** 結果の並べ方 (生成ごとのカードの流れか、縮小画像の格子か) */
+export type FeedView = 'flow' | 'grid';
+
+/** 結果の流れの絞り込みと見え方 (モデルが空ならすべてのモデル) */
 export interface TakeFilter {
-    rejection: RejectionFilter;
+    rating: RatingFilter;
     models: ReadonlySet<string>;
+    view: FeedView;
 }
 
-/** 絞り込みの既定 (すべて表示) */
-export const DEFAULT_TAKE_FILTER: TakeFilter = { rejection: 'all', models: new Set() };
+/** 絞り込みの既定 (すべてを流れで表示) */
+export const DEFAULT_TAKE_FILTER: TakeFilter = { rating: 'all', models: new Set(), view: 'flow' };
 
-/** セッションごとのテイク一覧の絞り込み。スマホのタブ切り替えや画面の移動では残し、リロードで消えてよい */
+/** セッションごとの絞り込みと見え方。画面の移動では残し、リロードで消えてよい */
 export const takeFilters = signal<ReadonlyMap<string, TakeFilter>>(new Map());
 
 /**

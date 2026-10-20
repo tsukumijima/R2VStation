@@ -48,6 +48,32 @@
         min-width: 0;
     }
 
+    // スマホの畳んだシートの1段。見積もりを縮めて、モデルと生成ボタンを残す
+    &__main--compact {
+        flex-wrap: nowrap;
+        padding: 0 8px 8px;
+
+        // 見積もりは読める長さを残し、モデルの名前の方を縮める
+        .generate-bar__chip {
+            flex-shrink: 1;
+
+            // 幅が限られるので、モデルの名前を読める長さで残すために先頭の印を外す
+            > iconify-icon:first-child {
+                display: none;
+            }
+        }
+
+        .generate-bar__generate {
+            padding: 0 12px;
+        }
+
+        .generate-bar__estimate {
+            flex: 0 0 auto;
+            max-width: 45%;
+            min-width: 0;
+        }
+    }
+
     &__submit {
         display: flex;
         align-items: center;
@@ -90,6 +116,11 @@
         text-align: right;
         text-overflow: ellipsis;
         white-space: nowrap;
+    }
+
+    &__estimate--blocked {
+        color: #ffb4b4;
+        font-size: 12px;
     }
 
     &__generate {

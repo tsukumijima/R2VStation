@@ -19,12 +19,17 @@
 
 .snackbar {
     display: flex;
+    // 本文が細い列に押し込まれる幅では、操作のボタンを本文の下の段へ回す
+    flex-wrap: wrap;
     align-items: center;
     position: relative;
     margin: 8px;
     margin-top: 0px;
-    max-width: 672px;
-    min-width: 344px;
+    // 幅は本文と操作を1行に並べた長さを基準にし、収まらないときだけ操作を下の段へ回す
+    width: max-content;
+    max-width: min(672px, 100%);
+    // 360px 幅のスマホでも画面の外にはみ出さないよう、画面の幅を超えない
+    min-width: min(344px, 100%);
     min-height: 48px;
     padding: 0;
     background: rgb(var(--background-light));
@@ -74,7 +79,8 @@
     &__content {
         display: flex;
         align-items: center;
-        flex-grow: 1;
+        flex: 1 1 360px;
+        min-width: 0;
         padding: 14px 16px;
         margin-right: auto;
         font-size: 0.875rem;
@@ -98,8 +104,11 @@
 
     &__actions {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         align-self: center;
+        justify-content: flex-end;
+        margin-left: auto;
         margin-right: 8px;
         flex-shrink: 0;
         gap: 4px;

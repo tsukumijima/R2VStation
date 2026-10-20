@@ -1,18 +1,19 @@
-import { Button } from '@heroui/react';
+import { Button, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 import { useLoaderData, useNavigate } from 'react-router';
 
-import { AppShell } from '~/components/AppShell';
+import { ReservationBadge } from '~/components/AppFrame';
+import { AppShell, resolveSessionPaneCollapsed, useWindowWidth } from '~/components/AppShell';
 import { GenerateBar, findCapability } from '~/components/GenerateBar';
 import { formatTakeName } from '~/components/GenerateViewModels';
 import { PromptEditor } from '~/components/PromptEditor';
 import { ReferencePanel } from '~/components/ReferencePanel';
 import { ReferencePickerModal } from '~/components/ReferencePickerModal';
-import { ScreenHeader } from '~/components/screens/ScreenHeader';
 import {
     findCapabilityEntry,
+    toApprovalItem,
     toBlockItem,
     toCatalogItem,
     toCostEstimate,
@@ -32,13 +33,15 @@ import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
 import { useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
 import { useSaveUIState } from '~/hooks/useUIState';
-import { adoptStoredUploadDestination, describeUploadDestination, rememberUploadDestination } from '~/stores/uploadDestination';
+import { isSessionPaneCollapsed } from '~/stores/navigation';
+import { adoptStoredUploadDestination, describeUploadDestination, lastUploadDestination, rememberUploadDestination } from '~/stores/uploadDestination';
 import { expandPromptDoc, formatJpy, getReferenceLimitProblems, isSameIdentity } from '~/utils/PromptDoc';
 import { stableStringify } from '~/utils/stableStringify';
 import { createUUID } from '~/utils/uuid';
 
+import styles from './SessionScreen.module.scss';
+
 import type { ReactNode } from 'react';
-import type { MobileTab } from '~/components/AppShell';
 import type { BlockInline, EngineSettings, PromptDoc, RatingAxis, RatingValue, ReferenceItem, SessionKind, TakeItem } from '~/components/GenerateViewModels';
 import type { PromptEditorHandle } from '~/components/PromptEditor';
 import type { DraftReference, GenerationData, GenerationEstimate, ReferenceView, SessionView, TakeView } from '~/components/screens/viewModels';
@@ -56,6 +59,9 @@ const PROMPT_SAVE_DEBOUNCE_MS = 800;
 
 /** 参照や設定を変えたときに、下書きの保存を待つ時間 (ミリ秒)。続けて操作したときにまとめる */
 const DRAFT_SAVE_DEBOUNCE_MS = 150;
+
+/** フォームのシートを上下に引いたと見なす縦の移動量 (px) */
+const SHEET_SWIPE_THRESHOLD_PX = 40;
 
 
 /**
@@ -86,15 +92,13 @@ function takeName(number: number): string {
 /**
  * 生成画面 (作品のホーム・セッション・テイクの route で使う)
  *
- * 左にセッションの一覧、中央に参照とプロンプトと生成バー、右にテイクを並べる。
- * セッションを選んでいない作品のホームでは、中央と右にセッションを選ぶ案内を出す。
+ * PC は左からセッションの一覧・フォーム (参照・プロンプト・生成バー)・結果の流れと地図を並べる。
+ * スマホは結果の流れを画面いっぱいに出し、下端から引き出すシートにフォームを置く。
  * サーバーからの変化の通知を受けて loader を読み直し、エクスプローラーでの操作をすぐ映す。
  */
 export function SessionScreen() {
     const data = useLoaderData() as SessionScreenData;
     const navigate = useNavigate();
-    // スマホはテイクの URL ならテイクの面で、セッションの URL なら編集の面で開く
-    const mobileTab = useSignal<MobileTab>(data.take !== undefined ? 'takes' : 'editor');
     const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
     const operation = useOperation();
     const saveUIState = useSaveUIState();
@@ -106,21 +110,17 @@ export function SessionScreen() {
         adoptStoredUploadDestination(storedUploadDestination);
     }, [storedUploadDestination]);
 
-    // 列の幅も UI ステートに残し、次回の起動でも同じ幅で開く
+    // フォームの幅も UI ステートに残し、次回の起動でも同じ幅で開く
     const shellLayout = {
-        sessionPaneWidthPx: data.uiState.columnWidths.session,
-        editorPaneWidthPx: data.uiState.columnWidths.editor,
-        onPaneWidthsCommit: (widths: { sessionPaneWidthPx: number; editorPaneWidthPx: number }) => {
-            saveUIState({ columnWidths: { session: widths.sessionPaneWidthPx, editor: widths.editorPaneWidthPx } });
-        },
+        formPaneWidthPx: data.uiState.columnWidths.editor,
+        onFormWidthCommit: (widthPx: number) => saveUIState({ columnWidths: { editor: widthPx } }),
     };
 
     const projectId = data.project.id;
     const projectPath = `/projects/${projectId}`;
     // 新しく作ったセッションが上に来るよう、作成日時の新しい順に並べる
     const sessions = [...data.sessions].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-    // 表示名と、つながっていないエンジンの予約を承認できない理由は、サーバーの能力の表から引く
-    const capabilities = data.generation?.capabilities ?? [];
+
     /**
      * 新しいセッションを作って開く
      *
@@ -130,7 +130,6 @@ export function SessionScreen() {
         const result = await operation.run<{ id: string; name: string }>({ intent: 'createSession', name: '', kind }, projectPath);
         if (reportFailure(result) === true) {
             void showSnackbar('success', `${kind === 'image' ? '画像の' : ''}セッション「${result.result.name}」を作りました。参照を並べてプロンプトを書けます。`);
-            mobileTab.value = 'editor';
             navigate(`${projectPath}/sessions/${result.result.id}`);
         }
     };
@@ -161,39 +160,35 @@ export function SessionScreen() {
             onBack={isDesktop === false ? () => navigate('/') : undefined}
             sessions={sessions.map(toSessionItem)}
             currentSessionId={data.session?.id ?? null}
-            onSelectSession={(sessionId) => {
-                mobileTab.value = 'editor';
-                navigate(`${projectPath}/sessions/${sessionId}`);
-            }}
+            onSelectSession={sessionId => navigate(`${projectPath}/sessions/${sessionId}`)}
             onCreateSession={createSession}
             onRenameSession={renameSession}
             onOpenMaterials={() => navigate(`${projectPath}/materials`)}
         />
     );
 
-    // セッションを選んでいない作品のホーム
+    // セッションを選んでいない作品のホーム (セッションの一覧は畳まずに出す)
     if (data.session === undefined) {
-        const emptyPane = (
-            <ProjectHome
-                missingFolders={data.project.missingFolders}
-                hasSessions={sessions.length > 0}
-                onCreateSession={createSession}
-                onCreateMissingFolders={async () => {
-                    const result = await operation.run({ intent: 'createMissingFolders' }, projectPath);
-                    if (reportFailure(result) === true) {
-                        void showSnackbar('success', `足りないフォルダ (${data.project.missingFolders.join('・')}) を作りました。`);
-                    }
-                }}
-            />
-        );
         return (
             <AppShell
                 sessionPane={sessionPane}
-                editorPane={emptyPane}
-                takePane={<div className="flex h-full items-center justify-center p-6 text-sm text-app-placeholder">セッションを開くと、ここにテイクが並びます。</div>}
-                mobileHeader={null}
+                isSessionPaneCollapsed={false}
+                formPane={null}
+                mainPane={(
+                    <ProjectHome
+                        missingFolders={data.project.missingFolders}
+                        hasSessions={sessions.length > 0}
+                        onCreateSession={createSession}
+                        onCreateMissingFolders={async () => {
+                            const result = await operation.run({ intent: 'createMissingFolders' }, projectPath);
+                            if (reportFailure(result) === true) {
+                                void showSnackbar('success', `足りないフォルダ (${data.project.missingFolders.join('・')}) を作りました。`);
+                            }
+                        }}
+                    />
+                )}
+                mobileContent={sessionPane}
                 {...shellLayout}
-                mobileTab={mobileTab.value}
             />
         );
     }
@@ -206,10 +201,6 @@ export function SessionScreen() {
             shellLayout={shellLayout}
             onRememberUpload={(destination) => {
                 saveUIState({ lastUploadDestination: rememberUploadDestination(destination, projectId) });
-            }}
-            mobileTab={mobileTab.value}
-            onMobileTabChange={(tab) => {
-                mobileTab.value = tab;
             }}
         />
     );
@@ -226,7 +217,7 @@ interface ProjectHomeProps {
 }
 
 /**
- * セッションを選んでいないときの中央の案内 (新しいセッションと、足りないフォルダの作成の提案)
+ * セッションを選んでいないときの案内 (新しいセッションと、足りないフォルダの作成の提案)
  */
 function ProjectHome({ missingFolders, hasSessions, onCreateSession, onCreateMissingFolders }: ProjectHomeProps) {
     const isCreatingFolders = useSignal(false);
@@ -308,27 +299,34 @@ function ProjectHome({ missingFolders, hasSessions, onCreateSession, onCreateMis
 interface SessionWorkspaceProps {
     data: SessionScreenData & { session: SessionView };
     sessionPane: ReactNode;
-    /** 列の幅 (UI ステートの値と、変えたときの保存) */
-    shellLayout: { sessionPaneWidthPx?: number; editorPaneWidthPx?: number; onPaneWidthsCommit: (widths: { sessionPaneWidthPx: number; editorPaneWidthPx: number }) => void };
+    /** フォームの幅 (UI ステートの値と、変えたときの保存) */
+    shellLayout: { formPaneWidthPx?: number; onFormWidthCommit: (widthPx: number) => void };
     /** アップロードで選んだ保存先を UI ステートに覚える */
     onRememberUpload: (destination: UploadDestination) => void;
-    mobileTab: MobileTab;
-    onMobileTabChange: (tab: MobileTab) => void;
+}
+
+/** 置き場所を選んでから切り出すコマ */
+interface PendingFrame {
+    takeId: string;
+    seconds: number;
+    /** 置き場所の面に出すファイル名 (保存する名前の見込み) */
+    file: File;
 }
 
 
 /**
- * 開いているセッションの編集とテイク
+ * 開いているセッションのフォームと結果の流れ
  *
  * 下書き (参照・プロンプト・生成の設定) は手元に持って即座に描き、少し待ってからまとめて保存する。
  * 読み直した下書きが手元の保存済みの内容と違うとき (エクスプローラーや MCP での変更) だけ、手元を置き換える。
  */
-function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mobileTab, onMobileTabChange }: SessionWorkspaceProps) {
+function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: SessionWorkspaceProps) {
     const { session, project } = data;
     // Session と表示用のテイクの交差型のままだと配列の操作で採否の項目が落ちるので、表示用のテイクの配列として扱う
     const sessionTakes = session.takes as TakeView[];
     const navigate = useNavigate();
     const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
+    const windowWidth = useWindowWidth();
     // このセッションへの操作は、送り先をこのセッションの route に固定する
     // 送り先を省くと、別のセッションへ移った直後の保存 (画面を離れるときの下書き・メモ) が移動先へ届き、移動先を上書きするため
     const editingSessionPath = `/projects/${project.id}/sessions/${session.id}`;
@@ -338,12 +336,19 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
     const generationOperation = useOperation(editingSessionPath);
     const finalizeEstimateOperation = useOperation(editingSessionPath);
     const referenceOperation = useOperation(editingSessionPath);
+    const frameOperation = useOperation(editingSessionPath);
+    const approvalOperation = useOperation(editingSessionPath);
     const libraryOperation = useOperation('/library');
     const editorHandleRef = useRef<PromptEditorHandle | null>(null);
 
     const draft = useSignal<Composition>(session.draft);
     const uploadFiles = useSignal<File[]>([]);
+    const pendingFrame = useSignal<PendingFrame | null>(null);
     const isPickerOpen = useSignal(false);
+    // スマホのフォームのシートを引き出しているか
+    const isSheetOpen = useSignal(false);
+    // 自分で生成したときに結果の流れを一番下へ送り、そのテイクを選ぶ合図
+    const revealRequest = useSignal<{ takeId: string; key: number } | null>(null);
     // 評価・不採用を押した直後に見た目を先に変えるための上書き (読み直したら捨てる)
     const takeOverrides = useSignal<ReadonlyMap<string, Partial<TakeItem>>>(new Map());
     const currentTakeId = useSignal<string | null>(data.take?.id ?? null);
@@ -357,6 +362,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
     const lastSavedKeyRef = useRef(stableStringify(session.draft));
     // テイクの操作は順に送る (同じ口で続けて送ると前の要求が打ち切られるため)
     const takeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+    const sheetTouchStartRef = useRef<number | null>(null);
 
     const projectPath = `/projects/${project.id}`;
     const sessionPath = `${projectPath}/sessions/${session.id}`;
@@ -374,14 +380,6 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
     useEffect(() => {
         takeOverrides.value = new Map();
     }, [sessionTakes, takeOverrides]);
-
-    // テイクを指定していなければ、最後に届いたテイクを大きく見る
-    useEffect(() => {
-        if (currentTakeId.peek() === null) {
-            const completed = sessionTakes.filter(take => take.status === 'completed');
-            currentTakeId.value = completed.at(-1)?.id ?? null;
-        }
-    }, [sessionTakes, currentTakeId]);
 
     // 画面を離れるときに、待っている下書きを保存する
     useEffect(() => () => {
@@ -528,6 +526,56 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
         }
     };
 
+    /**
+     * 保存した素材を、参照欄の末尾へ足す (サーバーが身元で重ならないように足し、上限も確かめる)
+     *
+     * @param path 作品の置き場からの相対パス
+     * @param name 素材のファイル名 (スナックバーの文言用)
+     */
+    const appendReference = async (path: string, name: string) => {
+        // 手元で保存を待っている下書きを先に送り、サーバーで足した参照を後から上書きしないようにする
+        if (saveTimerRef.current !== null) {
+            window.clearTimeout(saveTimerRef.current);
+            await flushRef.current();
+        }
+        const result = await referenceOperation.run<SessionView>({ intent: 'appendReferences', paths: [path] }, sessionPath);
+        if (reportFailure(result) === false) {
+            return;
+        }
+        // 応答を待つ間に書いた内容を失わないよう、返った下書きで置き換えず、今回足したファイルの参照だけをいまの下書きの末尾へ足す
+        // (返った下書きとの差を取ると、待つ間に外した参照まで戻ってしまう)
+        const appended = result.result.draft.references.filter(reference => reference.path === path
+            && draft.value.references.some(existing => isSameIdentity(existing.identity, reference.identity)) === false);
+        updateDraft({ ...draft.value, references: [...draft.value.references, ...appended] });
+        void showSnackbar('success', `${name} を参照欄に追加しました。プロンプトの中で参照として使えます。`);
+    };
+
+    /**
+     * 動画のコマを切り出して画像として保存し、参照欄へ足すか素材ツールで開くかをその場で選べるようにする
+     *
+     * @param takeId 切り出すテイク
+     * @param seconds 切り出す時刻 (秒)
+     * @param destination 保存先 (参照のアップロードと同じ選択)
+     */
+    const captureFrame = async (takeId: string, seconds: number, destination: UploadDestination) => {
+        const stored = rememberUploadDestination(destination, project.id);
+        if (stored === null) {
+            return;
+        }
+        const result = await frameOperation.run<{ path: string; name: string }>({ intent: 'captureFrame', takeID: takeId, seconds, destination: stored });
+        if (reportFailure(result) === false) {
+            return;
+        }
+        const { path, name } = result.result;
+        void showSnackbar('success', `${name} を ${describeUploadDestination(destination)} に保存しました。`, {
+            timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+            actions: [
+                { label: '参照欄に追加', icon: 'solar:add-square-linear', onPress: () => appendReference(path, name) },
+                { label: '素材ツールで開く', icon: 'solar:magic-stick-3-linear', onPress: () => navigate(`${projectPath}/materials?path=${encodeURIComponent(path)}`) },
+            ],
+        });
+    };
+
     // ***** プロンプト *****
 
     const blocks = data.blocks.map(toBlockItem);
@@ -537,6 +585,11 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
     const takes = sessionTakes
         .filter(take => take.status !== 'deleted')
         .map(take => ({ ...toTakeItem(take, sessionTakes, generation?.capabilities ?? [], data.estimatedDurationSeconds?.[take.id] ?? null), ...takeOverrides.value.get(take.id) }));
+    // 承認待ちと待ち行列のテイクは、結果の流れのカードの中で内容と見積もりを見て投入する (画像の組は先頭が見積もりを持つ)
+    const approvals = sessionTakes
+        .filter(take => (take.status === 'reserved' || take.status === 'queued') && (take.groupIndex ?? 1) === 1)
+        // 参照の画像は、記録したパスではなく実際に送るファイル (身元で求めた今の場所) で見せる
+        .map(take => toApprovalItem(take, { projectName: project.name, sessionName: session.name, referencePaths: take.sentReferencePaths ?? [] }, generation?.capabilities ?? []));
 
     /**
      * テイクの見た目を先に変える
@@ -561,20 +614,20 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
     const takeNames = (takeIds: string[]) => takes.filter(take => takeIds.includes(take.takeId)).map(formatTakeName).join('・');
 
     const limitProblems = getReferenceLimitProblems(references, model.referenceLimits);
-    const promptLength = expandPromptDoc(draft.value.prompt as PromptDoc, references, blocks).length;
-    const isOverPromptLimit = model.promptMaxChars !== null && promptLength > model.promptMaxChars;
+    const promptText = expandPromptDoc(draft.value.prompt as PromptDoc, references, blocks);
+    const isOverPromptLimit = model.promptMaxChars !== null && promptText.length > model.promptMaxChars;
     // 見積もりは保存済みの下書きで loader が作るので、手元の変更が保存されて読み直されるまでは「計算中」にする
     const isDraftSaved = stableStringify(draft.value) === stableStringify(session.draft);
     const quote = isDraftSaved === true ? generation?.estimate ?? null : null;
     // 空のプロンプトでは生成しても意味のある結果にならず、課金だけが起きるので押せなくする
-    const isPromptEmpty = expandPromptDoc(draft.value.prompt as PromptDoc, references, blocks).trim() === '';
+    const isPromptEmpty = promptText.trim() === '';
     const selectedEngine = engines.find(engine => engine.engineId === (draft.value.engine as EngineSettings).engineId);
     const localProblems = [
         ...(isPromptEmpty === true ? ['プロンプトを書くと生成できます'] : []),
         ...limitProblems,
         // 1枚の画像を動かす作り方 (I2V) は、画像がないと生成できない
         ...(model.mode?.id === 'image-to-video' && references.every(reference => reference.kind !== 'image') ? ['動かす画像を参照に1枚追加すると生成できます'] : []),
-        ...(isOverPromptLimit === true ? [`プロンプトが ${promptLength - (model.promptMaxChars ?? 0)} 文字多すぎます`] : []),
+        ...(isOverPromptLimit === true ? [`プロンプトが ${promptText.length - (model.promptMaxChars ?? 0)} 文字多すぎます`] : []),
     ];
     const blockedReasons = [
         // 投入の処理がないエンジンが下書きに保存されていたときも、押せない理由を先に出す
@@ -583,22 +636,6 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
         // 手元で分かる問題がないときだけ、サーバーが見積もれなかった理由 (参照のファイルが見つからないなど) を出す
         ...(localProblems.length === 0 && isDraftSaved === true && generation?.estimateError !== undefined ? [generation.estimateError] : []),
     ];
-
-    /**
-     * いまの下書きを、画面に出している見積もりの金額で投入する
-     */
-    const generate = async () => {
-        if (quote === null) {
-            return;
-        }
-        const result = await generationOperation.run<TakeView>({ intent: 'generate', composition: draft.value, approvedEstimateJpy: quote.cost.estimatedJpy });
-        if (reportFailure(result) === false) {
-            return;
-        }
-        const take = result.result;
-        selectTake(take.id);
-        void showSnackbar('success', queuedMessage(take, quote.cost.estimatedJpy));
-    };
 
     /**
      * 待ち行列に積んだテイクについて、次に何が起きるかを伝える文を作る
@@ -614,18 +651,24 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
         const price = isBillable === true ? ` (約 ¥${formatJpy(estimateJpy)})` : '';
         // 画像の組は、何枚を同時に作るかも添える
         const count = (take.groupSize ?? 1) > 1 ? ` (${take.groupSize}枚)` : '';
-        return `${takeName(take.number)}${count} を待ち行列に積みました${price}。順番が来たら投入し、届いたらテイクの一覧に並びます。`;
+        return `${takeName(take.number)}${count} を待ち行列に積みました${price}。順番が来たら投入し、届いたら結果の流れの一番下に並びます。`;
     };
 
     /**
-     * テイクを大きく見る (URL もテイクの場所へ置き換える)
-     *
-     * @param takeId 見るテイク
+     * いまの下書きを、画面に出している見積もりの金額で投入する
      */
-    const selectTake = (takeId: string) => {
-        currentTakeId.value = takeId;
-        // テイクを替えるたびに loader を走らせないよう、URL だけをテイクの場所へ置き換える
-        window.history.replaceState(window.history.state, '', `${sessionPath}/takes/${takeId}`);
+    const generate = async () => {
+        if (quote === null) {
+            return;
+        }
+        const result = await generationOperation.run<TakeView>({ intent: 'generate', composition: draft.value, approvedEstimateJpy: quote.cost.estimatedJpy });
+        if (reportFailure(result) === false) {
+            return;
+        }
+        // 生成したら結果の流れの一番下へ送り、スマホではシートを畳んで結果が入るのを見せる
+        revealRequest.value = { takeId: result.result.id, key: (revealRequest.value?.key ?? 0) + 1 };
+        isSheetOpen.value = false;
+        void showSnackbar('success', queuedMessage(result.result, quote.cost.estimatedJpy));
     };
 
     // 完了した下書きのテイクを選んだら、本生成の見積もりを1回だけ問い合わせる
@@ -649,53 +692,69 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
     }, [canFinalize, currentTake, finalizeQuotes, finalizeEstimateOperation]);
     const finalizeQuote = currentTake !== undefined ? finalizeQuotes.value.get(currentTake.id) ?? null : null;
 
-    const editorPane = (
-        <div className="flex h-full min-h-0 flex-col">
-            <ReferencePanel
-                references={references}
-                limits={model.referenceLimits}
-                layout={isDesktop === true ? 'grid' : 'row'}
-                onReorder={(refIds) => {
-                    const byId = new Map(draft.value.references.map(reference => [reference.refId, reference]));
-                    updateDraft({ ...draft.value, references: refIds.map(refId => byId.get(refId)).filter((reference): reference is DraftReference => reference !== undefined) });
-                }}
-                onUploadFiles={(files) => {
-                    uploadFiles.value = files;
-                }}
-                onPickFromFolder={() => {
-                    isPickerOpen.value = true;
-                }}
-                onInsertIntoPrompt={(refId) => {
-                    editorHandleRef.current?.insertReference(refId);
-                    onMobileTabChange('editor');
-                }}
-                onEditDescription={async (refId, description) => {
-                    // 説明文は身元で引き当てた現在のファイルに付ける (旧パスに置かれた別のファイルに付けない)
-                    const reference = references.find(item => item.refId === refId);
-                    if (reference === undefined || reference.isMissing === true) {
-                        void showSnackbar('error', 'この参照のファイルが見つからないため、説明文を保存できません。参照を選び直してください。');
-                        return;
-                    }
-                    const result = await referenceOperation.run({ intent: 'saveReferenceDescription', path: reference.path, description }, sessionPath);
-                    if (reportFailure(result) === true) {
-                        void showSnackbar('success', '参照の説明文を保存しました。');
-                    }
-                }}
-                onRemove={(refId) => {
-                    const previous = draft.value;
-                    const removed = previous.references.find(reference => reference.refId === refId);
-                    updateDraft({ ...previous, references: previous.references.filter(reference => reference.refId !== refId) });
-                    const removedName = references.find(item => item.refId === removed?.refId)?.name ?? '参照';
-                    void showSnackbar('success', `${removedName} を参照から外しました。ファイルは残っています。`, {
-                        timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
-                        action: { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: () => updateDraft({ ...draft.value, references: previous.references }) },
-                    });
-                }}
-                onOpenInMaterials={(refId) => {
-                    const reference = references.find(item => item.refId === refId);
-                    navigate(`${projectPath}/materials${reference !== undefined && reference.isMissing === false ? `?path=${encodeURIComponent(reference.path)}` : ''}`);
-                }}
-            />
+    // ***** フォーム *****
+
+    const referencePanel = (
+        <ReferencePanel
+            references={references}
+            limits={model.referenceLimits}
+            layout={isDesktop === true ? 'grid' : 'row'}
+            onReorder={(refIds) => {
+                const byId = new Map(draft.value.references.map(reference => [reference.refId, reference]));
+                updateDraft({ ...draft.value, references: refIds.map(refId => byId.get(refId)).filter((reference): reference is DraftReference => reference !== undefined) });
+            }}
+            onUploadFiles={(files) => {
+                uploadFiles.value = files;
+            }}
+            onPickFromFolder={() => {
+                isPickerOpen.value = true;
+            }}
+            onInsertIntoPrompt={(refId) => {
+                editorHandleRef.current?.insertReference(refId);
+            }}
+            onEditDescription={async (refId, description) => {
+                // 説明文は身元で引き当てた現在のファイルに付ける (旧パスに置かれた別のファイルに付けない)
+                const reference = references.find(item => item.refId === refId);
+                if (reference === undefined || reference.isMissing === true) {
+                    void showSnackbar('error', 'この参照のファイルが見つからないため、説明文を保存できません。参照を選び直してください。');
+                    return;
+                }
+                const result = await referenceOperation.run({ intent: 'saveReferenceDescription', path: reference.path, description }, sessionPath);
+                if (reportFailure(result) === true) {
+                    void showSnackbar('success', '参照の説明文を保存しました。');
+                }
+            }}
+            onRemove={(refId) => {
+                const previous = draft.value;
+                const removed = previous.references.find(reference => reference.refId === refId);
+                updateDraft({ ...previous, references: previous.references.filter(reference => reference.refId !== refId) });
+                const removedName = references.find(item => item.refId === removed?.refId)?.name ?? '参照';
+                void showSnackbar('success', `${removedName} を参照から外しました。ファイルは残っています。`, {
+                    timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+                    action: { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: () => updateDraft({ ...draft.value, references: previous.references }) },
+                });
+            }}
+            onOpenInMaterials={(refId) => {
+                const reference = references.find(item => item.refId === refId);
+                navigate(`${projectPath}/materials${reference !== undefined && reference.isMissing === false ? `?path=${encodeURIComponent(reference.path)}` : ''}`);
+            }}
+        />
+    );
+
+    const generateBarProps = {
+        engines,
+        value: draft.value.engine as EngineSettings,
+        onChange: (engine: EngineSettings) => updateDraft({ ...draft.value, engine }),
+        estimate: quote !== null ? toCostEstimate(quote.cost) : null,
+        budget: generation !== undefined ? toMonthlyBudget(generation.monthlyUsage) : { limitJpy: null, usedJpy: 0, committedJpy: 0 },
+        blockedReasons,
+        isEstimatePending: isDraftSaved === false || (generation?.estimate === undefined && generation?.estimateError === undefined),
+        onGenerate: generate,
+    };
+
+    const formContent = (
+        <>
+            {referencePanel}
             <PromptEditor
                 value={draft.value.prompt as PromptDoc}
                 onChange={prompt => updateDraft({ ...draft.value, prompt: prompt as Composition['prompt'] }, PROMPT_SAVE_DEBOUNCE_MS)}
@@ -717,16 +776,12 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
                 }}
                 onNotify={(level, text) => void showSnackbar(level, text)}
             />
-            <GenerateBar
-                engines={engines}
-                value={draft.value.engine as EngineSettings}
-                onChange={engine => updateDraft({ ...draft.value, engine })}
-                estimate={quote !== null ? toCostEstimate(quote.cost) : null}
-                budget={generation !== undefined ? toMonthlyBudget(generation.monthlyUsage) : { limitJpy: null, usedJpy: 0, committedJpy: 0 }}
-                blockedReasons={blockedReasons}
-                isEstimatePending={isDraftSaved === false || (generation?.estimate === undefined && generation?.estimateError === undefined)}
-                onGenerate={generate}
-            />
+            <GenerateBar {...generateBarProps} />
+        </>
+    );
+
+    const modals = (
+        <>
             <UploadModal
                 files={uploadFiles.value}
                 canUseProject={true}
@@ -735,6 +790,24 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
                 onRemember={onRememberUpload}
                 onClose={() => {
                     uploadFiles.value = [];
+                }}
+            />
+            {/* このコマを使うで置き場所を選ぶときも、参照のアップロードと同じ選択の面を使う */}
+            <UploadModal
+                title="このコマの置き場所を選ぶ"
+                files={pendingFrame.value !== null ? [pendingFrame.value.file] : []}
+                canUseProject={true}
+                characters={characters}
+                onUpload={async (destination) => {
+                    const frame = pendingFrame.value;
+                    pendingFrame.value = null;
+                    if (frame !== null) {
+                        await captureFrame(frame.takeId, frame.seconds, destination);
+                    }
+                }}
+                onRemember={() => undefined}
+                onClose={() => {
+                    pendingFrame.value = null;
                 }}
             />
             <ReferencePickerModal
@@ -755,17 +828,55 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
                     isPickerOpen.value = false;
                 }}
             />
-        </div>
+        </>
     );
 
-    const takePane = (
+    // ***** 結果の流れ *****
+
+    const isCollapsed = resolveSessionPaneCollapsed(isSessionPaneCollapsed.value, windowWidth);
+    const toolbarLeading = isDesktop === true ? (
+        <div className={styles['session-heading']}>
+            <Tooltip content={isCollapsed === true ? 'セッションの一覧を開く' : 'セッションの一覧を畳む'}>
+                <Button
+                    size="sm"
+                    variant="light"
+                    isIconOnly
+                    aria-label={isCollapsed === true ? 'セッションの一覧を開く' : 'セッションの一覧を畳む'}
+                    aria-expanded={isCollapsed === false}
+                    onPress={() => {
+                        isSessionPaneCollapsed.value = isCollapsed === false;
+                    }}
+                >
+                    <Icon icon="solar:sidebar-minimalistic-linear" width="20" />
+                </Button>
+            </Tooltip>
+            {/* 一覧を畳んでいる間は、いまどの作品のどのセッションかを帯に出す */}
+            {isCollapsed === true && (
+                <Tooltip content={`${project.name} / ${session.name}`} placement="bottom">
+                    <span className={styles['session-heading__name']}>{session.name}</span>
+                </Tooltip>
+            )}
+        </div>
+    ) : undefined;
+
+    const takePanel = (
         <TakePanel
             sessionId={session.id}
             kind={session.kind}
             takes={takes}
-            currentTakeId={currentTakeId.value}
-            onCurrentTakeChange={selectTake}
+            initialTakeId={data.take?.id ?? null}
+            onCurrentTakeChange={(takeId, isExplicit) => {
+                currentTakeId.value = takeId;
+                // テイクを替えるたびに loader を走らせないよう、URL だけをテイクの場所へ置き換える
+                if (isExplicit === true) {
+                    window.history.replaceState(window.history.state, '', `${sessionPath}/takes/${takeId}`);
+                }
+            }}
             layout={isDesktop === true ? 'desktop' : 'mobile'}
+            toolbarLeading={toolbarLeading}
+            approvals={approvals}
+            budget={generation !== undefined ? toMonthlyBudget(generation.monthlyUsage) : null}
+            revealRequest={revealRequest.value}
             onRate={async (takeIds: string[], axis: RatingAxis, value: RatingValue | null) => {
                 overrideTakes(takeIds, take => ({ ratings: { ...take.ratings, [axis]: value } }));
                 const result = await runTakeOperation({ intent: 'rateTakes', takeIDs: takeIds, ratings: { [axis]: value } });
@@ -818,7 +929,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
                 if (reportFailure(result) === false) {
                     return;
                 }
-                selectTake(result.result.id);
+                revealRequest.value = { takeId: result.result.id, key: (revealRequest.value?.key ?? 0) + 1 };
                 void showSnackbar('success', `${source !== undefined ? takeName(source.number) : '下書き'} を ${finalizeQuote.composition.engine.resolution} で本生成します。${queuedMessage(result.result, finalizeQuote.cost.estimatedJpy)}`);
             }}
             onRestorePrompt={(takeId) => {
@@ -846,32 +957,121 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, mo
                 const take = sessionTakes.find(item => item.id === takeId);
                 navigate(`${projectPath}/materials${take?.path !== undefined ? `?path=${encodeURIComponent(take.path)}` : ''}`);
             }}
+            onCaptureFrame={(takeId, seconds, isChoosing) => {
+                if (isChoosing === false) {
+                    void captureFrame(takeId, seconds, lastUploadDestination.value);
+                    return;
+                }
+                const take = sessionTakes.find(item => item.id === takeId);
+                // 置き場所の面には、保存する名前の見込みを出す (同じ名前があればサーバーが -02 から付け直す)
+                const name = `${session.name}_${takeName(take?.number ?? 0)}_${seconds.toFixed(2)}s.png`;
+                pendingFrame.value = { takeId, seconds, file: new File([], name) };
+            }}
+            onApprove={async (takeId) => {
+                const take = sessionTakes.find(item => item.id === takeId);
+                // 予約したときの見積もりで承認する (金額が変わっていればサーバーが理由付きで断る)
+                const result = await approvalOperation.run({ intent: 'approveReservation', takeID: takeId, approvedEstimateJpy: take?.cost?.estimatedJpy ?? 0 });
+                if (reportFailure(result) === true) {
+                    void showSnackbar('success', `${takeName(take?.number ?? 0)} の投入を承認しました。待ち行列で順番が来たら投入します。`);
+                }
+            }}
+            onCancel={async (takeId) => {
+                const take = sessionTakes.find(item => item.id === takeId);
+                const result = await approvalOperation.run({ intent: 'cancelGeneration', takeID: takeId });
+                if (reportFailure(result) === true) {
+                    void showSnackbar('success', `${takeName(take?.number ?? 0)} を取り消しました。生成はされず、料金もかかりません。`);
+                }
+            }}
         />
     );
 
-    return (
-        <AppShell
-            sessionPane={sessionPane}
-            editorPane={editorPane}
-            takePane={takePane}
-            // スマホのセッションは、上端に作品名とセッション名を出し、編集とテイクをここで切り替える
-            mobileHeader={(
-                <ScreenHeader
-                    icon={session.kind === 'image' ? 'solar:gallery-linear' : 'solar:videocamera-record-linear'}
-                    context={project.name}
-                    title={session.name}
-                    onBack={() => navigate(`/projects/${project.id}`)}
-                    backLabel={`${project.name} のセッションの一覧に戻る`}
-                    facets={{
-                        ariaLabel: 'セッションの面',
-                        items: [{ key: 'editor', label: '編集', icon: 'solar:pen-new-square-linear' }, { key: 'takes', label: 'テイク', icon: 'solar:clapperboard-play-linear' }],
-                        selectedKey: mobileTab,
-                        onChange: key => onMobileTabChange(key as MobileTab),
-                    }}
-                />
+    // ***** スマホ *****
+
+    const promptFirstLine = promptText.split('\n').find(line => line.trim() !== '') ?? '';
+    const mobileContent = (
+        <>
+            <header className={styles['mobile-header']}>
+                <Button size="sm" variant="light" isIconOnly className="-ml-1 shrink-0" aria-label={`${project.name} のセッションの一覧に戻る`} onPress={() => navigate(projectPath)}>
+                    <Icon icon="solar:alt-arrow-left-linear" width="22" />
+                </Button>
+                <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs leading-tight text-app-light">{project.name}</p>
+                    <h1 className="truncate font-bold leading-snug">{session.name}</h1>
+                </div>
+                <ReservationBadge variant="header" />
+            </header>
+            <div className={styles['mobile-feed']}>{takePanel}</div>
+            {/* 引き出していないときは、シートの後ろの結果の流れを押せるように覆いを出さない */}
+            {isSheetOpen.value === true && (
+                <button type="button" className={styles['form-sheet__backdrop']} aria-label="フォームを畳む" onClick={() => {
+                    isSheetOpen.value = false;
+                }} />
             )}
-            {...shellLayout}
-            mobileTab={mobileTab}
-        />
+            <section
+                className={[styles['form-sheet'], isSheetOpen.value === true ? styles['form-sheet--open'] : ''].join(' ')}
+                aria-label="プロンプトと参照のフォーム"
+            >
+                <button
+                    type="button"
+                    className={styles['form-sheet__handle']}
+                    aria-label={isSheetOpen.value === true ? 'フォームを畳む' : 'フォームを引き出す'}
+                    aria-expanded={isSheetOpen.value}
+                    onClick={() => {
+                        isSheetOpen.value = !isSheetOpen.value;
+                    }}
+                    onTouchStart={(event) => {
+                        sheetTouchStartRef.current = event.touches[0].clientY;
+                    }}
+                    onTouchEnd={(event) => {
+                        const startY = sheetTouchStartRef.current;
+                        sheetTouchStartRef.current = null;
+                        if (startY === null) {
+                            return;
+                        }
+                        // 上へ引けば引き出し、下へ引けば畳む
+                        const dy = event.changedTouches[0].clientY - startY;
+                        if (Math.abs(dy) > SHEET_SWIPE_THRESHOLD_PX) {
+                            event.preventDefault();
+                            isSheetOpen.value = dy < 0;
+                        }
+                    }}
+                >
+                    <span className={styles['form-sheet__grabber']} />
+                </button>
+                {/* 畳んだ状態: プロンプトの1行目と、モデル・見積もり・生成ボタンの1段 */}
+                {isSheetOpen.value === false && (
+                    <>
+                        <button type="button" className={styles['form-sheet__summary']} onClick={() => {
+                            isSheetOpen.value = true;
+                        }}>
+                            <Icon icon="solar:pen-new-square-linear" width="18" className="shrink-0 text-app-light" />
+                            <span className={promptFirstLine === '' ? 'truncate text-app-placeholder' : 'truncate'}>
+                                {promptFirstLine === '' ? 'プロンプトを書く' : promptFirstLine}
+                            </span>
+                            {references.length > 0 && <span className={styles['form-sheet__count']}>参照 {references.length}</span>}
+                        </button>
+                        <GenerateBar {...generateBarProps} variant="compact" />
+                    </>
+                )}
+                {/* フォームの部品は畳んでも作り直さない (保存待ちの入力と、エディタの状態を失わないため) */}
+                <div className={styles['form-sheet__form']} hidden={isSheetOpen.value === false}>
+                    {formContent}
+                </div>
+            </section>
+        </>
+    );
+
+    return (
+        <>
+            <AppShell
+                sessionPane={sessionPane}
+                isSessionPaneCollapsed={isSessionPaneCollapsed.value}
+                formPane={isDesktop === true ? <div className="flex h-full min-h-0 flex-col">{formContent}</div> : null}
+                mainPane={isDesktop === true ? takePanel : null}
+                mobileContent={isDesktop === true ? null : mobileContent}
+                {...shellLayout}
+            />
+            {modals}
+        </>
     );
 }

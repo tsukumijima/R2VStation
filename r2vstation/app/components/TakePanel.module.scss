@@ -1,23 +1,19 @@
-.take-panel-container {
-    height: 100%;
-    min-height: 0;
-    container-type: inline-size;
-}
-
 .take-panel {
     display: flex;
+    flex-direction: column;
     height: 100%;
     min-height: 0;
+    // 上部の帯を幅で組み替えるための入れ物
+    container: take-panel / inline-size;
 
-    &--desktop {
-        flex-direction: row;
+    &__body {
+        display: flex;
+        flex: 1 1 auto;
+        min-height: 0;
     }
 
-    &--mobile {
-        flex-direction: column;
-    }
-
-    &__detail {
+    &__feed {
+        position: relative;
         display: flex;
         flex-direction: column;
         flex: 1 1 auto;
@@ -25,307 +21,194 @@
         min-height: 0;
     }
 
-    // 右端の番号付きのテイクの列 (Runway と同じ)
-    &__column {
-        display: flex;
-        flex-direction: column;
-        flex-shrink: 0;
-        width: 176px;
-        min-height: 0;
-        border-left: 1px solid rgb(var(--color-border));
-        transition: width 0.2s ease-out;
-    }
-
-    // タイル画像の並びでは列を広げ、各テイクのタイル画像を縦に並べる
-    &--list-tile &__column {
-        width: clamp(280px, 46%, 560px);
-    }
-
-    // 画像の組の一覧は、組の中の縮小画像が見分けられる幅にし、広い面では2列に並べる
-    &--list-image &__column {
-        width: clamp(176px, 34%, 340px);
-    }
-
-    // テイクの面が狭いときは、プレビューを大きく残すためにサムネイルの列を細くする
-    @container (max-width: 560px) {
-        &--desktop.take-panel--list-thumbnail &__column {
-            width: 124px;
-        }
-
-        &--desktop.take-panel--list-image &__column {
-            width: 150px;
-        }
-    }
-
-    // テイクの面が狭いときのタイル画像の並びは、プレビューを上に、タイル画像を下に全幅で積む
-    @container (max-width: 760px) {
-        &--desktop.take-panel--list-tile {
-            flex-direction: column;
-        }
-
-        &--desktop.take-panel--list-tile &__detail {
-            flex: 0 0 auto;
-            max-height: 52%;
-        }
-
-        &--desktop.take-panel--list-tile &__column {
-            flex: 1 1 auto;
-            width: auto;
-            border-top: 1px solid rgb(var(--color-border));
-            border-left: none;
-        }
-    }
-
-    &__list-toolbar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        flex-shrink: 0;
-        gap: 4px;
-        padding: 4px 6px;
-        border-bottom: 1px solid rgb(var(--color-border));
-    }
-
-    &--mobile &__list-toolbar {
-        border-top: 1px solid rgb(var(--color-border));
-    }
-}
-
-// ***** 大きなプレビュー *****
-
-.take-preview {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 auto;
-    min-height: 0;
-
-    .take-panel--mobile & {
-        flex: 0 0 auto;
-    }
-
-    &__header {
-        display: flex;
-        align-items: center;
-        flex-shrink: 0;
-        gap: 10px;
-        min-width: 0;
-        padding: 6px 8px 6px 10px;
-    }
-
-    &__title {
-        display: flex;
-        align-items: baseline;
-        gap: 8px;
-        min-width: 0;
-        overflow: hidden;
-        font-size: 14px;
-        white-space: nowrap;
-    }
-
-    // 画像の「組 / 1枚」の文言は、面が狭いときに隠す
-    &__mode-label {
-        @container (max-width: 560px) {
-            display: none;
-        }
-    }
-
-    &__meta {
-        overflow: hidden;
-        color: rgb(var(--text-placeholder));
-        font-size: 12px;
-        text-overflow: ellipsis;
-    }
-
-    &__stage {
-        display: flex;
-        align-items: center;
-        justify-content: center;
+    // カードの本体の高さを結果の流れの幅から決めるため、幅の入れ物にする
+    &__scroller {
         flex: 1 1 auto;
         min-height: 0;
-        margin: 0 10px;
-        overflow: hidden;
-        border-radius: 8px;
-        background: rgb(0 0 0 / 0.45);
-
-        .take-panel--mobile & {
-            flex: 0 0 auto;
-            aspect-ratio: 16 / 9;
-            max-height: 36vh;
-            margin: 0;
-            border-radius: 0;
-        }
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        container-type: inline-size;
     }
 
-    &__video,
-    &__tile {
-        width: 100%;
-        height: 100%;
-        object-fit: contain;
-    }
-}
-
-.stage-message {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    max-width: 420px;
-    padding: 16px;
-    color: rgb(var(--text-light));
-    text-align: center;
-
-    &--danger {
-        color: #ffb4b4;
-    }
-
-    &__description {
-        color: rgb(var(--text-placeholder));
-        font-size: 13px;
-        line-height: 1.6;
-    }
-
-    &--danger &__description {
-        color: #ffb4b4;
-    }
-
-    // 投入できたか分からないテイクは、失敗とも生成中とも違う注意の色にする
-    &--warning {
-        color: #ffc27a;
-    }
-
-    &--warning &__description {
-        color: #ffd9a8;
-    }
-}
-
-// ***** 画像の組の大きな表示 *****
-
-.image-stage {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: minmax(0, 1fr);
-    gap: 4px;
-    width: 100%;
-    height: 100%;
-    padding: 4px;
-
-    // 4枚は上下左右の4分割
-    &--4 {
-        grid-template-rows: repeat(2, minmax(0, 1fr));
-    }
-
-    &__cell,
-    &__single {
+    // 「最新へ」は結果の流れの下端の中央に浮かべる (ボタンの押したときの縮みと位置の指定を取り合わないよう、外側の箱で中央に寄せる)
+    &__latest-wrapper {
+        position: absolute;
+        right: 0;
+        bottom: 16px;
+        left: 0;
+        z-index: 10;
         display: flex;
-        align-items: center;
         justify-content: center;
-        min-width: 0;
-        min-height: 0;
-        border-radius: 4px;
-    }
-
-    &__single {
-        width: 100%;
-        height: 100%;
-    }
-
-    // 分割の画像は中央へ寄せ、余白を外側に回す (各枠の中央に置くと、組の画像の間が大きく空く)
-    &--2 &__cell:nth-child(1),
-    &--4 &__cell:nth-child(odd) {
-        justify-content: flex-end;
-    }
-
-    &--2 &__cell:nth-child(2),
-    &--4 &__cell:nth-child(even) {
-        justify-content: flex-start;
-    }
-
-    &--4 &__cell:nth-child(-n + 2) {
-        align-items: flex-end;
-    }
-
-    &--4 &__cell:nth-child(n + 3) {
-        align-items: flex-start;
-    }
-
-    &__cell:hover {
-        background: rgb(255 255 255 / 0.05);
-    }
-
-    // 画像の枠そのものを囲むため、画像を枠いっぱいに伸ばさずに縮めて収める
-    &__image {
-        display: block;
-        max-width: 100%;
-        max-height: 100%;
-        border-radius: 2px;
         pointer-events: none;
     }
 
-    &__cell--current &__image {
-        outline: 2px solid rgb(var(--color-primary));
-        outline-offset: 1px;
-    }
-
-    &__cell--rejected &__image {
-        opacity: 0.35;
-    }
-
-    &__status {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 4px;
-        color: rgb(var(--text-light));
-        font-size: 12px;
+    &__latest {
+        pointer-events: auto;
+        background: rgb(var(--background-light) / 0.95);
+        box-shadow: 0 4px 16px rgb(0 0 0 / 0.45);
+        color: rgb(var(--text-normal));
+        font-weight: 700;
     }
 }
 
-// ***** 画像の組の一覧 *****
+// ***** 上部の帯 (常に見える絞り込み) *****
 
-.image-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-    flex: 1 1 auto;
-    align-content: start;
-    gap: 6px;
-    min-height: 0;
-    padding: 6px;
-    overflow-y: auto;
-
-    // 列が細いときは、組を1列に縦へ並べる
-    &--desktop {
-        grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
-    }
-}
-
-.image-group {
+.feed-toolbar {
     display: flex;
-    align-items: flex-start;
-    gap: 4px;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 8px;
     min-width: 0;
+    padding: 6px 8px;
+    border-bottom: 1px solid rgb(var(--color-border));
 
-    &__cells {
-        display: grid;
+    &__chips {
+        display: flex;
+        align-items: center;
         flex: 1 1 auto;
-        gap: 3px;
+        gap: 4px;
         min-width: 0;
+        overflow-x: auto;
+        scrollbar-width: none;
+        // 狭い幅では横へ送るので、右端を薄くして続きがあることを見せる
+        mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+    }
 
-        &--2,
-        &--4 {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
+    &__end {
+        display: flex;
+        align-items: center;
+        flex-shrink: 0;
+        gap: 4px;
+    }
+
+    &__model {
+        max-width: 180px;
+        min-width: 0;
+        gap: 4px;
+        padding: 0 8px;
+    }
+
+    .take-panel--mobile & {
+        padding: 6px;
+    }
+
+    // 狭いときはモデルの名前を隠してアイコンだけにし、絞り込みのチップの場所を残す
+    @container take-panel (max-width: 900px) {
+        &__model {
+            min-width: 36px;
+            max-width: 36px;
+            padding: 0;
+
+            span {
+                display: none;
+            }
+
+            > iconify-icon:last-child {
+                display: none;
+            }
         }
     }
 
-    &__empty {
-        border-radius: 4px;
-        background: rgb(255 255 255 / 0.04);
+    .take-panel--mobile &__model {
+        min-width: 36px;
+        max-width: 36px;
+        padding: 0;
+
+        span {
+            display: none;
+        }
+
+        > iconify-icon:last-child {
+            display: none;
+        }
     }
 }
 
-.image-cell {
+.feed-chip {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 5px;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 9999px;
+    background: rgb(255 255 255 / 0.06);
+    color: rgb(var(--text-light));
+    font-size: 13px;
+    font-weight: 700;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, color 0.15s ease;
+
+    &:hover {
+        background: rgb(255 255 255 / 0.1);
+    }
+
+    &--active,
+    &--active:hover {
+        background: rgb(var(--text-normal));
+        color: rgb(var(--background-dark));
+    }
+
+    // スマホでは詰めて、チップを多く見せる
+    .take-panel--mobile & {
+        gap: 3px;
+        height: 28px;
+        padding: 0 9px;
+        font-size: 12px;
+    }
+
+    &__count {
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        opacity: 0.7;
+    }
+}
+
+// ***** 流れ *****
+
+.feed-flow {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 12px 12px 72px;
+
+    .take-panel--mobile & {
+        gap: 10px;
+        padding: 8px 6px 56px;
+    }
+}
+
+.feed__empty {
+    padding: 48px 16px;
+    color: rgb(var(--text-placeholder));
+    font-size: 14px;
+    line-height: 1.6;
+    text-align: center;
+}
+
+// ***** 格子 *****
+
+.feed-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    align-content: start;
+    gap: 6px;
+    padding: 10px 10px 72px;
+
+    .take-panel--mobile & {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        padding: 6px 6px 72px;
+    }
+
+    .feed__empty {
+        grid-column: 1 / -1;
+    }
+}
+
+.grid-item {
     position: relative;
     overflow: hidden;
-    border-radius: 4px;
+    border-radius: 6px;
     background: rgb(0 0 0 / 0.4);
     cursor: pointer;
     user-select: none;
@@ -340,13 +223,150 @@
         box-shadow: 0 0 0 2px hsl(var(--color-entry-current));
     }
 
-    &--current {
-        outline: 2px solid rgb(var(--color-primary));
-        outline-offset: 1px;
+    &--current,
+    &--current:hover {
+        box-shadow: 0 0 0 2px rgb(var(--color-primary));
     }
 
     &--rejected &__image {
         opacity: 0.35;
+    }
+
+    &__image {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        pointer-events: none;
+    }
+
+    &__number {
+        position: absolute;
+        top: 4px;
+        left: 4px;
+        padding: 0 5px;
+        border-radius: 4px;
+        background: rgb(0 0 0 / 0.65);
+        color: rgb(var(--text-normal));
+        font-size: 12px;
+        font-weight: 700;
+    }
+
+    &__status {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        background: rgb(0 0 0 / 0.55);
+        color: rgb(var(--text-light));
+        font-size: 12px;
+    }
+}
+
+.take-badges {
+    position: absolute;
+    right: 3px;
+    bottom: 3px;
+    display: flex;
+    gap: 2px;
+
+    &__badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 1px;
+        padding: 0 3px;
+        border-radius: 3px;
+        background: rgb(0 0 0 / 0.7);
+        color: rgb(var(--color-highlight));
+        font-size: 10px;
+        line-height: 15px;
+    }
+}
+
+// ***** 地図 (右端の細い列) *****
+
+.take-map {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: 6px;
+    width: 104px;
+    padding: 8px 6px 24px;
+    overflow-y: auto;
+    border-left: 1px solid rgb(var(--color-border));
+
+    &__card {
+        display: flex;
+        align-items: flex-start;
+        gap: 3px;
+        padding: 2px;
+        border-radius: 6px;
+
+        // いま画面に入っているカードに印を付ける
+        &--visible {
+            background: rgb(255 255 255 / 0.07);
+        }
+    }
+
+    &__number {
+        flex-shrink: 0;
+        width: 17px;
+        padding-top: 2px;
+        color: rgb(var(--text-placeholder));
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        text-align: right;
+    }
+
+    &__card--visible &__number {
+        color: rgb(var(--text-normal));
+        font-weight: 700;
+    }
+
+    &__cells {
+        display: grid;
+        flex: 1 1 auto;
+        gap: 2px;
+        min-width: 0;
+
+        &--group {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+}
+
+.map-item {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 1;
+    overflow: hidden;
+    border-radius: 4px;
+    background: rgb(0 0 0 / 0.4);
+
+    &--video {
+        aspect-ratio: 16 / 9;
+    }
+
+    &:hover {
+        box-shadow: 0 0 0 2px hsl(var(--color-entry-current) / 0.6);
+    }
+
+    &--selected,
+    &--selected:hover {
+        box-shadow: 0 0 0 2px hsl(var(--color-entry-current));
+    }
+
+    &--current,
+    &--current:hover {
+        box-shadow: 0 0 0 2px rgb(var(--color-primary));
+    }
+
+    &--rejected &__image {
+        opacity: 0.3;
     }
 
     &__image {
@@ -366,269 +386,28 @@
         background: rgb(0 0 0 / 0.55);
         color: rgb(var(--text-light));
     }
-
-    &--failed &__status {
-        color: #ffb4b4;
-    }
 }
 
-// ***** 評価と操作 *****
-
-.take-actions {
-    display: flex;
-    flex-direction: column;
-    flex-shrink: 0;
-    gap: 6px;
-    padding: 8px 10px;
-
-    &__row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px 12px;
-    }
-
-    &__memo {
-        flex: 1 1 200px;
-        min-width: 0;
-    }
-}
-
-.rating {
-    display: flex;
-    align-items: center;
-    gap: 0;
-
-    &__label {
-        margin-right: 4px;
-        color: rgb(var(--text-light));
-        font-size: 13px;
-    }
-
-    &__star {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 30px;
-        height: 30px;
-        border-radius: 6px;
-        color: rgb(var(--text-placeholder));
-        transition: color 0.15s, background-color 0.15s;
-
-        &:hover:not(:disabled) {
-            background: rgb(var(--background-light-hover));
-        }
-
-        &:disabled {
-            opacity: 0.4;
-        }
-
-        &--on {
-            color: rgb(var(--color-highlight));
-        }
-
-        .take-panel--mobile & {
-            width: 42px;
-            height: 42px;
-        }
-    }
-}
-
-.sent-prompt {
-    padding: 8px 10px;
-    border-radius: 8px;
-    background: rgb(var(--background-dark) / 0.8);
-
-    &__text {
-        max-height: 22vh;
-        overflow-y: auto;
-        color: rgb(var(--text-light));
-        font-size: 13px;
-        line-height: 1.6;
-        white-space: pre-wrap;
-    }
-}
-
-// ***** テイクの列 *****
-
-.take-list {
-    flex: 1 1 auto;
-    min-height: 0;
-    padding: 6px;
-    overflow-y: auto;
-
-    &--mobile {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-        align-content: start;
-        gap: 6px;
-    }
-
-    &--mobile.take-list--tile {
-        grid-template-columns: 1fr;
-    }
-
-    &__empty {
-        padding: 16px 8px;
-        color: rgb(var(--text-placeholder));
-        font-size: 13px;
-        line-height: 1.6;
-    }
-}
-
-.take-item {
-    position: relative;
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    margin-bottom: 6px;
-    padding: 4px;
-    border-radius: 8px;
-    cursor: pointer;
-    user-select: none;
-    -webkit-touch-callout: none;
-
-    .take-list--mobile & {
-        margin-bottom: 0;
-    }
-
-    &:hover {
-        background: hsl(var(--color-entry-current) / 0.26);
-    }
-
-    &--selected {
-        background: hsl(var(--color-entry-current) / 0.5);
-
-        &:hover {
-            background: hsl(var(--color-entry-current) / 0.5);
-        }
-    }
-
-    &--current &__media {
-        outline: 2px solid rgb(var(--color-primary));
-        outline-offset: 1px;
-    }
-
-    &--rejected &__media,
-    &--rejected &__number {
-        opacity: 0.35;
-    }
-
-    &__number {
-        flex-shrink: 0;
-        width: 20px;
-        color: rgb(var(--text-light));
-        font-size: 12px;
-        font-variant-numeric: tabular-nums;
-        line-height: 1.6;
-        text-align: right;
-    }
-
-    &__media {
-        position: relative;
-        flex: 1 1 auto;
-        min-width: 0;
-        overflow: hidden;
-        border-radius: 6px;
-        background: rgb(0 0 0 / 0.4);
-    }
-
-    &__image {
-        display: block;
-        width: 100%;
-        aspect-ratio: 16 / 9;
-        object-fit: cover;
-        pointer-events: none;
-
-        .take-list--tile & {
-            aspect-ratio: auto;
-            object-fit: contain;
-        }
-    }
-
-    &__blank {
-        aspect-ratio: 16 / 9;
-    }
-
-    &__status {
-        position: absolute;
-        inset: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 4px;
-        background: rgb(0 0 0 / 0.55);
-        color: rgb(var(--text-light));
-        font-size: 11px;
-    }
-
-    &--failed &__status {
-        color: #ffb4b4;
-    }
-
-    &--unknown &__status {
-        color: #ffc27a;
-    }
-
-    // 列が狭くて1行に収まらないときは、左端で切らずに上の行へ折り返す
-    &__badges {
-        position: absolute;
-        right: 3px;
-        bottom: 3px;
-        left: 3px;
-        display: flex;
-        flex-wrap: wrap-reverse;
-        justify-content: flex-end;
-        gap: 2px;
-    }
-
-    &__badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 1px;
-        padding: 0 4px;
-        border-radius: 4px;
-        background: rgb(0 0 0 / 0.65);
-        color: rgb(var(--color-highlight));
-        font-size: 10px;
-        font-weight: 700;
-        line-height: 16px;
-    }
-}
+// ***** キーの一覧 *****
 
 .shortcut-list {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
     font-size: 14px;
 
     &__row {
         display: flex;
-        align-items: flex-start;
+        align-items: baseline;
         gap: 12px;
 
         dt {
-            min-width: 128px;
+            min-width: 120px;
         }
 
         dd {
             color: rgb(var(--text-light));
             line-height: 1.6;
         }
-    }
-}
-
-// ***** 生成の進み具合 *****
-
-.take-progress {
-    margin-top: 8px;
-
-    // 一覧の縮小画像の下端に重ねる細いバー
-    &--compact {
-        position: absolute;
-        right: 0;
-        bottom: 0;
-        left: 0;
-        z-index: 1;
     }
 }

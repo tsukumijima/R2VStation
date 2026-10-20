@@ -41,22 +41,23 @@ export default function Snackbar() {
                 </div>
             </div>
             <div className={styles['snackbar__actions']}>
-                {snackbar.action !== undefined && (
+                {snackbar.actions.map(action => (
                     <Button
+                        key={action.label}
                         className={styles['snackbar__action']}
                         variant="light"
                         size="sm"
-                        startContent={<Icon icon={snackbar.action.icon} width={18} height={18} noobserver />}
+                        startContent={<Icon icon={action.icon} width={18} height={18} noobserver />}
                         onPress={() => {
                             void (async () => {
-                                await snackbar.action?.onPress();
+                                await action.onPress();
                                 await snackbar.hide();
                             })();
                         }}
                     >
-                        {snackbar.action.label}
+                        {action.label}
                     </Button>
-                )}
+                ))}
                 <Button
                     className={styles['snackbar__action']}
                     variant="light"

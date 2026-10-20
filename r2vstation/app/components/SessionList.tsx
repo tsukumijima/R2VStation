@@ -154,32 +154,32 @@ export function SessionList({
                         </DropdownMenu>
                     </Dropdown>
                 </div>
-                {/* 動画のセッションは今までどおり1回で作り、画像のセッションは隣のボタンから1回で作る */}
+                {/* 動画と画像のセッションを、それぞれ1回で作る (どちらも同じ幅で並べ、種類を文言で示す) */}
                 <div className="mt-1 flex gap-1">
                     <Tooltip content="新しい動画のセッションを作ります" placement="bottom">
                         <Button
                             color="primary"
                             variant="flat"
-                            className="min-w-0 flex-1 justify-start"
+                            className="min-w-0 flex-1 px-2"
                             isLoading={creatingKind.value === 'video'}
                             isDisabled={creatingKind.value === 'image'}
-                            startContent={creatingKind.value !== 'video' ? <Icon icon="solar:add-circle-linear" width="20" /> : undefined}
+                            startContent={creatingKind.value !== 'video' ? <Icon icon="solar:videocamera-add-linear" width="20" /> : undefined}
                             onPress={() => void handleCreate('video')}
                         >
-                            新しいセッション
+                            動画を作る
                         </Button>
                     </Tooltip>
                     <Tooltip content="新しい画像のセッションを作ります" placement="bottom">
                         <Button
                             color="primary"
                             variant="flat"
-                            isIconOnly
-                            aria-label="新しい画像のセッション"
+                            className="min-w-0 flex-1 px-2"
                             isLoading={creatingKind.value === 'image'}
                             isDisabled={creatingKind.value === 'video'}
+                            startContent={creatingKind.value !== 'image' ? <Icon icon="solar:gallery-add-linear" width="20" /> : undefined}
                             onPress={() => void handleCreate('image')}
                         >
-                            <Icon icon="solar:gallery-add-linear" width="20" />
+                            画像を作る
                         </Button>
                     </Tooltip>
                 </div>
@@ -187,7 +187,7 @@ export function SessionList({
 
             <ul className={`${styles['session-list__items']} scrollbar-thin`} aria-label="セッション">
                 {sessions.length === 0 && (
-                    <li className={styles['session-list__empty']}>まだセッションはありません。「新しいセッション」から作れます。</li>
+                    <li className={styles['session-list__empty']}>まだセッションはありません。「動画を作る」か「画像を作る」から作れます。</li>
                 )}
                 {sessions.map(session => (
                     <SessionRow

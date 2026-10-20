@@ -29,6 +29,8 @@ interface GenerateBarProps {
     isEstimatePending: boolean;
     /** 投入する。結果のスナックバーは呼び出し側が出す */
     onGenerate: () => void | Promise<void>;
+    /** 'compact' はスマホの畳んだシートに置く1段 (モデル・見積もり・生成ボタン) */
+    variant?: 'full' | 'compact';
 }
 
 
@@ -82,7 +84,7 @@ export function normalizeEngineSettings(engines: readonly EngineOption[], settin
  * 選べるものはエンジンとモデルの能力から決める。課金のあるエンジンは生成ボタンが2段階になる。
  * 画像のモデルでは、尺・音・Draft の代わりに枚数と品質 (選べるモデルだけ) を選ぶ。
  */
-export function GenerateBar({ engines, value, onChange, estimate, budget, blockedReasons, isEstimatePending, onGenerate }: GenerateBarProps) {
+export function GenerateBar({ engines, value, onChange, estimate, budget, blockedReasons, isEstimatePending, onGenerate, variant = 'full' }: GenerateBarProps) {
     const { engine, model } = findCapability(engines, value);
     // 画像のモデルは枚数を選べるので、それで画像の生成バーにする
     const isImage = model.imageCounts.length > 0;
@@ -126,6 +128,53 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
             ? `今月の実績 ¥${formatJpy(budget.usedJpy)}・投入済み ¥${formatJpy(budget.committedJpy)} / 上限 ¥${formatJpy(budget.limitJpy)}`
             : `今月の実績 ¥${formatJpy(budget.usedJpy)}・投入済み ¥${formatJpy(budget.committedJpy)} (上限なし)`,
     ];
+
+    const modelDropdown = (
+        <SettingDropdown
+            ariaLabel="モデル"
+            icon="solar:stars-linear"
+            value={model.family}
+            valueLabel={model.familyLabel}
+            options={families.map(item => ({
+                key: item.family,
+                label: item.familyLabel,
+                // 作り方が分かれるモデルは、選べる作り方を添える
+                description: item.mode !== null ? engine.models.filter(entry => entry.family === item.family).map(entry => entry.mode?.label).join('・') : undefined,
+            }))}
+            isShrinkable
+            onSelect={(family) => {
+                // モデルを替えても、同じ作り方があればそれを保つ
+                const candidates = engine.models.filter(item => item.family === family);
+                const next = candidates.find(item => item.mode?.id === model.mode?.id) ?? candidates[0];
+                update({ model: next.model });
+            }}
+        />
+    );
+    const generateButton = (
+        <TwoStepButton
+            isTwoStep={engine.isBillable}
+            label="生成"
+            // 畳んだシートは隣に見積もりが出ているので、2回目の文言を短くしてモデル名の幅を残す
+            armedLabel={variant === 'compact' ? '生成を確定' : `約 ¥${formatJpy(estimate?.jpy ?? 0)} で生成`}
+            icon={isImage === true ? 'solar:gallery-add-linear' : 'solar:videocamera-record-linear'}
+            className={styles['generate-bar__generate']}
+            isDisabled={reasons.length > 0 || estimate === null}
+            onConfirm={onGenerate}
+        />
+    );
+
+    // スマホの畳んだシートでは、モデル・見積もり (押せないときは直す点)・生成ボタンだけを1段に並べる
+    if (variant === 'compact') {
+        return (
+            <div className={`${styles['generate-bar__main']} ${styles['generate-bar__main--compact']}`}>
+                {modelDropdown}
+                <span className={[styles['generate-bar__estimate'], reasons.length > 0 ? styles['generate-bar__estimate--blocked'] : ''].join(' ')}>
+                    <span className="truncate">{reasons.length > 0 ? reasons[0].replace(/。$/, '') : estimateText}</span>
+                </span>
+                {generateButton}
+            </div>
+        );
+    }
 
     return (
         <div className={styles['generate-bar']}>
@@ -266,25 +315,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                     isShrinkable
                     onSelect={engineId => update({ engineId: engineId as EngineSettings['engineId'] })}
                 />
-                <SettingDropdown
-                    ariaLabel="モデル"
-                    icon="solar:stars-linear"
-                    value={model.family}
-                    valueLabel={model.familyLabel}
-                    options={families.map(item => ({
-                        key: item.family,
-                        label: item.familyLabel,
-                        // 作り方が分かれるモデルは、選べる作り方を添える
-                        description: item.mode !== null ? engine.models.filter(entry => entry.family === item.family).map(entry => entry.mode?.label).join('・') : undefined,
-                    }))}
-                    isShrinkable
-                    onSelect={(family) => {
-                        // モデルを替えても、同じ作り方があればそれを保つ
-                        const candidates = engine.models.filter(item => item.family === family);
-                        const next = candidates.find(item => item.mode?.id === model.mode?.id) ?? candidates[0];
-                        update({ model: next.model });
-                    }}
-                />
+                {modelDropdown}
                 {model.mode !== null && (
                     <SettingDropdown
                         ariaLabel="作り方"
@@ -303,15 +334,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                             <span className="truncate">{estimateText}</span>
                         </span>
                     </Tooltip>
-                    <TwoStepButton
-                        isTwoStep={engine.isBillable}
-                        label="生成"
-                        armedLabel={`約 ¥${formatJpy(estimate?.jpy ?? 0)} で生成`}
-                        icon={isImage === true ? 'solar:gallery-add-linear' : 'solar:videocamera-record-linear'}
-                        className={styles['generate-bar__generate']}
-                        isDisabled={reasons.length > 0 || estimate === null}
-                        onConfirm={onGenerate}
-                    />
+                    {generateButton}
                 </div>
             </div>
         </div>

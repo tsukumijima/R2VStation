@@ -13,11 +13,12 @@
         border-right: 1px solid rgb(var(--color-border));
         background: rgb(var(--background-dark) / 0.6);
 
-        &--editor {
+        &--form {
             background: rgb(var(--background-normal) / 0.5);
         }
 
-        &--takes {
+        // 結果の流れは残りの幅をすべて取り、最も広い列にする
+        &--main {
             flex: 1 1 auto;
             border-right: none;
             background: transparent;
@@ -26,15 +27,9 @@
 }
 
 .app-shell-mobile {
+    position: relative;
     display: flex;
     flex-direction: column;
     height: 100%;
     overflow: hidden;
-
-    &__content {
-        display: flex;
-        flex-direction: column;
-        flex: 1 1 auto;
-        min-height: 0;
-    }
 }
