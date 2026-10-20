@@ -116,7 +116,8 @@ def CreateVideoMasks(
     # 高解像度動画でも検出時のメモリを抑え、他のモデルと同じ GPU で処理する
     model.batched_grounding_batch_size = 1
     print('Loaded model: SAM 3.1', flush=True)
-    initial_masks: list[Path] = []
+    initial_masks: list[Path | None] = []
+    matting_start_frames: list[int] = []
     shot_folders: list[Path] = []
     with torch.inference_mode(), torch.autocast('cuda', dtype=torch.bfloat16):
         for shot_index, (start, end) in enumerate(pairwise(shot_boundaries)):
@@ -149,13 +150,9 @@ def CreateVideoMasks(
                 offload_video_to_cpu=True,
                 async_loading_frames=False,
             )
-            _, outputs = model.add_prompt(state, frame_idx=0, text_str=prompt)
-            masks = outputs['out_binary_masks']
-            if len(masks) == 0:
-                raise ValueError(f'No objects matched the prompt at frame {start}: {prompt}')
-            initial_mask_path = output_folder / f'initial_mask_{shot_index:04d}.png'
-            Image.fromarray(np.any(masks, axis=0).astype(np.uint8) * 255).save(initial_mask_path)
-            initial_masks.append(initial_mask_path)
+            model.add_prompt(state, frame_idx=0, text_str=prompt)
+            initial_mask_path = None
+            matting_start_frame = 0
 
             if method in ['video', 'matting']:
                 # 全対象のマスクを合成し、途中で現れる同じ種類の対象も動画検出で拾う
@@ -163,7 +160,14 @@ def CreateVideoMasks(
                     alpha = np.any(outputs['out_binary_masks'], axis=0).astype(np.uint8) * 255
                     mask_folder = alpha_folder if method == 'video' else sam_mask_folder
                     Image.fromarray(alpha).save(mask_folder / frame_paths[start + frame_index].name)
+                    # 対象が途中から現れるカットでは、最初に検出したフレームをマット処理の起点にする
+                    if method == 'matting' and initial_mask_path is None and np.any(alpha):
+                        initial_mask_path = output_folder / f'initial_mask_{shot_index:04d}.png'
+                        Image.fromarray(alpha).save(initial_mask_path)
+                        matting_start_frame = frame_index
                     print(f'Completed frame: {start + frame_index + 1}/{len(frame_paths)}', flush=True)
+            initial_masks.append(initial_mask_path)
+            matting_start_frames.append(matting_start_frame)
             del state
             gc.collect()
 
@@ -175,6 +179,23 @@ def CreateVideoMasks(
 
     if method == 'matting':
         for shot_index, (start, end) in enumerate(pairwise(shot_boundaries)):
+            initial_mask_path = initial_masks[shot_index]
+            matting_start = start + matting_start_frames[shot_index] if initial_mask_path is not None else end
+            # 対象が現れる前のフレームには、SAM が出力した透明なマスクを使う
+            for frame_path in frame_paths[start:matting_start]:
+                (alpha_folder / frame_path.name).symlink_to((sam_mask_folder / frame_path.name).resolve())
+            # 対象のいないカットは全フレームを透明なマスクとして出力する
+            if initial_mask_path is None:
+                print(f'Skipping matting for empty shot: {shot_index + 1}', flush=True)
+                print(f'Completed frame: {end}/{len(frame_paths)}', flush=True)
+                continue
+            shot_folder = shot_folders[shot_index]
+            # 初期マスクと入力画像の開始位置を揃え、対象が現れたフレームから連番を振り直す
+            if matting_start > start:
+                shot_folder = output_folder / f'matting_input_{shot_index:04d}'
+                shot_folder.mkdir()
+                for local_index, frame_path in enumerate(frame_paths[matting_start:end]):
+                    (shot_folder / f'{local_index:08d}.png').symlink_to(frame_path.resolve())
             # 公式スクリプトは連番画像の入力に対応しているため、動画への再エンコードを挟まずに渡す
             with Image.open(frame_paths[start]) as image:
                 effective_max_size = max_size if 0 < max_size < min(image.size) else -1
@@ -189,9 +210,9 @@ def CreateVideoMasks(
                     sys.executable,
                     str(MATANYONE2_FOLDER / 'inference_matanyone2.py'),
                     '-i',
-                    str(shot_folders[shot_index].resolve()),
+                    str(shot_folder.resolve()),
                     '-m',
-                    str(initial_masks[shot_index].resolve()),
+                    str(initial_mask_path.resolve()),
                     '-o',
                     str(matting_folder.resolve()),
                     '-w',
@@ -210,9 +231,9 @@ def CreateVideoMasks(
                 is_new_session=False,
             )
             matte_paths = sorted(next(matting_folder.glob('*/pha')).glob('*.png'))
-            if len(matte_paths) != end - start:
+            if len(matte_paths) != end - matting_start:
                 raise ValueError(f'MatAnyone2 frame count differs in shot {shot_index}.')
-            for frame_path, matte_path in zip(frame_paths[start:end], matte_paths):
+            for frame_path, matte_path in zip(frame_paths[matting_start:end], matte_paths):
                 # SAM の人物領域の内側を不透明に保ち、服や足がマット処理で欠ける場合を補う
                 ## 境界付近は距離に応じて補完量を減らし、髪や指先の半透明部分を残す
                 with Image.open(sam_mask_folder / frame_path.name) as sam_image:
