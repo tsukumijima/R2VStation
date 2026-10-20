@@ -92,38 +92,36 @@ export default function Snackbar() {
                             <p key={index}>{line}</p>
                         ))}
                     </div>
-                    {/* その場で選べる操作は本文の下に並べ、閉じるボタンの位置を動かさない */}
-                    {snackbar.actions.length > 0 && (
-                        <div className={styles['snackbar__actions']}>
-                            {snackbar.actions.map(action => (
-                                <Button
-                                    key={action.label}
-                                    variant="flat"
-                                    size="sm"
-                                    className={styles['snackbar__action']}
-                                    startContent={<Icon icon={action.icon} width={18} height={18} noobserver />}
-                                    onPress={() => {
-                                        void (async () => {
-                                            await action.onPress();
-                                            await snackbar.hide();
-                                        })();
-                                    }}
-                                >
-                                    {action.label}
-                                </Button>
-                            ))}
-                        </div>
-                    )}
                 </div>
             </div>
-            <Button
-                className={styles['snackbar__close']}
-                variant="light"
-                startContent={<Icon icon="material-symbols:close" width={20} height={20} noobserver />}
-                onPress={() => snackbar.hide()}
-            >
-                閉じる
-            </Button>
+            {/* ボタンは1つのまとまりにして本文の右に並べ、その場で選べる操作は閉じるボタンの左隣に置く */}
+            {/* 幅が足りないときは、まとまりごと本文の下の段の右端へ回す */}
+            <div className={styles['snackbar__buttons']}>
+                {snackbar.actions.map(action => (
+                    <Button
+                        key={action.label}
+                        className={styles['snackbar__button']}
+                        variant="light"
+                        startContent={<Icon icon={action.icon} width={20} height={20} noobserver />}
+                        onPress={() => {
+                            void (async () => {
+                                await action.onPress();
+                                await snackbar.hide();
+                            })();
+                        }}
+                    >
+                        {action.label}
+                    </Button>
+                ))}
+                <Button
+                    className={styles['snackbar__button']}
+                    variant="light"
+                    startContent={<Icon icon="material-symbols:close" width={20} height={20} noobserver />}
+                    onPress={() => snackbar.hide()}
+                >
+                    閉じる
+                </Button>
+            </div>
         </div>
     );
 

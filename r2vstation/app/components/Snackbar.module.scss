@@ -22,6 +22,7 @@
 
 .snackbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     position: relative;
     margin: 8px;
@@ -82,7 +83,8 @@
     &__content {
         display: flex;
         align-items: center;
-        flex-grow: 1;
+        // 本文の読める幅を先に確保し、ボタンのまとまりが入りきらないときはまとまりを下の段へ回す
+        flex: 1 1 240px;
         min-width: 0;
         padding: 14px 16px;
         margin-right: auto;
@@ -111,24 +113,19 @@
         word-break: break-word; /* 長いテキストを折り返す */
     }
 
-    &__actions {
+    // ボタンのまとまり (その場で選べる操作と閉じる)。本文の右に置き、幅が足りなければまとまりごと下の段の右端へ回る
+    &__buttons {
         display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        margin-top: 10px;
+        align-items: center;
+        flex-shrink: 0;
+        gap: 2px;
+        margin-left: auto;
+        padding: 4px 8px 4px 0;
     }
 
-    &__action {
-        flex-shrink: 0; /* ボタンがつぶれないようにする */
-        background: rgb(255 255 255 / 0.18);
-        color: inherit;
-    }
-
-    &__close {
-        align-self: center;
+    &__button {
         flex-shrink: 0; /* ボタンがつぶれないようにする */
         min-width: 0;
-        margin-right: 8px;
         padding: 0 12px;
         color: inherit;
     }
