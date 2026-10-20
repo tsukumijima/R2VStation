@@ -257,5 +257,5 @@ uv run task format   # Ruff format
 - 画面 (route の UI 部分・components・stores・styles・hooks) の変更は `[Client]`
 - 1つの route ファイルで loader/action と UI の両方を変えた場合は、変更を分けてコミットする。分けられない場合は主な変更の側に付ける
 - `r2vstation-worker/` の変更は `[Worker]`
-- `AGENTS.md`・`docs/`・`.gitignore` などの変更は `[AGENTS.md]` `[docs/]` `[.gitignore]` として、実装の変更と混ぜない
+- `AGENTS.md`・`docs/`・`.gitignore` などの変更は、実装の変更と混ぜない。範囲はファイルなら名前のまま (`[AGENTS.md]` `[.gitignore]`)、フォルダなら先頭を大文字にした名前 (`[Docs]`) で書き、`[]` の中にスラッシュを入れない
 - 要約行は `Add: [Server] セッションの読み書きを実装` のように、種別・接頭辞・日本語の要約で書く
