@@ -31,7 +31,6 @@
         "@tiptap/pm": "2",
         "@tiptap/react": "2",
         "@tiptap/suggestion": "2",
-        "chokidar": "4",
         "compression": "^1.8.1",
         "dayjs": "^1.11.23",
         "express": "^5.2.1",

@@ -1,8 +1,7 @@
 import { EventEmitter } from 'node:events';
+import { watch, type FSWatcher } from 'node:fs';
 import { mkdir, readdir, rename, stat } from 'node:fs/promises';
 import path from 'node:path';
-
-import { watch, type FSWatcher } from 'chokidar';
 
 import { listProjects, listSessions, type SessionEntry } from '~/.server/catalog';
 import { identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, videoExtensions, walk, writeJSON } from '~/.server/fs';
@@ -19,6 +18,7 @@ export class FileSync {
     private dirtyProjects = new Set<string>();
     private isLibraryDirty = false;
     private isRootDirty = false;
+    private isAllDirty = false;
     private readonly knownSessions = new Map<string, string>();
 
     /**
@@ -29,10 +29,12 @@ export class FileSync {
     /** 起動時の全走査後に1つの監視を開始する。 */
     async start(): Promise<void> {
         await mkdir(this.root, { recursive: true });
-        this.watcher = watch(this.root, { ignoreInitial: true, followSymlinks: false, ignored: /(^|[/\\])\./ });
-        this.watcher.on('all', (_event, filePath) => {
-            const relative = path.relative(this.root, filePath);
-            const top = relative.split(path.sep)[0];
+        // ルートのハンドル1つで監視し、Windows でも子フォルダを手動で改名できるようにする
+        this.watcher = watch(this.root, { recursive: true }, (_event, filename) => {
+            if (filename !== null && /(^|[/\\])\./.test(filename)) return;
+            const top = filename?.split(path.sep)[0];
+            // パスを特定できない通知では、共有素材も含めて全作品を見直す
+            if (filename === null) { this.isAllDirty = true; this.isLibraryDirty = true; }
             if (top === 'Library') this.isLibraryDirty = true;
             else if (top) this.dirtyProjects.add(top);
             this.isRootDirty = true;
@@ -40,7 +42,6 @@ export class FileSync {
             this.timer = setTimeout(() => { void this.flush().catch((error) => console.error('Reconciliation failed', error)); }, 200);
         });
         this.watcher.on('error', (error) => console.error('File watcher failed', error));
-        await new Promise<void>((resolve) => this.watcher!.once('ready', resolve));
         await this.scanAll();
         console.log('File watcher started: 1');
     }
@@ -58,12 +59,14 @@ export class FileSync {
         const directories = [...this.dirtyProjects];
         const isLibraryDirty = this.isLibraryDirty;
         const isRootDirty = this.isRootDirty;
+        const isAllDirty = this.isAllDirty;
         this.dirtyProjects.clear();
         this.isLibraryDirty = false;
         this.isRootDirty = false;
+        this.isAllDirty = false;
         const { projects } = await listProjects(this.root);
         // セッション間の移動は作品単位で全体を突き合わせる
-        for (const project of projects.filter((entry) => directories.includes(entry.path))) await this.scanProject(project.path);
+        for (const project of projects.filter((entry) => isAllDirty || directories.includes(entry.path))) await this.scanProject(project.path);
         if (isLibraryDirty) {
             const library = await resolveInside(this.root, 'Library');
             await serialize(library, () => this.scanFolders(library));
