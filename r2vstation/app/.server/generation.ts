@@ -12,10 +12,11 @@ import { SubmissionUnknownError } from '~/.server/engines/modelark';
 import { modelarkTokenPrice } from '~/.server/engines/pricing';
 import { prepareReferences, ReferenceDelivery } from '~/.server/engines/references';
 import { RunwayError } from '~/.server/engines/runway';
-import { identify, resolveInside, sameFile, videoExtensions } from '~/.server/fs';
+import { identify, resolveInside, sameFile, serialize, videoExtensions, writeJSON } from '~/.server/fs';
 import { generationGroup } from '~/.server/schema';
 import { assertAbsent } from '~/.server/sync';
 import { TileGenerator } from '~/.server/tiles';
+import { tileMetadataPath, tileMetadataSchema } from '~/.server/tiles/metadata';
 
 import type { EngineAdapter } from '~/.server/engines/adapter';
 import type { Operations } from '~/.server/operations';
@@ -157,7 +158,7 @@ export class GenerationRunner {
             temporary = await mkdtemp(path.join(cache, 'tile-'));
             const tilePath = path.join(temporary, 'tile.jpg');
             // 動画の解析とタイル生成は作品のロックを保持せずに行う
-            await TileGenerator.generate(source, tilePath);
+            const generated = await TileGenerator.generate(source, tilePath);
             await this.operations.changeSession(entry.projectID, entry.sessionID, async (session, directory) => {
                 const take = session.takes.find((item) => item.id === entry.take.id);
                 if (!take?.file || take.tile || take.status !== 'completed' || this.abort.signal.aborted) return;
@@ -166,7 +167,11 @@ export class GenerationRunner {
                 if (!sameFile(currentIdentity, sourceIdentity) || currentIdentity.fingerprint !== sourceIdentity.fingerprint) throw new Error('タイルの作成中に動画が変わりました。更新された動画で再試行します。');
                 const destination = path.join(path.dirname(current), path.parse(current).name + '_tile.jpg');
                 await assertAbsent(destination);
+                const metadataPath = tileMetadataPath(destination);
+                await assertAbsent(metadataPath);
                 await copyFile(tilePath, destination, constants.COPYFILE_EXCL);
+                // 描画に使ったコマ情報を保存し、画面へ実際の時刻を返す
+                if (generated?.metadata) await serialize(metadataPath, () => writeJSON(metadataPath, tileMetadataSchema, generated.metadata));
                 take.tile = { name: path.relative(directory, destination).split(path.sep).join('/'), identity: await identify(destination) };
                 if (take.job?.error?.step === 'manual-tile') delete take.job.error;
             });

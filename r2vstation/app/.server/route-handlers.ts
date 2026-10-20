@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { locateReference } from '~/.server/engines/references';
 import { blockContentSchema, compositionSchema, ratingChangeSchema } from '~/.server/schema';
-import { uiStateChangeSchema } from '~/.server/ui-state';
+import { uiStateChangeSchema, uploadDestinationSchema } from '~/.server/ui-state';
 import { workerOptionsSchema } from '~/.server/worker';
 import { backgroundServicesContext } from '~/context';
 
@@ -27,14 +27,14 @@ export async function respond<T>(operation: () => Promise<T>): Promise<T | Respo
     }
 }
 
-/** 全画面に共通のナビゲーションが使う、全作品の承認待ちの件数を返す。
+/** 全画面に共通のナビゲーションが使う、承認待ちの件数と前回開いた場所を返す。
  * @param args loader の引数
- * @returns 承認待ちの件数
+ * @returns 承認待ちの件数と復元先
  */
 export async function rootLoader({ context }: LoaderFunctionArgs) {
     const { operations } = context.get(backgroundServicesContext);
     const { pendingApprovalCount } = await operations.navigation();
-    return { pendingApprovalCount };
+    return { pendingApprovalCount, lastLocation: await operations.lastLocation() };
 }
 export type RootLoaderData = Awaited<ReturnType<typeof rootLoader>>;
 
@@ -57,7 +57,8 @@ export async function projectLoader({ context, params, request }: LoaderFunction
     const projectID = z.string().uuid().parse(params.projectId);
     const data = await operations.openProject(projectID);
     const references = await operations.searchReferences(new URL(request.url).searchParams.get('q') ?? '', projectID);
-    const uiState = await operations.saveUIState({ lastProjectID: projectID });
+    const currentState = await operations.readUIState();
+    const uiState = await operations.saveUIState({ lastProjectID: projectID, ...(currentState.lastProjectID !== projectID ? { lastSessionID: null } : {}) });
     const durationTakes = data.sessions.flatMap((session) => session.takes.filter((take) =>
         take.status === 'generating' || (take.status === 'submitting' && take.job?.submittedAt !== undefined)));
     return { ...data, ...await operations.navigation(durationTakes), references, blocks: await operations.listBlocks(), uiState };
@@ -75,12 +76,13 @@ export async function sessionLoader(args: LoaderFunctionArgs) {
     const take = args.params.takeId ? session.takes.find((entry) => entry.id === args.params.takeId) : undefined;
     if (args.params.takeId && !take) throw new Error('テイクが見つかりません。');
     const { operations } = args.context.get(backgroundServicesContext);
+    const uiState = await operations.saveUIState({ lastProjectID: data.project.id, lastSessionID: session.id });
     let estimate: Awaited<ReturnType<typeof operations.estimateGeneration>> | undefined;
     let estimateError: string | undefined;
     // 編集途中の不完全な参照は画面全体の読み込みを止めず、生成欄へ理由を返す
     try { estimate = await operations.estimateGeneration(data.project.id, session.id); }
     catch (error) { estimateError = error instanceof Error ? error.message : String(error); }
-    return { ...data, session, take, generation: { capabilities: operations.generationCapabilities(session.kind), estimate, estimateError, monthlyUsage: await operations.monthlyUsage() } };
+    return { ...data, uiState, session, take, generation: { capabilities: operations.generationCapabilities(session.kind), estimate, estimateError, monthlyUsage: await operations.monthlyUsage() } };
 }
 export type SessionLoaderData = Awaited<ReturnType<typeof sessionLoader>>;
 export type TakeLoaderData = SessionLoaderData;
@@ -170,6 +172,12 @@ export async function operationsAction({ context, params, request }: ActionFunct
         let result: unknown;
         let message: string;
         switch (intent) {
+            case 'captureFrame':
+                result = await operations.captureFrame(projectID, sessionID, z.string().uuid().parse(body.takeID), z.number().nonnegative().parse(body.seconds), uploadDestinationSchema.parse(body.destination)); message = 'このコマを画像として保存しました。'; break;
+            case 'appendReferences':
+                result = await operations.appendReferences(projectID, sessionID, z.array(z.string()).min(1).parse(body.paths)); message = '参照欄に素材を追加しました。'; break;
+            case 'composeGrid':
+                result = await operations.materials.composeGrid(projectID, z.array(z.string()).min(2).parse(body.paths)); message = '画像を並べて1枚に保存しました。'; break;
             case 'saveUIState':
                 result = await operations.saveUIState(uiStateChangeSchema.parse(body.state)); message = '表示の設定を保存しました。'; break;
             case 'readUIState':

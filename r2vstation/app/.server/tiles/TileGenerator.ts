@@ -1,7 +1,9 @@
 import { resolve } from 'node:path';
 
+import { serialize, writeJSON } from '~/.server/fs';
 import { findFrameIndex, probeVideo, readFrames } from '~/.server/tiles/ffmpeg';
 import { createFramePlan } from '~/.server/tiles/frame-selector';
+import { tileMetadataPath, tileMetadataSchema, type TileMetadata } from '~/.server/tiles/metadata';
 import { renderTileImage } from '~/.server/tiles/tile-renderer';
 import {
     ANALYSIS_HEIGHT, ANALYSIS_WIDTH, buildAnalysisResult, compareFrames, convertToHSV,
@@ -14,6 +16,7 @@ export type GeneratedTile = {
     outputPath: string;
     width: number;
     height: number;
+    metadata: TileMetadata;
     analysis: AnalysisResult;
     plan: FramePlan;
 };
@@ -69,7 +72,9 @@ export class TileGenerator {
         });
         const analysis = buildAnalysisResult(samples, info.duration, info.width, info.height);
         const plan = createFramePlan(analysis, { mode: 'auto' });
-        const dimensions = await renderTileImage(videoPath, outputPath, info, analysis, plan);
-        return { outputPath, ...dimensions, analysis, plan };
+        const metadata = await renderTileImage(videoPath, outputPath, info, analysis, plan);
+        const metadataPath = tileMetadataPath(outputPath);
+        await serialize(metadataPath, () => writeJSON(metadataPath, tileMetadataSchema, metadata));
+        return { outputPath, width: metadata.width, height: metadata.height, metadata, analysis, plan };
     }
 }

@@ -12,12 +12,14 @@ export const uiStateSchema = z.object({
     columnWidths: z.record(z.string(), z.number().positive()).default({}),
     lastUploadDestination: uploadDestinationSchema.nullable().default(null),
     lastProjectID: z.string().uuid().nullable().default(null),
+    lastSessionID: z.string().uuid().nullable().default(null),
 });
 // 既定値は保存スキーマに限り、部分更新では省略した項目をそのまま保持する
 export const uiStateChangeSchema = z.object({
     columnWidths: z.record(z.string(), z.number().positive()),
     lastUploadDestination: uploadDestinationSchema.nullable(),
     lastProjectID: z.string().uuid().nullable(),
+    lastSessionID: z.string().uuid().nullable(),
 }).partial();
 
 /** UI ステートを読み出す。初回は各画面の既定幅を使う。

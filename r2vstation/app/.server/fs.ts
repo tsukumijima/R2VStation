@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { mkdir, open, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { link, mkdir, open, readFile, readdir, realpath, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -68,6 +68,30 @@ export async function replaceFile(filePath: string, data: string | Buffer): Prom
             await delay(Math.min(attempt * 10, 100));
         }
     }
+}
+
+/** 完成した一時ファイルを、同名なら連番を付けて隣へ保存する。
+ * @param filePath 希望する保存先
+ * @param data 書き込む内容
+ * @returns 実際の保存先
+ */
+export async function writeUniqueFile(filePath: string, data: Buffer): Promise<string> {
+    return serialize(filePath, async () => {
+        await mkdir(path.dirname(filePath), { recursive: true });
+        const temporary = filePath + `.tmp-${randomUUID()}`;
+        await replaceFile(temporary, data);
+        try {
+            const parsed = path.parse(filePath);
+            // 書き込み済みの一時ファイルへのハードリンクを排他的に作り、同名の既存ファイルを保持する
+            for (let number = 1; ; number++) {
+                const destination = path.join(parsed.dir, parsed.name + (number === 1 ? '' : `-${String(number).padStart(2, '0')}`) + parsed.ext);
+                try { await link(temporary, destination); return destination; }
+                catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+            }
+        } finally {
+            await unlink(temporary);
+        }
+    });
 }
 
 /** ファイル ID と、サイズ・先頭・中間・末尾の指紋を取得する。

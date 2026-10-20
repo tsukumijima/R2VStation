@@ -15,11 +15,12 @@ import { ModelArkAdapter } from '~/.server/engines/modelark';
 import { estimateCost, falVideoReferenceTokens, readExchangeRate } from '~/.server/engines/pricing';
 import { countPromptCharacters, expandPrompt } from '~/.server/engines/prompt';
 import { locateReference, referenceDuration, referenceMediaInfo, type ReferenceSearch } from '~/.server/engines/references';
-import { audioExtensions, identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON } from '~/.server/fs';
+import { audioExtensions, identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
 import { Materials } from '~/.server/materials';
-import { MediaAccess } from '~/.server/media';
+import { captureFrame, MediaAccess } from '~/.server/media';
 import { blockContentSchema, blockSchema, compositionSchema, folderSchema, generationGroup, projectSchema, ratingChangeSchema, sessionSchema, type Composition, type FileIdentity, type PromptBlock, type Session, type Take } from '~/.server/schema';
 import { assertAbsent, type FileSync } from '~/.server/sync';
+import { readTileMetadata, tileMetadataPath, type TileMetadata } from '~/.server/tiles/metadata';
 import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSchema } from '~/.server/ui-state';
 
 import type { Config } from '~/.server/config';
@@ -28,7 +29,7 @@ import type { EngineAdapter } from '~/.server/engines/adapter';
 export type SessionView = Omit<Session, 'takes'> & {
     path: string;
     referenceAvailability: { refId: string; isMissing: boolean; path?: string; error?: string }[];
-    takes: (Take & { isRejected: boolean; path?: string; tilePath?: string })[];
+    takes: (Take & { isRejected: boolean; path?: string; tilePath?: string; tileMetadata?: TileMetadata; sentReferencePaths?: (string | null)[] })[];
     operationId?: string;
 };
 export type ReferenceView = { path: string; name: string; identity: Awaited<ReturnType<typeof identify>>; kind: 'image' | 'video' | 'audio'; description: string; duration?: number };
@@ -68,6 +69,17 @@ export class Operations {
      * @returns 更新した UI ステート
      */
     async saveUIState(change: z.infer<typeof uiStateChangeSchema>) { return saveUIState(this.dataDirectory, change); }
+
+    /** 前回開いた作品とセッションが今も存在するか確かめ、復元先を返す。
+     * @returns 復元する場所。作品が消えていれば null
+     */
+    async lastLocation(): Promise<{ projectID: string; sessionID: string | null } | null> {
+        const state = await this.readUIState();
+        const project = (await this.listProjects()).projects.find((entry) => entry.id === state.lastProjectID);
+        if (!project) return null;
+        const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path));
+        return { projectID: project.id, sessionID: sessions.some((entry) => entry.data.id === state.lastSessionID) ? state.lastSessionID : null };
+    }
 
     /** 全作品の一覧と承認待ちの総数、指定したテイクの所要時間の目安を返す。
      * @param durationTakes 所要時間の目安を求める生成中のテイク
@@ -679,6 +691,91 @@ export class Operations {
         });
     }
 
+    /** 保存済みの素材を身元で重複排除し、下書きの参照一覧の末尾へ追加する。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param paths 作品ルートからの相対パス。配列の順に追加する
+     * @returns 更新したセッション
+     */
+    async appendReferences(projectID: string, sessionID: string, paths: string[]): Promise<SessionView> {
+        z.array(z.string()).min(1).parse(paths);
+        return this.changeSession(projectID, sessionID, async (session) => {
+            const references = structuredClone(session.draft.references);
+            const limits = capabilities(session.draft.engine).referenceLimits;
+            // ファイル名や内容が同じでも、実体が違う複製は別の参照として扱う
+            for (const relativePath of paths) {
+                const filePath = await resolveInside(this.config.projectsRoot, relativePath);
+                const kind = this.mediaKind(filePath);
+                if (!kind || (session.kind === 'image' && kind !== 'image')) throw new Error('このセッションで使える参照素材を選んでください。');
+                const identity = await identify(filePath);
+                if (references.some((reference) => sameFile(reference.identity, identity))) continue;
+                references.push({ refId: randomUUID(), path: this.relative(filePath), identity, kind });
+            }
+            const counts = { image: 0, video: 0, audio: 0 };
+            let videoSeconds = 0;
+            let audioSeconds = 0;
+            // 件数と合計尺の上限を、選択中のモデルの能力表に合わせる
+            for (const reference of references) {
+                counts[reference.kind]++;
+                if (reference.kind === 'image') continue;
+                const located = await locateReference(this.config.projectsRoot, reference);
+                const seconds = await referenceDuration(located.filePath, path.join(this.dataDirectory, 'cache/durations'));
+                if (reference.kind === 'video') videoSeconds += seconds;
+                else audioSeconds += seconds;
+            }
+            if (counts.image > limits.image || counts.video > limits.video || counts.audio > limits.audio || references.length > limits.total || videoSeconds > limits.videoTotalSec || audioSeconds > limits.audioTotalSec) {
+                throw new Error(`参照は画像${limits.image}枚・動画${limits.video}本・音声${limits.audio}本・合計${limits.total}件まで、動画と音声はそれぞれ合計${limits.videoTotalSec}秒・${limits.audioTotalSec}秒までです。`);
+            }
+            session.draft.references = references;
+        });
+    }
+
+    /** テイクの指定時刻を切り出し、選んだ参照フォルダへ保存する。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param takeID テイク ID
+     * @param seconds 切り出す時刻
+     * @param destination アップロードと共通の置き場所
+     * @returns 保存した画像の相対パスと名前
+     */
+    async captureFrame(projectID: string, sessionID: string, takeID: string, seconds: number, destination: z.infer<typeof uploadDestinationSchema>) {
+        z.number().nonnegative().parse(seconds);
+        const validDestination = uploadDestinationSchema.parse(destination);
+        let image!: Buffer;
+        let name = '';
+        await this.changeSession(projectID, sessionID, async (session, directory) => {
+            const take = this.selectTakes(session, [takeID])[0];
+            if (!take.file || take.status === 'deleted' || !videoExtensions.has(path.extname(take.file.name).toLowerCase())) throw new Error('動画ファイルのあるテイクを選んでください。');
+            const filePath = await resolveInside(this.config.projectsRoot, path.join(this.relative(directory), take.file.name));
+            const identity = await identify(filePath);
+            if (!sameFile(identity, take.file.identity) || identity.fingerprint !== take.file.identity.fingerprint) throw new Error('テイクが変わりました。セッションを読み直してください。');
+            image = await captureFrame(filePath, seconds);
+            name = validateName(`${session.name}_Take${String(take.number).padStart(2, '0')}_${seconds.toFixed(2)}s.png`);
+            return false as const;
+        });
+        const directory = await this.referenceDirectory(validDestination);
+        const metadataPath = path.join(directory, 'R2VStation.Folder.json');
+        const filePath = await serialize(path.join(this.config.projectsRoot, this.relative(directory).split('/')[0]), () => serialize(metadataPath, async () => {
+            let folder;
+            // 保存と身元の登録を同じフォルダの書き込みとして直列に行う
+            try { folder = await readJSON(metadataPath, folderSchema); }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; folder = folderSchema.parse({ schemaVersion: 1, files: [] }); }
+            const saved = await writeUniqueFile(path.join(directory, name), image);
+            try {
+                folder.files.push({ name: path.basename(saved), identity: await identify(saved) });
+                await writeJSON(metadataPath, folderSchema, folder);
+            } catch (error) {
+                // 登録できなかった出力はごみ箱へ送り、保存をやり直せる状態へ戻す
+                await recycle([saved]);
+                throw error;
+            }
+            return saved;
+        }));
+        await this.saveUIState({ lastUploadDestination: validDestination });
+        this.sync.notify();
+        return { path: this.relative(filePath), name: path.basename(filePath) };
+    }
+
     /** 投入する内容の版を記録する。同じ内容なら最後の版を返す。
      * @param projectID 作品 ID
      * @param sessionID セッション ID
@@ -879,6 +976,12 @@ export class Operations {
      * @param moves 移動元と移動先
      */
     private async moveFiles(moves: { source: string; target: string; identity: FileIdentity }[]): Promise<void> {
+        // タイルにコマ情報があれば、同じ移動と取り消しの対象に含める
+        for (const move of [...moves]) {
+            if (!move.source.endsWith('_tile.jpg') || !await readTileMetadata(move.source)) continue;
+            const source = tileMetadataPath(move.source);
+            moves.push({ source, target: tileMetadataPath(move.target), identity: await identify(source) });
+        }
         for (const move of moves) {
             await resolveInside(this.config.projectsRoot, path.relative(this.config.projectsRoot, move.source));
             await resolveInside(this.config.projectsRoot, path.relative(this.config.projectsRoot, move.target));
@@ -906,6 +1009,23 @@ export class Operations {
      * @returns 保存した参照
      */
     async uploadReference(destination: { projectID: string; kind: string } | { character: string; kind: string }, name: string, bytes: Uint8Array): Promise<ReferenceView> {
+        const directory = await this.referenceDirectory(destination);
+        const filePath = await resolveInside(this.config.projectsRoot, path.join(this.relative(directory), validateName(name)));
+        const kind = this.mediaKind(filePath);
+        if (!kind) throw new Error('画像・動画・音声のファイルを選んでください。');
+        await mkdir(path.dirname(filePath), { recursive: true });
+        await writeFile(filePath, bytes, { flag: 'wx' });
+        await this.saveUIState({ lastUploadDestination: uploadDestinationSchema.parse(destination) });
+        this.sync.notify();
+        const duration = kind === 'image' ? undefined : await this.media.read(filePath, () => referenceDuration(filePath, path.join(this.dataDirectory, 'cache/durations')));
+        return { path: this.relative(filePath), name: path.basename(filePath), identity: await identify(filePath), kind, description: '', duration };
+    }
+
+    /** 参照のアップロードとコマの切り出しで共通の保存先を解決する。
+     * @param destination 作品 ID と種類、またはキャラクター名と種類
+     * @returns 保存先の絶対パス
+     */
+    private async referenceDirectory(destination: { projectID: string; kind: string } | { character: string; kind: string }): Promise<string> {
         let relative: string;
         if ('projectID' in destination) {
             const project = await this.findProject(destination.projectID);
@@ -915,15 +1035,7 @@ export class Operations {
             const kind = z.enum(['Capture', 'Face', 'Outfit', 'Sheet', 'Look']).parse(destination.kind);
             relative = path.join('Library/Characters', validateName(destination.character), kind);
         }
-        const filePath = await resolveInside(this.config.projectsRoot, path.join(relative, validateName(name)));
-        const kind = this.mediaKind(filePath);
-        if (!kind) throw new Error('画像・動画・音声のファイルを選んでください。');
-        await mkdir(path.dirname(filePath), { recursive: true });
-        await writeFile(filePath, bytes, { flag: 'wx' });
-        await this.saveUIState({ lastUploadDestination: uploadDestinationSchema.parse(destination) });
-        this.sync.notify();
-        const duration = kind === 'image' ? undefined : await this.media.read(filePath, () => referenceDuration(filePath, path.join(this.dataDirectory, 'cache/durations')));
-        return { path: this.relative(filePath), name: path.basename(filePath), identity: await identify(filePath), kind, description: '', duration };
+        return resolveInside(this.config.projectsRoot, relative);
     }
 
     /** 参照ファイルの説明を保存する。
@@ -1099,11 +1211,33 @@ export class Operations {
                 referenceAvailability.push({ refId: reference.refId, isMissing: true, error: error instanceof Error ? error.message : String(error) });
             }
         }
-        return { ...entry.data, referenceAvailability, path: this.relative(entry.path), takes: entry.data.takes.map((take) => ({
+        return { ...entry.data, referenceAvailability, path: this.relative(entry.path), takes: await Promise.all(entry.data.takes.map(async (take) => ({
             ...take, isRejected: take.file?.name.startsWith('Rejected/') ?? false,
             path: take.file ? this.relative(path.join(entry.path, take.file.name)) : undefined,
             tilePath: take.tile ? this.relative(path.join(entry.path, take.tile.name)) : undefined,
-        })) };
+            tileMetadata: take.tile ? await readTileMetadata(await resolveInside(this.config.projectsRoot, path.relative(this.config.projectsRoot, path.join(entry.path, take.tile.name)))) : undefined,
+            sentReferencePaths: await this.sentReferencePaths(take, referenceSearch),
+        }))) };
+    }
+
+    /** 承認待ちと待ち行列のテイクの参照を、投入のときと同じ身元の判定で今の場所から求める。
+     * 承認する人が見る画像を、記録したパスに別のファイルが置かれても取り違えずに実際に送るものとそろえるため。
+     * @param take テイク
+     * @param referenceSearch 同じ作品の読み出しで共有する参照の索引
+     * @returns 参照ごとの今のパス (見つからなければ null。投入前のテイクでなければ undefined)
+     */
+    private async sentReferencePaths(take: Take, referenceSearch: ReferenceSearch): Promise<(string | null)[] | undefined> {
+        if ((take.status !== 'reserved' && take.status !== 'queued') || (take.groupIndex ?? 1) !== 1) return undefined;
+        const paths: (string | null)[] = [];
+        for (const reference of take.sentReferences ?? []) {
+            try {
+                const located = await locateReference(this.config.projectsRoot, reference, { ...referenceSearch, canRefreshContent: take.engine?.engineId.startsWith('runway-') ?? false });
+                paths.push(located.reference.path);
+            } catch {
+                paths.push(null);
+            }
+        }
+        return paths;
     }
 
     /** projectsRoot 基準の相対パスにそろえる。

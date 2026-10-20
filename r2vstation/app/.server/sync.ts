@@ -7,6 +7,7 @@ import { watch, type FSWatcher } from 'chokidar';
 import { listProjects, listSessions, type SessionEntry } from '~/.server/catalog';
 import { identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, videoExtensions, walk, writeJSON } from '~/.server/fs';
 import { folderSchema, generationBillingID, sessionSchema, type FileIdentity, type Folder, type Take } from '~/.server/schema';
+import { readTileMetadata, tileMetadataPath } from '~/.server/tiles/metadata';
 
 type LocatedFile = { path: string; identity: FileIdentity; session: SessionEntry };
 
@@ -185,7 +186,10 @@ export class FileSync {
                         const tilePath = await resolveInside(this.root, path.relative(this.root, path.join(session.path, take.tile.name)));
                         try {
                             // 別の画像に置き換わっていたら消さずに記録だけを外し、次の走査で読み直さない
-                            if (sameFile(take.tile.identity, await identify(tilePath))) await recycle([tilePath]);
+                            if (sameFile(take.tile.identity, await identify(tilePath))) {
+                                const metadata = await readTileMetadata(tilePath);
+                                await recycle(metadata ? [tilePath, tileMetadataPath(tilePath)] : [tilePath]);
+                            }
                             delete take.tile;
                         } catch (error) {
                             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -237,7 +241,14 @@ export class FileSync {
                                 await resolveInside(this.root, path.relative(this.root, oldTile));
                                 await resolveInside(this.root, path.relative(this.root, newTile));
                                 // 同名の手作業ファイルがあれば上書きせず、衝突を利用者へ返す
-                                if (oldTile !== newTile) { await assertAbsent(newTile); await rename(oldTile, newTile); }
+                                if (oldTile !== newTile) {
+                                    const metadata = await readTileMetadata(oldTile);
+                                    await assertAbsent(newTile);
+                                    // 手動の改名や移動でも、コマ情報を画像と同じフォルダへ移す
+                                    if (metadata) await assertAbsent(tileMetadataPath(newTile));
+                                    await rename(oldTile, newTile);
+                                    if (metadata) await rename(tileMetadataPath(oldTile), tileMetadataPath(newTile));
+                                }
                                 take.tile = { name: path.relative(file.session.path, newTile).split(path.sep).join('/'), identity: await identify(newTile) };
                             }
                         } catch (error) {

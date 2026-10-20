@@ -110,12 +110,13 @@ async function fileResponse(root: string, relativePath: string, request: Request
  * @param cacheDirectory キャッシュ先
  * @param relativePath 対象の相対パス
  * @param access 操作層と共有する読み取りの管理
+ * @param size 1600 を指定すると長辺 1600px 以内のカード用画像を返す (省略時は 480×270px 以内)
  * @returns JPEG の応答
  */
-export async function serveThumbnail(root: string, cacheDirectory: string, relativePath: string, access?: MediaAccess): Promise<Response> {
+export async function serveThumbnail(root: string, cacheDirectory: string, relativePath: string, access?: MediaAccess, size?: 1600): Promise<Response> {
     const filePath = await resolveInside(root, relativePath);
     const identity = access ? await access.read(filePath, () => identify(filePath)) : await identify(filePath);
-    const cachePath = path.join(cacheDirectory, `${identity.fingerprint}.jpg`);
+    const cachePath = path.join(cacheDirectory, `${identity.fingerprint}${size === 1600 ? '-1600' : ''}.jpg`);
     const image = await serialize(cachePath, async () => {
         try {
             return await readFile(cachePath);
@@ -125,9 +126,10 @@ export async function serveThumbnail(root: string, cacheDirectory: string, relat
         const extension = path.extname(filePath).toLowerCase();
         let input: string | Buffer;
         if (imageExtensions.has(extension)) input = filePath;
-        else if (videoExtensions.has(extension)) input = await representativeFrame(filePath);
+        else if (videoExtensions.has(extension)) input = await representativeFrame(filePath, size);
         else throw new Error('画像か動画を選んでください。');
-        const output = await sharp(input).rotate().resize({ width: 480, height: 270, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
+        const bounds = size === 1600 ? { width: 1600, height: 1600 } : { width: 480, height: 270 };
+        const output = await sharp(input).rotate().resize({ ...bounds, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
         // 解析中の改名や差し替えを確かめてからキャッシュへ置き、別の素材の画像を返さない
         const currentIdentity = access ? await access.read(filePath, () => identify(filePath)) : await identify(filePath);
         if (currentIdentity.fingerprint !== identity.fingerprint) throw new Error('素材が変わりました。一覧を読み直してください。');
@@ -140,11 +142,13 @@ export async function serveThumbnail(root: string, cacheDirectory: string, relat
 
 /** ffmpeg で先頭の代表フレームを取り出す。
  * @param filePath 動画の絶対パス
+ * @param size カード用画像の長辺 (省略時は幅 480px)
  * @returns PNG のバイト列
  */
-function representativeFrame(filePath: string): Promise<Buffer> {
+function representativeFrame(filePath: string, size?: 1600): Promise<Buffer> {
     return new Promise((resolve, reject) => {
-        const process = spawn('ffmpeg', ['-v', 'error', '-i', filePath, '-frames:v', '1', '-vf', 'scale=480:-2', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1'], { windowsHide: true });
+        const scale = size === 1600 ? 'scale=1600:1600:force_original_aspect_ratio=decrease' : 'scale=480:-2';
+        const process = spawn('ffmpeg', ['-v', 'error', '-i', filePath, '-frames:v', '1', '-vf', scale, '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1'], { windowsHide: true });
         const chunks: Buffer[] = [];
         const errors: Buffer[] = [];
         process.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -153,6 +157,28 @@ function representativeFrame(filePath: string): Promise<Buffer> {
         process.on('close', (code) => {
             if (code === 0) resolve(Buffer.concat(chunks));
             else reject(new Error(`動画のサムネイルを作成できませんでした。${Buffer.concat(errors).toString('utf8')}`));
+        });
+    });
+}
+
+/** 指定時刻のコマを元の解像度の PNG で取り出す。
+ * @param filePath 動画の絶対パス
+ * @param seconds 切り出す時刻の秒数
+ * @returns PNG のバイト列
+ */
+export function captureFrame(filePath: string, seconds: number): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+        const process = spawn('ffmpeg', ['-v', 'error', '-ss', String(seconds), '-i', filePath, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1'], { windowsHide: true });
+        const chunks: Buffer[] = [];
+        const errors: Buffer[] = [];
+        process.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+        process.stderr.on('data', (chunk: Buffer) => errors.push(chunk));
+        process.on('error', reject);
+        process.on('close', (code) => {
+            const output = Buffer.concat(chunks);
+            // 終端を越えた時刻では ffmpeg が成功しても画像を返さない
+            if (code === 0 && output.length > 0) resolve(output);
+            else reject(new Error(`このコマを切り出せませんでした。動画の再生時刻を確認してください。${Buffer.concat(errors).toString('utf8')}`));
         });
     });
 }

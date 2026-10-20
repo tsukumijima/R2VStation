@@ -6,6 +6,7 @@ import { createCanvas, GlobalFonts, ImageData } from '@napi-rs/canvas';
 import { findFrameIndex, readFrames } from '~/.server/tiles/ffmpeg';
 
 import type { VideoInfo } from '~/.server/tiles/ffmpeg';
+import type { TileMetadata } from '~/.server/tiles/metadata';
 import type { AnalysisResult, FramePlan } from '~/.server/tiles/types';
 
 const CUT_COLORS = ['#65E68A', '#FFE176', '#FFAC72', '#FF8FB8', '#CF9CFF', '#86B7FF', '#6FE0E6', '#76E6A2'];
@@ -30,11 +31,11 @@ function formatTimestamp(seconds: number): string {
  * @param info 動画の表示寸法とフレーム時刻
  * @param result カットと動き量の解析結果
  * @param plan 描画する代表フレームとグリッド
- * @returns 保存した画像の寸法
+ * @returns 保存した画像の寸法と、各コマの矩形・実フレーム時刻
  */
 export async function renderTileImage(
     videoPath: string, outputPath: string, info: VideoInfo, result: AnalysisResult, plan: FramePlan,
-): Promise<{ width: number; height: number }> {
+): Promise<TileMetadata> {
     const frameAspectRatio = result.sourceWidth / result.sourceHeight;
     const columns = plan.columns;
     const rows = plan.rows;
@@ -67,7 +68,6 @@ export async function renderTileImage(
         // 短い動画で同じフレームを複数回選んだ場合も、選択した配置順を維持する
         for (let frameIndex = 0; frameIndex < plan.frames.length; frameIndex += 1) {
             if (indexes[frameIndex] !== uniqueIndexes[decodedIndex]) continue;
-            const frame = plan.frames[frameIndex];
             const left = frameIndex % columns * cellWidth;
             const top = Math.floor(frameIndex / columns) * cellHeight;
             context.drawImage(frameCanvas, left, top, cellWidth, frameHeight);
@@ -77,7 +77,7 @@ export async function renderTileImage(
             context.font = `600 ${timestampFontSize}px "Tile Caption"`;
             context.textAlign = 'right';
             context.textBaseline = 'middle';
-            context.fillText(formatTimestamp(frame.time), left + cellWidth - captionHeight * 0.28, top + frameHeight + captionHeight / 2);
+            context.fillText(formatTimestamp(info.timestamps[indexes[frameIndex]]), left + cellWidth - captionHeight * 0.28, top + frameHeight + captionHeight / 2);
 
         }
     });
@@ -148,5 +148,11 @@ export async function renderTileImage(
     }
 
     await writeFile(outputPath, await canvas.encode('jpeg', 92));
-    return { width: canvas.width, height: canvas.height };
+    return {
+        width: canvas.width, height: canvas.height,
+        frames: indexes.map((index, frameIndex) => ({
+            x: frameIndex % columns * cellWidth, y: Math.floor(frameIndex / columns) * cellHeight,
+            width: cellWidth, height: cellHeight, time: info.timestamps[index],
+        })),
+    };
 }

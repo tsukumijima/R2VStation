@@ -1,3 +1,4 @@
+import { z } from 'zod';
 
 import { serveThumbnail } from '~/.server/media';
 import { respond } from '~/.server/route-handlers';
@@ -9,7 +10,11 @@ import type { LoaderFunctionArgs } from 'react-router';
  * @param args loader の引数
  * @returns JPEG の応答
  */
-export async function loader({ context, params }: LoaderFunctionArgs) {
+export async function loader({ context, params, request }: LoaderFunctionArgs) {
     const services = context.get(backgroundServicesContext);
-    return respond(() => serveThumbnail(services.config.projectsRoot, services.cacheDirectory, params['*'] ?? '', services.operations.media));
+    return respond(() => {
+        const size = z.enum(['1600']).nullable().parse(new URL(request.url).searchParams.get('size'));
+        return serveThumbnail(services.config.projectsRoot, services.cacheDirectory, params['*'] ?? '', services.operations.media, size === '1600' ? 1600 : undefined);
+    });
 }
+

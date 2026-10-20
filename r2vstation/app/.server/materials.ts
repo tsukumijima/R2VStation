@@ -3,11 +3,12 @@ import { constants } from 'node:fs';
 import { copyFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 
+import sharp from 'sharp';
 import { z } from 'zod';
 
-import { listProjects } from '~/.server/catalog';
+import { listProjects, listSessions } from '~/.server/catalog';
 import { locateReference } from '~/.server/engines/references';
-import { identify, imageExtensions, readJSON, recycle, resolveInside, serialize, validateName, videoExtensions, walk, writeJSON } from '~/.server/fs';
+import { identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
 import { serveFile, type MediaAccess } from '~/.server/media';
 import { folderSchema, identitySchema } from '~/.server/schema';
 import { WorkerClient, workerJobSchema, workerOptionsSchema } from '~/.server/worker';
@@ -57,6 +58,7 @@ export class Materials {
         const project = (await listProjects(this.config.projectsRoot)).projects.find((entry) => entry.id === projectID);
         // 入力の範囲を、開いている作品と共有素材に限定する
         if (!project) throw new Error('作品が見つかりません。');
+        const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path));
         const inputs = [];
         // フォルダ構成をパスに残し、画面で素材の置き場所を判別できるようにする
         for (const owner of [project.path, 'Library']) {
@@ -64,11 +66,85 @@ export class Materials {
             for (const filePath of await walk(root)) {
                 const extension = path.extname(filePath).toLowerCase();
                 const kind = imageExtensions.has(extension) ? 'image' : videoExtensions.has(extension) ? 'video' : undefined;
-                if (!kind) continue;
-                inputs.push({ path: this.relative(filePath), name: path.basename(filePath), folder: this.relative(path.dirname(filePath)), kind, identity: await identify(filePath) });
+                if (!kind || /_tile(?:-\d+)?$/i.test(path.parse(filePath).name)) continue;
+                const folder = path.dirname(filePath);
+                const session = sessions.find((entry) => folder === entry.path || folder.startsWith(entry.path + path.sep));
+                const sessionName = session?.data.name ?? null;
+                const folderName = session ? path.join(session.data.name, path.relative(session.path, folder)).split(path.sep).join('/') : null;
+                inputs.push({ path: this.relative(filePath), name: path.basename(filePath), folder: this.relative(folder), folderName, sessionName, kind, identity: await identify(filePath) });
             }
         }
         return inputs;
+    }
+
+    /** 選択順に画像を並べ、1枚目の隣へ保存する。
+     * @param projectID 操作中の作品 ID
+     * @param paths 画像の相対パス。配列の順に左上から並べる
+     * @returns 保存した画像の相対パスと名前
+     */
+    async composeGrid(projectID: string, paths: string[]) {
+        z.array(z.string()).min(2).parse(paths);
+        const candidates = await this.inputs(projectID);
+        const inputs = paths.map((relativePath) => {
+            const input = candidates.find((entry) => entry.path === relativePath && entry.kind === 'image');
+            if (!input) throw new Error('作品か Library の画像を2枚以上選んでください。');
+            return input;
+        });
+        const images = [];
+        // 画像を向き情報に合わせて展開し、各入力を元の大きさで配置する
+        for (const input of inputs) {
+            const filePath = await resolveInside(this.config.projectsRoot, input.path);
+            images.push(await this.media.read(filePath, async () => {
+                const identity = await identify(filePath);
+                if (!sameFile(identity, input.identity) || identity.fingerprint !== input.identity.fingerprint) throw new Error('素材が変わりました。一覧を読み直してください。');
+                return sharp(filePath).rotate().toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+            }));
+        }
+        const columns = inputs.length === 2 ? 2 : inputs.length <= 4 ? 2 : inputs.length <= 9 ? 3 : Math.ceil(Math.sqrt(inputs.length));
+        const rows = Math.ceil(inputs.length / columns);
+        const cellWidth = Math.max(...images.map((image) => image.info.width));
+        const cellHeight = Math.max(...images.map((image) => image.info.height));
+        const hasTransparency = images.some((image) => {
+            // アルファチャンネルの有無ではなく、透過した画素の有無で保存形式を選ぶ
+            for (let offset = 3; offset < image.data.length; offset += 4) if (image.data[offset] < 255) return true;
+            return false;
+        });
+        const cells = [];
+        // マスごとに黒い余白を作り、画像自体の透過はそのまま残す
+        for (let index = 0; index < columns * rows; index++) {
+            const image = images[index];
+            const left = image ? Math.floor((cellWidth - image.info.width) / 2) : 0;
+            const top = image ? Math.floor((cellHeight - image.info.height) / 2) : 0;
+            const input = image ? await sharp(image.data, { raw: { width: image.info.width, height: image.info.height, channels: 4 } }).extend({
+                left, top, right: cellWidth - image.info.width - left, bottom: cellHeight - image.info.height - top, background: '#000000',
+            }).png().toBuffer() : await sharp({ create: { width: cellWidth, height: cellHeight, channels: 4, background: '#000000' } }).png().toBuffer();
+            cells.push({ input, left: (index % columns) * cellWidth, top: Math.floor(index / columns) * cellHeight });
+        }
+        const grid = sharp({ create: { width: cellWidth * columns, height: cellHeight * rows, channels: 4, background: '#00000000' } }).composite(cells);
+        const output = await (hasTransparency ? grid.png() : grid.jpeg({ quality: 92 })).toBuffer();
+        const first = await resolveInside(this.config.projectsRoot, inputs[0].path);
+        const metadataPath = path.join(path.dirname(first), 'R2VStation.Folder.json');
+        const result = await serialize(path.join(this.config.projectsRoot, inputs[0].path.split('/')[0]), () => serialize(metadataPath, async () => {
+            let folder;
+            // 説明と他の派生物の来歴を保持し、入力の並びを今回の記録へ追加する
+            try { folder = await readJSON(metadataPath, folderSchema); }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; folder = folderSchema.parse({ schemaVersion: 1, files: [] }); }
+            const destination = await writeUniqueFile(path.join(path.dirname(first), path.parse(first).name + '_grid' + (hasTransparency ? '.png' : '.jpg')), output);
+            try {
+                folder.files.push({ name: path.basename(destination), identity: await identify(destination), derivedFrom: {
+                    identity: inputs[0].identity, name: inputs[0].name, tool: 'grid',
+                    settings: { inputs: inputs.map((input) => ({ path: input.path, identity: input.identity })) }, createdAt: new Date().toISOString(),
+                } });
+                await writeJSON(metadataPath, folderSchema, folder);
+            } catch (error) {
+                // 既存の素材保存と同じく、来歴を書けなかった出力はごみ箱へ送る
+                await recycle([destination]);
+                throw error;
+            }
+            return { path: this.relative(destination), name: path.basename(destination) };
+        }));
+        this.sync.notify();
+        return result;
     }
 
     /** 入力を Worker へ送り、以後の進捗取得に必要な状態を一時領域へ残す。
