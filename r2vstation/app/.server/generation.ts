@@ -32,6 +32,7 @@ export class GenerationRunner {
     private tick?: Promise<void>;
     private materialTick?: Promise<void>;
     private readonly pollRetryAt = new Map<string, number>();
+    private readonly pollFailures = new Map<string, number>();
     private readonly tileFailures = new Map<string, { identity: string; attempts: number; retryAt: number }>();
 
     /**
@@ -246,6 +247,7 @@ export class GenerationRunner {
             while (!signal.aborted) {
                 const result = await adapter.poll(engineJobID, signal);
                 this.pollRetryAt.delete(take.id);
+                this.pollFailures.delete(take.id);
                 if (result.status === 'failed') { step = 'engine'; throw new Error(result.error ?? 'エンジンで生成に失敗しました。'); }
                 if (result.status === 'unknown') throw new Error('エンジンが未対応の状態を返しました。タスクの履歴を確認してください。');
                 if (result.status !== 'succeeded') {
@@ -346,7 +348,11 @@ export class GenerationRunner {
                 await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
                     const isUnknownSubmission = error instanceof SubmissionUnknownError || (error instanceof RunwayError && error.isSubmissionUnknown);
-                    const isTransientPoll = step === 'poll' && error instanceof TransientPollError;
+                    const attempts = step === 'poll' && error instanceof TransientPollError ? (this.pollFailures.get(take.id) ?? 0) + 1 : 0;
+                    const isTransientPoll = attempts > 0 && attempts < 10;
+                    // 同じテイクの確認が連続10回失敗したら、最後の理由を残して失敗にする
+                    if (isTransientPoll) this.pollFailures.set(take.id, attempts);
+                    else { this.pollFailures.delete(take.id); this.pollRetryAt.delete(take.id); }
                     // 一時的な状態確認の失敗だけを再試行し、恒久的な失敗は理由と予算計上を保持して止める
                     if (isTransientPoll) this.pollRetryAt.set(take.id, Date.now() + 30000);
                     target.status = isUnknownSubmission ? 'submitting' : isTransientPoll ? 'generating' : 'failed';

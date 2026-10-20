@@ -110,10 +110,12 @@ export class RunwayBrowser {
                 } catch (captureError) { console.error('Runway screenshot failed', captureError); }
                 const message = error instanceof Error ? error.message : String(error);
                 const isUnknown = error instanceof RunwayError && error.isSubmissionUnknown;
-                if (step === 'poll' && error instanceof TransientPollError) throw error;
+                if (step === 'poll' && error instanceof TransientPollError) {
+                    throw new TransientPollError(`${message}${saved ? ` スクリーンショット: ${saved}` : ''}`, { cause: error });
+                }
                 // 完了確認中の接続エラーや読み込み待ちの時間切れは、同じジョブで再試行する
                 if (step === 'poll' && (error instanceof errors.TimeoutError || /page\.(goto|reload): net::ERR_/.test(message))) {
-                    throw new TransientPollError(`Runway の完了状況を取得できませんでした。通信の回復を待って再試行します。${message}`, { cause: error });
+                    throw new TransientPollError(`Runway の完了状況を取得できませんでした。通信の回復を待って再試行します。${message}${saved ? ` スクリーンショット: ${saved}` : ''}`, { cause: error });
                 }
                 throw new RunwayError(step, `Runway の${stepNames[step] ?? step}で失敗しました。${message}`, saved, isUnknown);
             }
