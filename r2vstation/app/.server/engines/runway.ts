@@ -533,6 +533,7 @@ export class RunwayBrowser {
             try {
                 signal.throwIfAborted();
                 await generate.click();
+                await this.requireFeedView(page);
                 // 既存の行が表示済みでも、新しい番号の行が増えるまで受付済みと扱わない
                 await page.locator(`[data-item-index="${lastIndex + 1}"]`).first().waitFor({ timeout: 60000 });
                 const result = await this.resultOnPage(page, job);
@@ -542,6 +543,19 @@ export class RunwayBrowser {
                 throw new RunwayError('submit', `投入できたか確認できません。自動で再投入せず、Runway の履歴を確認してください。${error instanceof Error ? error.message : String(error)}`, undefined, true);
             }
         });
+    }
+
+    /** 結果の行を読めるように、生成画面の表示を一覧にする。
+     * @param page 生成画面
+     */
+    private async requireFeedView(page: Page): Promise<void> {
+        const feed = page.getByRole('button', { name: 'Feed view', exact: true });
+        await feed.waitFor();
+        // 表示の選択は Runway 側に保存されるため、格子が選ばれているときだけ切り替える
+        if (await feed.getAttribute('aria-pressed') !== 'true') {
+            await feed.click();
+            await page.getByRole('button', { name: 'Feed view', exact: true, pressed: true }).waitFor();
+        }
     }
 
     /** 動画の結果を含む一覧の行を取る。CSS のビルド時のクラス名には依存しない。
@@ -632,13 +646,15 @@ export class RunwayBrowser {
         return references;
     }
 
-    /** 小さいサムネイル一覧の末尾へ移動し、画面外も含む最後の行番号を読む。
+    /** 一覧の末尾へ移動し、画面外も含む最後の行番号を読む。
      * @param page 生成画面
      * @returns 結果がなければ -1、それ以外は最後の行番号
      */
     private async lastResultIndex(page: Page): Promise<number> {
-        const list = page.getByTestId('virtuoso-scroller').filter({ has: page.locator('[data-item-index]'), hasNot: page.locator('[data-output-mode]') });
-        if (await list.count() === 0 && await this.resultRows(page).count() > 0) await list.waitFor();
+        await this.requireFeedView(page);
+        let list = page.getByTestId('virtuoso-scroller').filter({ has: page.locator('[data-item-index]'), hasNot: page.locator('[data-output-mode]') });
+        // サムネイル一覧がない画面では、結果一覧から最後の行番号を読む
+        if (await list.count() === 0) list = page.getByTestId('virtuoso-scroller').filter({ has: page.locator('[data-output-mode]') });
         if (await list.count() === 0) return -1;
         // 仮想化された一覧はスクロール後に描き直されるため、描画を待ってから番号を読む
         await list.evaluate(async (node) => {
@@ -676,6 +692,7 @@ export class RunwayBrowser {
             await page.goto(job.sessionUrl, { waitUntil: 'domcontentloaded' });
             await this.requireEditor(page);
         }
+        await this.requireFeedView(page);
         const rows = this.resultRows(page);
         await rows.first().waitFor({ timeout: 15000 });
         const lastIndex = await this.lastResultIndex(page);
@@ -684,13 +701,15 @@ export class RunwayBrowser {
         if (job.resultIndex === undefined && lastIndex !== previousLastIndex + 1) return undefined;
         const resultIndex = job.resultIndex ?? lastIndex;
         if (resultIndex < 0 || resultIndex > lastIndex) return undefined;
-        // フィードは画面外の行を DOM から外すため、記録した行のサムネイルから表示する
+        // フィードは画面外の行を DOM から外すため、記録した行の位置へ移動する
         if (await rows.and(page.locator(`[data-item-index="${resultIndex}"]`)).count() === 0) {
-            const list = page.getByTestId('virtuoso-scroller').filter({ has: page.locator('[data-item-index]'), hasNot: page.locator('[data-output-mode]') });
+            let list = page.getByTestId('virtuoso-scroller').filter({ has: page.locator('[data-item-index]'), hasNot: page.locator('[data-output-mode]') });
+            const hasThumbnails = await list.count() > 0;
+            if (!hasThumbnails) list = page.getByTestId('virtuoso-scroller').filter({ has: page.locator('[data-output-mode]') });
             const rowHeight = Number(await list.locator('[data-item-index]').first().getAttribute('data-known-size'));
             await list.evaluate((node, position) => { node.scrollTop = position; }, resultIndex * rowHeight);
-            const thumbnail = list.locator(`[data-item-index="${resultIndex}"]`).getByRole('button');
-            await thumbnail.click();
+            // サムネイル一覧ではサムネイルを押すと、対応する結果の行が表示される
+            if (hasThumbnails) await list.locator(`[data-item-index="${resultIndex}"]`).getByRole('button').click();
             await rows.and(page.locator(`[data-item-index="${resultIndex}"]`)).waitFor();
         }
         const result = rows.and(page.locator(`[data-item-index="${resultIndex}"]`));
@@ -770,9 +789,11 @@ export class RunwayBrowser {
                 const output = row.locator('[data-output-mode="video"]');
                 const failure = output.getByRole('main').filter({ hasText: /error|failed|rejected|cancelled/i });
                 const unavailable = output.getByText('This generation is no longer available.', { exact: true });
+                // Unlimited の順番待ちの間は、生成中の Cancel も進み具合も出ない
+                const queue = output.getByText('In queue', { exact: true });
                 // 行の表示直後には video 要素がないため、状態を表す要素が現れるまで待つ
                 await output.locator('video[src]').or(output.getByRole('button', { name: 'Cancel', exact: true }))
-                    .or(failure).or(unavailable).first().waitFor({ state: 'attached' });
+                    .or(queue).or(failure).or(unavailable).first().waitFor({ state: 'attached' });
                 const video = row.locator('video[data-in-feed="true"]');
                 if (await video.count() > 0 && await video.first().getAttribute('src')) {
                     // 完了までに一覧の行が変わった場合も、入力を再照合してから動画の ID を固定する
@@ -785,6 +806,7 @@ export class RunwayBrowser {
                 }
                 // 再試行中の表示にも failed が含まれ得るため、処理中の Cancel を先に判定する
                 if (await row.getByRole('button', { name: 'Cancel', exact: true }).count() > 0) return this.readProgress(output);
+                if (await queue.count() > 0) return { status: 'queued' };
                 if (await failure.count() > 0) throw new Error(await failure.innerText());
                 if (await unavailable.count() === 0) break;
                 if (attempt === 1) throw new Error('この生成結果は Runway で取得できなくなっています。Runway の履歴を確認してください。');
