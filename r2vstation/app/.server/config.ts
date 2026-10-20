@@ -18,7 +18,7 @@ export const configSchema = z.object({
     google: z.object({
         apiKey: z.string().default(''), baseUrl: z.string().url().default('https://generativelanguage.googleapis.com'),
     }).prefault({}),
-    runway: z.object({ userDataDir: z.string().default('data/runway-profile'), unlimitedEnabled: z.boolean().default(false) }).prefault({}),
+    runway: z.object({ userDataDir: z.string().default('data/runway-profile') }).prefault({}),
     worker: z.object({ url: z.string().url().default('http://127.0.0.1:10601') }).prefault({}),
     budget: z.object({
         monthlyLimitJpy: z.number().nonnegative().nullable().default(null), defaultUsdJpy: z.number().positive().default(150),

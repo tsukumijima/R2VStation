@@ -4,7 +4,7 @@
     "fal": { "apiKey": "", "baseUrl": "https://queue.fal.run" },
     "openai": { "apiKey": "", "baseUrl": "https://api.openai.com/v1" },
     "google": { "apiKey": "", "baseUrl": "https://generativelanguage.googleapis.com" },
-    "runway": { "userDataDir": "data/runway-profile", "unlimitedEnabled": false },
+    "runway": { "userDataDir": "data/runway-profile" },
     "worker": { "url": "http://127.0.0.1:10601" },
     "budget": { "monthlyLimitJpy": null },
     "cloudflaredPath": "cloudflared"
