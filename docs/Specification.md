@@ -231,6 +231,7 @@ tool は画面の action と同じ操作関数を呼ぶだけで、MCP からの
 |---|---|
 | `list_projects` | 作品の一覧 |
 | `list_sessions` | セッションの一覧 |
+| `create_session` | 動画か画像のセッションを作る。エンジン・参照・プロンプトを最初の下書きとして保存できる |
 | `get_session` | 設定・参照・展開したプロンプト・テイクの取得 |
 | `search_references` | 名前と説明文で参照を探す |
 | `save_prompt_draft` | プロンプトの下書きを保存する |
