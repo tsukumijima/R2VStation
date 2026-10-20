@@ -8,6 +8,7 @@ import { useLoaderData, useNavigate, useSearchParams } from 'react-router';
 import { ListPaneResizeHandle } from '~/components/ListPaneResizeHandle';
 import { MaterialBrowser } from '~/components/MaterialBrowser';
 import { MaterialCompare } from '~/components/MaterialCompare';
+import { MaterialGrid, gridColumnsFor } from '~/components/MaterialGrid';
 import { MATERIAL_DEFAULTS, MATERIAL_TOOLS, MaterialSettings } from '~/components/MaterialSettings';
 import { ScreenHeader } from '~/components/screens/ScreenHeader';
 import { mediaUrl } from '~/components/screens/viewModels';
@@ -27,6 +28,7 @@ import type { MaterialOptionValues, MaterialToolId } from '~/components/Material
 import type { OperationResult } from '~/hooks/useOperation';
 import type { MaterialsLoaderData } from '~/routes/projects.$projectId.materials';
 import type { StoredUploadDestination, UploadDestination } from '~/stores/uploadDestination';
+import type { IEntryListSelectionResult } from '~/utils/EntryListSelection';
 
 
 type MaterialJob = MaterialsLoaderData['jobs'][number];
@@ -86,11 +88,19 @@ export function MaterialsScreen() {
     const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
     const operation = useOperation();
     const uploadOperation = useOperation();
+    const referenceOperation = useOperation();
     const saveUIState = useSaveUIState();
     useRevalidateOnChanges();
 
     const initialPath = searchParams.get('path');
+    // 一覧の選択 (Finder と同じ): 選んだ素材の集合・リード・次の Shift の起点
+    const selectedPaths = useSignal<ReadonlySet<string>>(new Set(initialPath !== null ? [initialPath] : []));
     const selectedPath = useSignal<string | null>(initialPath);
+    const anchorIndex = useSignal<number | null>(null);
+    // 並べて1枚にするときの並び (プレビューの上で並べ替えた順。選択に無いパスは使わない)
+    const gridOrder = useSignal<string[]>([]);
+    // 直前に保存した素材ツールの結果 (参照欄に足せるように、結果の横に出す)
+    const lastSavedPath = useSignal<string | null>(null);
     const selectedJobId = useSignal<string | null>(null);
     const toolByKind = useSignal<{ image: MaterialToolId; video: MaterialToolId }>({ image: 'image-rmbg', video: 'video-rmbg' });
     const optionValues = useSignal<Record<MaterialToolId, MaterialOptionValues>>(structuredClone(MATERIAL_DEFAULTS));
@@ -113,15 +123,36 @@ export function MaterialsScreen() {
         path: material.path,
         name: material.name,
         folder: material.folder,
+        folderName: material.folderName,
+        sessionName: material.sessionName,
         // loader は画像と動画だけを返す (型は文字列なので、ここで2種類に絞る)
         kind: material.kind === 'video' ? 'video' : 'image',
         thumbnailUrl: mediaUrl('thumbnails', material.path),
     }));
     const rootLabels = new Map([[data.project.path, data.project.name], ['Library', 'Library']]);
-    const selected = entries.find(entry => entry.path === selectedPath.value) ?? null;
+    // 1件だけ選んでいるときは、その1件に処理をかける。複数のときは並べて1枚にする
+    const isComposing = selectedPaths.value.size >= 2;
+    const singlePath = selectedPaths.value.size === 1 ? [...selectedPaths.value][0] : null;
+    const selected = entries.find(entry => entry.path === singlePath) ?? null;
+    // 並べる順: 並べ替えた順を先に、まだ並べていない選択は選んだ順で後ろに足す
+    const gridPaths = [
+        ...gridOrder.value.filter(path => selectedPaths.value.has(path)),
+        ...[...selectedPaths.value].filter(path => gridOrder.value.includes(path) === false),
+    ];
+    const gridEntries = gridPaths.map(path => entries.find(entry => entry.path === path)).filter(entry => entry !== undefined);
+    const hasVideoInGrid = gridEntries.some(entry => entry.kind === 'video');
+    // 参照欄に足す先は、この作品で直前に開いていたセッション (なければ足す操作を出さない)
+    // root の loader はセッションを移っても読み直されないので、この画面の loader が返す UI ステートから決める
+    const lastSessionID = data.uiState.lastSessionID;
+    const lastSessionPath = lastSessionID !== null && data.sessions.some(session => session.id === lastSessionID) === true
+        ? `${projectPath}/sessions/${lastSessionID}`
+        : null;
+    // スナックバーのボタンは保存した時点の関数を持ち続けるので、押したときの行き先はこの ref から読む
+    const lastSessionPathRef = useRef(lastSessionPath);
+    lastSessionPathRef.current = lastSessionPath;
     const jobs = data.jobs;
     // 見比べに出すジョブ: 選んだジョブ、なければ選んだ素材の最新のジョブ
-    const shownJob = jobs.find(job => job.id === selectedJobId.value) ?? jobs.find(job => job.input.path === selectedPath.value) ?? null;
+    const shownJob = isComposing === true ? null : jobs.find(job => job.id === selectedJobId.value) ?? jobs.find(job => job.input.path === singlePath) ?? null;
     const tool = selected !== null ? toolByKind.value[selected.kind] : null;
     const toolInfo = MATERIAL_TOOLS.find(item => item.id === tool) ?? null;
     const values = tool !== null ? optionValues.value[tool] : {};
@@ -129,21 +160,37 @@ export function MaterialsScreen() {
         .map(material => /^Library\/Characters\/([^/]+)\//.exec(material.path)?.[1])
         .filter((name): name is string => name !== undefined))];
     const isWorkerOnline = data.worker.isOnline === true;
-    const runBlockedReason = selected === null
+    const runBlockedReason = isComposing === true ? null : selected === null
         ? '左の一覧から、処理する画像か動画を選んでください。'
         : isWorkerOnline === false ? 'Worker を起動すると実行できます。' : null;
 
     /**
-     * 素材を選ぶ (URL のクエリも置き換え、再読み込みしても同じ素材を開く)
+     * 一覧の選択を反映する (1件のときは URL のクエリも置き換え、再読み込みしても同じ素材を開く)
      *
-     * @param entry 選んだ素材
+     * @param result 選択の計算結果
+     * @param shouldOpen スマホで処理の面へ移るときは true
      */
-    const selectEntry = (entry: MaterialEntry) => {
-        selectedPath.value = entry.path;
+    const applySelection = (result: IEntryListSelectionResult, shouldOpen: boolean) => {
+        selectedPaths.value = result.selectedUUIDs;
+        selectedPath.value = result.currentUUID;
+        anchorIndex.value = result.anchorIndex;
         selectedJobId.value = null;
+        lastSavedPath.value = null;
+        const single = result.selectedUUIDs.size === 1 ? [...result.selectedUUIDs][0] : null;
         // 選ぶたびに loader を走らせないよう、URL だけを置き換える
-        window.history.replaceState(window.history.state, '', `${projectPath}/materials?path=${encodeURIComponent(entry.path)}`);
-        mobileTab.value = 'process';
+        window.history.replaceState(window.history.state, '', `${projectPath}/materials${single !== null ? `?path=${encodeURIComponent(single)}` : ''}`);
+        if (shouldOpen === true) {
+            mobileTab.value = 'process';
+        }
+    };
+
+    /**
+     * 1件だけを選んで処理の面を開く (アップロード直後・処理の一覧から)
+     *
+     * @param path 選ぶ素材
+     */
+    const selectOnly = (path: string) => {
+        applySelection({ selectedUUIDs: new Set([path]), currentUUID: path, anchorIndex: null }, true);
     };
 
     /**
@@ -239,8 +286,50 @@ export function MaterialsScreen() {
             return;
         }
         selectedJobId.value = null;
-        const savedPath = result.result.path;
-        void showSnackbar('success', `${basename(savedPath)} を ${savedPath.split('/').slice(0, -1).join('/')} に保存しました。`);
+        announceSaved(result.result.path);
+    });
+
+    /**
+     * 選んだ画像を、いまの並びで1枚に並べて1枚目の隣に保存する
+     */
+    const saveGrid = () => withRunning('composeGrid', async () => {
+        const result = await operation.run<{ path: string; name: string }>({ intent: 'composeGrid', paths: gridPaths });
+        if (isSucceeded(result) === false) {
+            return;
+        }
+        announceSaved(result.result.path);
+    });
+
+    /**
+     * 保存した結果を結果の横に出し、保存先と名前をスナックバーで知らせる (直前のセッションがあれば参照欄に足せる)
+     *
+     * @param savedPath 保存したファイルの、作品の置き場からの相対パス
+     */
+    const announceSaved = (savedPath: string) => {
+        lastSavedPath.value = savedPath;
+        // 保存先は作品の中なら作品のフォルダからのパスで書き、スマホの狭い幅でも読める長さにする
+        const folder = savedPath.split('/').slice(0, -1).join('/');
+        const shownFolder = folder.startsWith(`${data.project.path}/`) === true ? folder.slice(data.project.path.length + 1) : folder;
+        void showSnackbar('success', `${basename(savedPath)} を ${shownFolder} に保存しました。`, lastSessionPath !== null ? {
+            action: { label: '参照欄に追加', icon: 'solar:add-square-linear', onPress: () => appendToSession(savedPath) },
+        } : undefined);
+    };
+
+    /**
+     * 保存した結果を、直前に開いていたセッションの参照欄の末尾に足す
+     *
+     * @param path 足すファイルの、作品の置き場からの相対パス
+     */
+    const appendToSession = (path: string) => withRunning(`append:${path}`, async () => {
+        const target = lastSessionPathRef.current;
+        if (target === null) {
+            return;
+        }
+        const result = await referenceOperation.run<{ name: string }>({ intent: 'appendReferences', paths: [path] }, target);
+        if (isSucceeded(result) === false) {
+            return;
+        }
+        void showSnackbar('success', `${basename(path)} を「${result.result.name}」の参照欄に追加しました。`);
     });
 
     /**
@@ -285,9 +374,7 @@ export function MaterialsScreen() {
         }
         uploadFiles.value = [];
         if (lastPath !== null) {
-            selectedPath.value = lastPath;
-            selectedJobId.value = null;
-            mobileTab.value = 'process';
+            selectOnly(lastPath);
             void showSnackbar('success', `${basename(lastPath)} を ${describeUploadDestination(destination)} に保存しました。続けて処理を選べます。`);
         }
     };
@@ -325,9 +412,28 @@ export function MaterialsScreen() {
         />
     );
 
-    const browser = <MaterialBrowser entries={entries} rootLabels={rootLabels} selectedPath={selectedPath.value} onSelect={selectEntry} />;
+    const browser = (
+        <MaterialBrowser
+            entries={entries}
+            rootLabels={rootLabels}
+            selection={{ selectedUUIDs: selectedPaths.value, currentUUID: selectedPath.value, anchorIndex: anchorIndex.value }}
+            onSelectionChange={applySelection}
+            // スマホは選んだ画像を一覧の下端から並べる面へ送る (PC は右の列にいつも出ている)
+            onCompose={isDesktop === false ? () => {
+                mobileTab.value = 'process';
+            } : undefined}
+        />
+    );
 
-    const compare = (
+    // 画像を2枚以上選んだら、見比べの代わりに並べた結果のプレビューを出す
+    const compare = isComposing === true && hasVideoInGrid === false ? (
+        <MaterialGrid
+            items={gridEntries.map(entry => ({ path: entry.path, name: entry.name, url: mediaUrl('files', entry.path) }))}
+            onReorder={(paths) => {
+                gridOrder.value = paths;
+            }}
+        />
+    ) : (
         <MaterialCompare
             input={selected !== null ? { name: selected.name, url: mediaUrl('files', selected.path), kind: selected.kind } : null}
             resultState={shownJob !== null ? shownJob.worker : null}
@@ -338,8 +444,8 @@ export function MaterialsScreen() {
 
     const controls = (
         <div className={styles['material-controls']}>
-            {/* Worker が起動していないときは、何をすれば使えるかを先に出す */}
-            {isWorkerOnline === false && (
+            {/* Worker が起動していないときは、何をすれば使えるかを先に出す (並べて1枚には Worker を使わないので出さない) */}
+            {isWorkerOnline === false && isComposing === false && (
                 <div className={styles['worker-offline']} role="status">
                     <p className="flex items-center gap-1.5 font-bold">
                         <Icon icon="solar:danger-triangle-linear" width="18" />
@@ -456,6 +562,57 @@ export function MaterialsScreen() {
                     </Button>
                 </section>
             )}
+            {/* 2件以上を選んだら、並べて1枚にする */}
+            {isComposing === true && (
+                <section className={styles['material-controls__section']}>
+                    <p className="font-bold">並べて1枚に</p>
+                    {hasVideoInGrid === true ? (
+                        <p className={styles['material-controls__blocked']}>並べて1枚にできるのは画像だけです。動画を選択から外すと並べられます。</p>
+                    ) : (
+                        <p className={styles['material-controls__description']}>
+                            選んだ {gridEntries.length} 枚を {gridColumnsFor(gridEntries.length)} 列に並べ、余白は黒で埋めます。
+                            {isDesktop === true ? 'プレビューの画像をドラッグすると並びを直せます。' : 'プレビューの画像を長押しして動かすと並びを直せます。'}
+                            保存すると、左上の画像の隣に置きます。
+                        </p>
+                    )}
+                    <Button
+                        color="primary"
+                        className="font-bold"
+                        isDisabled={hasVideoInGrid === true}
+                        isLoading={runningAction.value === 'composeGrid'}
+                        startContent={runningAction.value !== 'composeGrid' ? <Icon icon="solar:widget-4-linear" width="20" /> : undefined}
+                        onPress={() => void saveGrid()}
+                    >
+                        並べて保存
+                    </Button>
+                </section>
+            )}
+
+            {/* 保存した結果は、そのまま直前のセッションの参照欄に足せる */}
+            {lastSavedPath.value !== null && (
+                <section className={`${styles['material-controls__section']} ${styles['job-actions']}`}>
+                    <div className="flex items-center gap-2">
+                        <img src={mediaUrl('thumbnails', lastSavedPath.value)} alt="" className={styles['job-row__thumbnail']} />
+                        <p className="min-w-0 flex-1 text-sm leading-[1.6]">
+                            <span className="block text-xs text-app-light">保存しました</span>
+                            <span className="block truncate font-bold">{basename(lastSavedPath.value)}</span>
+                        </p>
+                    </div>
+                    {lastSessionPath !== null && (
+                        <Button
+                            size="sm"
+                            variant="flat"
+                            color="primary"
+                            isLoading={runningAction.value === `append:${lastSavedPath.value}`}
+                            startContent={runningAction.value !== `append:${lastSavedPath.value}` ? <Icon icon="solar:add-square-linear" width="18" /> : undefined}
+                            onPress={() => lastSavedPath.value !== null && void appendToSession(lastSavedPath.value)}
+                        >
+                            参照欄に追加
+                        </Button>
+                    )}
+                </section>
+            )}
+
             {runBlockedReason !== null && <p className={styles['material-controls__blocked']}>{runBlockedReason}</p>}
 
             {/* 見比べている結果の操作 (保存・破棄・取り消し) */}
@@ -488,9 +645,8 @@ export function MaterialsScreen() {
                                 type="button"
                                 className={[styles['job-row'], job.id === shownJob?.id ? styles['job-row--current'] : ''].join(' ')}
                                 onClick={() => {
+                                    selectOnly(job.input.path);
                                     selectedJobId.value = job.id;
-                                    selectedPath.value = job.input.path;
-                                    mobileTab.value = 'process';
                                 }}
                             >
                                 <img src={mediaUrl('thumbnails', job.input.path)} alt="" loading="lazy" className={styles['job-row__thumbnail']} />

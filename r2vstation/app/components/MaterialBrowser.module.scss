@@ -21,6 +21,24 @@
         outline: none;
     }
 
+    &__selection {
+        display: flex;
+        align-items: center;
+        flex-shrink: 0;
+        gap: 8px;
+        padding: 8px 10px;
+        border-top: 1px solid rgb(var(--color-border));
+        background: rgb(var(--background-normal));
+    }
+
+    &__selection-count {
+        flex: 1 1 auto;
+        min-width: 0;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        white-space: nowrap;
+    }
+
     &__empty {
         padding: 10px 8px;
         color: rgb(var(--text-placeholder));
@@ -84,18 +102,25 @@
     border-left: 3px solid transparent;
     border-radius: 6px;
     cursor: pointer;
+    // スマホの長押しは選択に使うので、文字の選択と画像のメニューを出さない
+    user-select: none;
+    -webkit-touch-callout: none;
 
     &:hover {
         background: hsl(var(--color-entry-current) / 0.26);
     }
 
-    &--current {
-        border-left-color: rgb(var(--color-primary));
+    &--selected {
         background: hsl(var(--color-entry-current));
 
         &:hover {
             background: hsl(var(--color-entry-current));
         }
+    }
+
+    // 選択のうち、キーボードの先端 (入力として見比べに出す1件) に印を付ける
+    &--current {
+        border-left-color: rgb(var(--color-primary));
     }
 
     &__thumbnail {

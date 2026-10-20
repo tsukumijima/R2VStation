@@ -1,0 +1,95 @@
+// 入力と結果の見比べの枠と同じ見た目の枠に、見出しと格子のプレビューを入れる
+.material-grid {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    margin: 8px;
+    overflow: hidden;
+    border: 1px solid rgb(var(--color-border));
+    border-radius: 8px;
+
+    &__header {
+        display: flex;
+        align-items: center;
+        flex-shrink: 0;
+        gap: 6px;
+        min-height: 36px;
+        padding: 4px 8px;
+        border-bottom: 1px solid rgb(var(--color-border));
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        font-weight: 700;
+        white-space: nowrap;
+    }
+
+    &__meta {
+        min-width: 0;
+        overflow: hidden;
+        color: rgb(var(--text-placeholder));
+        font-weight: 400;
+        text-overflow: ellipsis;
+    }
+
+    // 格子の比率を保ったまま枠に収めるため、枠の幅と高さの両方を基準にする (コンテナークエリの単位を使う)
+    &__stage {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex: 1 1 auto;
+        min-height: 160px;
+        padding: 8px;
+        container-type: size;
+    }
+
+    &__sheet {
+        display: grid;
+        grid-auto-rows: minmax(0, 1fr);
+        max-height: 100%;
+        background: #000;
+    }
+}
+
+.grid-cell {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    min-height: 0;
+    background: #000;
+    cursor: grab;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-touch-callout: none;
+
+    // 保存する画像には線を入れないが、プレビューではマスの境目が分かるように内側へ細い線を引く
+    &::after {
+        position: absolute;
+        inset: 0;
+        box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12);
+        content: '';
+        pointer-events: none;
+    }
+
+    &:hover::after,
+    &:focus-visible::after {
+        box-shadow: inset 0 0 0 2px rgb(var(--color-primary));
+    }
+
+    &--dragging {
+        z-index: 1;
+        opacity: 0.85;
+        cursor: grabbing;
+
+        &::after {
+            box-shadow: inset 0 0 0 2px rgb(var(--color-primary));
+        }
+    }
+
+    &__image {
+        object-fit: contain;
+        pointer-events: none;
+    }
+}
