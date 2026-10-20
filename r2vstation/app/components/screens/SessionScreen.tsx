@@ -241,26 +241,29 @@ function ProjectHome({ missingFolders, hasSessions, onCreateSession, onCreateMis
         <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
             <Icon icon="solar:clapperboard-play-linear" width="48" className="text-app-light" />
             <p className="text-sm leading-[1.6] text-app-light">
-                {hasSessions === true ? '左の一覧からセッションを開くか、新しいセッションを作ります。' : 'まだセッションがありません。新しいセッションを作ると、参照を並べてプロンプトを書けます。'}
+                {hasSessions === true ? '左の一覧からセッションを開くか、新しく作ります。' : 'まだセッションがありません。作ると、参照を並べてプロンプトを書けます。'}
             </p>
+            {/* 左の一覧の作成のボタンと同じ名前・アイコン・見た目にそろえる */}
             <div className="flex flex-wrap justify-center gap-2">
                 <Button
                     color="primary"
+                    variant="flat"
                     isLoading={creatingKind.value === 'video'}
                     isDisabled={creatingKind.value === 'image'}
-                    startContent={creatingKind.value !== 'video' ? <Icon icon="solar:add-circle-linear" width="20" /> : undefined}
+                    startContent={creatingKind.value !== 'video' ? <Icon icon="solar:videocamera-add-linear" width="20" /> : undefined}
                     onPress={() => void create('video')}
                 >
-                    新しいセッションを作る
+                    動画を作る
                 </Button>
                 <Button
+                    color="primary"
                     variant="flat"
                     isLoading={creatingKind.value === 'image'}
                     isDisabled={creatingKind.value === 'video'}
                     startContent={creatingKind.value !== 'image' ? <Icon icon="solar:gallery-add-linear" width="20" /> : undefined}
                     onPress={() => void create('image')}
                 >
-                    画像のセッションを作る
+                    画像を作る
                 </Button>
             </div>
             {/* 型に合っていない作品フォルダは、移動や改名をせず、足りないフォルダの作成だけを提案する */}
