@@ -80,16 +80,16 @@ export function capabilities(engine: Pick<EngineSettings, 'engineId' | 'model'>)
 export function selectNextTakes<T extends Pick<Take, 'engine'>>(queued: readonly T[], running: readonly T[]): T[] {
     const selected = queued.filter((take) => take.engine && take.engine.engineId !== 'runway-unlimited');
     const unlimited = queued.filter((take) => take.engine?.engineId === 'runway-unlimited');
-    // 画像の組は同時に1件だけ進め、動画の既存の2枠とは分けて数える
-    if (!running.some((take) => take.engine?.engineId === 'runway-unlimited' && isImageEngine(take.engine))) {
+    const active = running.filter((take) => take.engine?.engineId === 'runway-unlimited');
+    // 画像の組は同時に1件とし、動画と合わせて Unlimited の2枠に収める
+    if (active.length < 2 && !active.some((take) => take.engine && isImageEngine(take.engine))) {
         const image = unlimited.find((take) => take.engine && isImageEngine(take.engine));
-        if (image) selected.push(image);
+        if (image) { selected.push(image); active.push(image); }
     }
-    const active = running.filter((take) => take.engine?.engineId === 'runway-unlimited' && !isImageEngine(take.engine));
     const waiting = unlimited.filter((take) => take.engine && !isImageEngine(take.engine));
-    // 空きが2枠あれば、待ち行列の先頭が 2.0 でも 2.5 から開始する
+    // 動画が生成中でなければ、待ち行列の先頭が 2.0 でも 2.5 から開始する
     const draftModel = waiting.find((take) => take.engine?.model === 'seedance-2.5');
-    if (active.length === 0 && draftModel) { selected.push(draftModel); active.push(draftModel); }
+    if (active.length < 2 && !active.some((take) => take.engine && !isImageEngine(take.engine)) && draftModel) { selected.push(draftModel); active.push(draftModel); }
     // 2.5 が待っている間に 2.0 を単独で追加すると、2.5 がいつまでも開始できない
     if (draftModel && !active.some((take) => take.engine?.model === 'seedance-2.5')) return selected;
     for (const take of waiting) {

@@ -21,8 +21,8 @@ try {
     await context.route('**/*', async (route) => {
         const url = new URL(route.request().url());
         if (url.pathname.startsWith('/download/')) { await route.fulfill({ contentType: 'image/png', headers: { 'Content-Disposition': 'attachment; filename="output.png"' }, body: image }); return; }
-        if (url.pathname.startsWith('/images/')) { await route.fulfill({ contentType: 'image/png', body: image }); return; }
-        await route.fulfill({ contentType: 'text/html', body: '<div contenteditable="true" role="textbox" aria-label="Text Prompt Input"></div><button id="generate">Generate</button><div data-testid="virtuoso-scroller"></div><main id="results"></main>' });
+        if (url.hostname === 'img.runwayml.com' || url.pathname.startsWith('/images/')) { await route.fulfill({ contentType: 'image/png', body: image }); return; }
+        await route.fulfill({ contentType: 'text/html', body: '<div contenteditable="true" role="textbox" aria-label="Text Prompt Input"></div><button id="generate">Generate</button><button aria-label="Feed view" aria-pressed="true"></button><div data-testid="virtuoso-scroller"></div><main id="results"></main>' });
     });
     const page = await context.newPage();
     await page.goto('https://example.test/?sessionId=images');
@@ -40,11 +40,18 @@ try {
                 const toolbar = document.createElement('div'); toolbar.setAttribute('role', 'toolbar');
                 const name = document.createElement('span'); name.textContent = label; toolbar.append(name);
                 const reuse = document.createElement('button'); reuse.innerHTML = '<svg class="lucide-refresh-cw"></svg>';
+                // Lite の実画面にはラベルがなく、ほかのモデルには名前が付いている
+                if (label !== 'Nano Banana 2 Lite') reuse.setAttribute('aria-label', 'Reuse settings');
                 reuse.onclick = () => { document.querySelector('[role="textbox"]').textContent = prompt; };
-                toolbar.append(reuse); output.append(toolbar);
+                // モデルによって再利用ボタンは最初のツールバーの外に置かれる
+                if (label === 'Nano Banana 2 Lite') toolbar.append(reuse);
+                else output.append(reuse);
+                output.append(toolbar);
                 for (let number = 0; number < count; number++) {
                     const card = document.createElement('div');
-                    const img = document.createElement('img'); img.src = `/images/${index}-${number}.png`; img.setAttribute('role', 'button'); img.setAttribute('aria-roledescription', 'draggable'); card.append(img);
+                    // 実画面と同じ Base64 URL 形式のプロキシを使い、署名の変更に影響されず元の画像を照合する
+                    const source = btoa(`https://example.test/images/${index}-${number}.png?token=???`).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+                    const img = document.createElement('img'); img.src = `https://img.runwayml.com/unsafe/xl/${source}.jpg`; img.setAttribute('role', 'button'); img.setAttribute('aria-roledescription', 'draggable'); card.append(img);
                     const download = document.createElement('button'); download.innerHTML = '<svg class="lucide-download"></svg>';
                     download.onclick = () => { const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([Uint8Array.from(atob(png), (character) => character.charCodeAt(0))], { type: 'image/png' })); link.download = 'output.png'; link.click(); };
                     card.append(download); output.append(card);
@@ -78,12 +85,28 @@ try {
             }
         }
     }
-    // 別の画像に差し替わった行は、保存した出力パスとの不一致として停止する
     const last = results.at(-1);
-    await page.locator(`#results > [data-item-index="${last.resultIndex}"] img`).first().evaluate((node) => { node.src = '/images/different.png'; });
+    // 結果行の再描画中はモデル名だけ先に現れるため、画像が戻るまで照合を待つ
+    await page.locator(`#results > [data-item-index="${last.resultIndex}"]`).evaluate((row) => {
+        const images = Array.from(row.querySelectorAll('img')).map((image) => ({ image, parent: image.parentElement }));
+        for (const { image } of images) image.remove();
+        setTimeout(() => { for (const { image, parent } of images) parent.append(image); }, 1500);
+    });
     const records = await import('node:fs/promises');
     const jobs = await records.readdir(path.join(directory, 'runway/jobs'));
     const target = (await Promise.all(jobs.map(async (name) => ({ name, data: JSON.parse(await readFile(path.join(directory, 'runway/jobs', name), 'utf8')) })))).find((entry) => entry.data.resultIndex === last.resultIndex);
+    assert.equal((await runway.poll(target.name.replace('.json', ''), signal)).status, 'succeeded');
+    // 開き直した直後の待機表示が完成結果に置き換わったら、同じ確認で受付を照合する
+    await page.locator(`#results > [data-item-index="${last.resultIndex}"]`).evaluate((row) => {
+        const original = row.firstElementChild;
+        const pending = document.createElement('div'); pending.dataset.outputMode = 'image';
+        pending.innerHTML = '<div data-image-placeholder>In queue</div>';
+        row.replaceChildren(pending);
+        setTimeout(() => { row.replaceChildren(original); }, 1500);
+    });
+    assert.ok(await runway.resultOnPage(page, { ...target.data, state: 'attempted' }));
+    // 別の画像に差し替わった行は、保存した出力パスとの不一致として停止する
+    await page.locator(`#results > [data-item-index="${last.resultIndex}"] img`).first().evaluate((node) => { node.src = '/images/different.png'; });
     await assert.rejects(runway.poll(target.name.replace('.json', ''), signal), /画像の ID が一致/);
     delete target.data.resultImagePaths;
     await writeFile(path.join(directory, 'runway/jobs', target.name), JSON.stringify(target.data));

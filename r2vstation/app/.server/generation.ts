@@ -33,6 +33,7 @@ export class GenerationRunner {
     private materialTick?: Promise<void>;
     private readonly pollRetryAt = new Map<string, number>();
     private readonly pollFailures = new Map<string, number>();
+    private readonly preparationFailures = new Map<string, number>();
     private readonly tileFailures = new Map<string, { identity: string; attempts: number; retryAt: number }>();
 
     /**
@@ -64,6 +65,17 @@ export class GenerationRunner {
                         continue;
                     }
                 } catch (error) {
+                    // Runway のクリック前の記録が残っている場合は、受付の照合を待たず準備から再開する
+                    if (error instanceof RunwayError && error.step === 'ready' && !error.isSubmissionUnknown) {
+                        await this.operations.changeSession(entry.projectID, entry.sessionID, (session) => {
+                            const take = session.takes.find((item) => item.id === entry.take.id)!;
+                            for (const member of generationGroup(session, take)) {
+                                member.status = 'queued';
+                                if (member.job) delete member.job.error;
+                            }
+                        });
+                        continue;
+                    }
                     console.error('Submission recovery failed', error);
                     if (error instanceof RunwayError) recoveryError = error;
                 }
@@ -110,9 +122,11 @@ export class GenerationRunner {
         }
         // 受付不明の投入も枠を使っている可能性があるため、次の投入の判定には含める
         const active = entries.filter(({ take }) => ['submitting', 'generating'].includes(take.status));
-        const running = active.filter(({ take }) => take.job?.error?.step !== 'submit-unknown');
+        const running = active.filter(({ take }) => take.job?.error?.step !== 'submit-unknown' || take.engine?.engineId.startsWith('runway-'));
         const queued = entries.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? ''));
-        const selected = selectNextTakes(queued.map(({ take }) => take), active.map(({ take }) => take));
+        // 画像モデルごとの枠待ちで、投入できる別の画像モデルまで止めない
+        const available = queued.filter(({ take }) => take.engine?.engineId !== 'runway-unlimited' || !isImageEngine(take.engine) || Date.now() >= (this.pollRetryAt.get(take.id) ?? 0));
+        const selected = selectNextTakes(available.map(({ take }) => take), active.map(({ take }) => take));
         // 作品ごとの読み書きに時間差があっても、2.5 の受付前に 2.0 の画面操作を始めない
         const isStartingUnlimited25 = active.some(({ take }) => take.engine?.engineId === 'runway-unlimited' && take.engine.model === 'seedance-2.5' && take.status === 'submitting') ||
             selected.some((take) => take.engine?.engineId === 'runway-unlimited' && take.engine.model === 'seedance-2.5');
@@ -232,11 +246,26 @@ export class GenerationRunner {
                     for (const member of generationGroup(data, target)) member.job = { ...member.job, submittedAt, engineStatus: 'running' };
                 });
                 const result = await adapter.submit(take, references, draftTaskID, signal, project ? { ...project, sessionID: entry.sessionID } : undefined);
+                this.preparationFailures.delete(take.id);
                 if (!isSynchronous) submittedAt = new Date().toISOString();
                 const updated = await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
                     target.status = 'generating';
                     target.job = { engineJobId: result.engineJobId, submittedAt };
+                    for (const member of generationGroup(data, target)) { member.status = target.status; member.job = target.job; }
+                });
+                take = updated.takes.find((item) => item.id === take.id)!;
+            }
+            // 受付が未確定の Runway は再送せず、同じセッションの入力を照合して完了待ちへ戻す
+            if (take.status === 'submitting' && !take.job?.engineJobId && adapter.recoverSubmission) {
+                step = 'reconcile';
+                const recovered = await adapter.recoverSubmission(take.id, signal);
+                if (!recovered) { this.pollRetryAt.set(take.id, Date.now() + 30000); return; }
+                const updated = await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
+                    const target = data.takes.find((item) => item.id === take.id)!;
+                    target.status = 'generating';
+                    target.job = { ...target.job, engineJobId: recovered.engineJobId };
+                    delete target.job.error;
                     for (const member of generationGroup(data, target)) { member.status = target.status; member.job = target.job; }
                 });
                 take = updated.takes.find((item) => item.id === take.id)!;
@@ -253,12 +282,16 @@ export class GenerationRunner {
                 if (result.status !== 'succeeded') {
                     // 値が変わったときだけ保存し、待ち順やパーセンテージが表示から消えた場合も正本へ反映する
                     const engineStatus = result.status;
-                    if (take.job?.engineStatus !== engineStatus || take.job?.queuePosition !== result.queuePosition || take.job?.progress !== result.progress) {
+                    if (take.job?.engineStatus !== engineStatus || take.job?.queuePosition !== result.queuePosition || take.job?.progress !== result.progress || take.job?.error?.step === 'poll') {
                         const updated = await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                             const target = data.takes.find((item) => item.id === take.id)!;
                             if (target.status !== 'generating' || !target.job || target.job.engineJobId !== engineJobID) return false;
-                            if (target.job.engineStatus === engineStatus && target.job.queuePosition === result.queuePosition && target.job.progress === result.progress) return false;
-                            for (const member of generationGroup(data, target)) member.job = { ...member.job, engineStatus, queuePosition: result.queuePosition, progress: result.progress };
+                            if (target.job.engineStatus === engineStatus && target.job.queuePosition === result.queuePosition && target.job.progress === result.progress && target.job.error?.step !== 'poll') return false;
+                            for (const member of generationGroup(data, target)) {
+                                member.job = { ...member.job, engineStatus, queuePosition: result.queuePosition, progress: result.progress };
+                                // 状態の取得に成功したら、その工程の一時的なエラーも解消済みにする
+                                if (member.job.error?.step === 'poll') delete member.job.error;
+                            }
                         });
                         take = updated.takes.find((item) => item.id === take.id)!;
                     }
@@ -268,6 +301,8 @@ export class GenerationRunner {
                 await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
                     target.job = { ...target.job, completedAt: target.job?.completedAt ?? new Date().toISOString() };
+                    // 再確認で直接完成した場合も、完了確認のエラーを解消済みにする
+                    if (target.job.error?.step === 'poll') delete target.job.error;
                     if (target.cost && result.tokens !== undefined) {
                         target.cost.tokens = result.tokens;
                         target.cost.usd = result.tokens / 1_000_000 * modelarkTokenPrice(target.engine!, (target.cost.referenceVideoSeconds ?? 0) > 0);
@@ -343,22 +378,40 @@ export class GenerationRunner {
                 break;
             }
         } catch (error) {
-            // 終了のための中断は失敗へ変えず、次の起動で generating から再開する
+            // 終了のための中断は失敗へ変えず、次の起動で未完了の処理を再開する
             if (!signal.aborted) {
                 await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
-                    const isUnknownSubmission = error instanceof SubmissionUnknownError || (error instanceof RunwayError && error.isSubmissionUnknown);
+                    // 生成ボタンを押す前の枠待ちは元の順番へ戻し、Runway 側の枠が空いてから投入する
+                    if (error instanceof RunwayError && error.step === 'capacity') {
+                        this.preparationFailures.delete(take.id);
+                        for (const member of generationGroup(data, target)) {
+                            member.status = 'queued';
+                            if (member.job) delete member.job.error;
+                        }
+                        this.pollRetryAt.set(take.id, Date.now() + 30000);
+                        return;
+                    }
+                    // 生成ボタンの操作に入る前の失敗だけを元の順番へ戻し、投入済みの可能性がある処理は再送しない
+                    const isPreparationFailure = ['submit', 'reconcile'].includes(step) && error instanceof RunwayError && !error.isSubmissionUnknown &&
+                        ['browser', 'login', 'session', 'model', 'mode', 'settings', 'references', 'prompt', 'ready'].includes(error.step);
+                    const isUnknownSubmission = !isPreparationFailure && (step === 'reconcile' || error instanceof SubmissionUnknownError || (error instanceof RunwayError && error.isSubmissionUnknown));
+                    const preparationAttempts = isPreparationFailure ? (this.preparationFailures.get(take.id) ?? 0) + 1 : 0;
+                    const shouldRetryPreparation = preparationAttempts > 0 && preparationAttempts < 10;
+                    // 枠待ちとは区別し、同じテイクの準備が連続10回失敗したら理由と画面を残して止める
+                    if (shouldRetryPreparation) this.preparationFailures.set(take.id, preparationAttempts);
+                    else this.preparationFailures.delete(take.id);
                     const attempts = step === 'poll' && error instanceof TransientPollError ? (this.pollFailures.get(take.id) ?? 0) + 1 : 0;
                     const isTransientPoll = attempts > 0 && attempts < 10;
                     // 同じテイクの確認が連続10回失敗したら、最後の理由を残して失敗にする
                     if (isTransientPoll) this.pollFailures.set(take.id, attempts);
                     else { this.pollFailures.delete(take.id); this.pollRetryAt.delete(take.id); }
-                    // 一時的な状態確認の失敗だけを再試行し、恒久的な失敗は理由と予算計上を保持して止める
-                    if (isTransientPoll) this.pollRetryAt.set(take.id, Date.now() + 30000);
-                    target.status = isUnknownSubmission ? 'submitting' : isTransientPoll ? 'generating' : 'failed';
+                    // 準備と完了確認の再試行、受付不明の照合は間隔を空けて行う
+                    if (isTransientPoll || isUnknownSubmission || shouldRetryPreparation) this.pollRetryAt.set(take.id, Date.now() + 30000);
+                    target.status = isUnknownSubmission ? 'submitting' : isTransientPoll ? 'generating' : shouldRetryPreparation ? 'queued' : 'failed';
                     target.job = { ...target.job, error: {
                         step: isUnknownSubmission ? 'submit-unknown' : error instanceof RunwayError ? error.step : step,
-                        message: error instanceof Error ? error.message : String(error),
+                        message: `${preparationAttempts === 10 ? '投入前の準備に連続10回失敗しました。' : ''}${error instanceof Error ? error.message : String(error)}`,
                         screenshot: error instanceof RunwayError ? error.screenshot : undefined,
                     } };
                     const status = target.status;

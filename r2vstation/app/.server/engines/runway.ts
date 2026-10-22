@@ -23,6 +23,7 @@ const stepNames: Record<string, string> = {
     browser: 'ブラウザの起動', login: 'ログインの確認', session: 'セッションの準備', model: 'モデルの選択',
     mode: '生成モードの選択', settings: '設定の指定', references: '参照の追加', prompt: 'プロンプトの入力',
     ready: '投入前の確認', submit: '投入', reconcile: '受付結果の照合', poll: '完了の確認', download: 'ダウンロード',
+    capacity: '生成枠の確認',
 };
 const assetSchema = z.object({
     identity: identitySchema, name: z.string(), assetID: z.string().uuid().optional(), folderUrl: z.string().url().optional(),
@@ -101,6 +102,16 @@ export class RunwayBrowser {
                 if (!this.page || this.page.isClosed()) this.page = await this.context.newPage();
                 return await operation(this.page, (value) => { step = value; signal.throwIfAborted(); });
             } catch (error) {
+                // 時間切れになったページ移動は裏で続くため、次の操作中に別画面へ移らないよう終了させる
+                if (error instanceof errors.TimeoutError && error.message.startsWith('page.goto:') && this.page && !this.page.isClosed()) {
+                    try {
+                        const browserSession = await this.page.context().newCDPSession(this.page);
+                        try { await browserSession.send('Page.stopLoading'); }
+                        finally { await browserSession.detach(); }
+                    } catch (stopError) { console.error('Runway navigation stop failed', stopError); }
+                }
+                // 生成枠の待機は正常な状態なので、エラー画像を作らず待ち行列へ返す
+                if (step === 'capacity') throw new RunwayError(step, error instanceof Error ? error.message : String(error));
                 // DOM の変更やログイン切れを、失敗した工程と実画面で追えるようにする
                 const screenshot = path.join(this.directory, 'errors', `${Date.now()}-${step}.png`);
                 let saved: string | undefined;
@@ -383,10 +394,21 @@ export class RunwayBrowser {
         // 保存したセッションが削除されていたら、空の画面から別のセッションを作らず確認を求める
         if (sessionUrl) {
             const expectedID = new URL(sessionUrl).searchParams.get('sessionId');
+            // 入力欄はセッションの情報より先に現れるため、タイトルの読み込みも待つ
+            await page.getByTestId('session-title-with-session').waitFor();
             if (new URL(page.url()).searchParams.get('sessionId') !== expectedID || await page.getByTestId('session-title-with-session').count() !== 1) {
                 throw new Error('対応する Runway のセッションを開けません。Runway 側で削除されていないか確認してください。');
             }
         }
+        // 新規セッションは名前の確定で保存され、入力欄が作り直されるため、設定と参照は保存後に入れる
+        const title = page.getByTestId('session-title-with-session').or(page.getByTestId('session-title-without-session'));
+        await title.getByRole('button').first().click();
+        const name = title.getByRole('textbox');
+        await name.fill(`${project.name} / ${session.name}`);
+        await name.press('Enter');
+        await page.waitForURL((current) => current.searchParams.has('sessionId'), { timeout: 30000 });
+        await page.getByTestId('session-title-with-session').waitFor();
+        await this.requireEditor(page);
         setStep('model');
         await page.getByRole('radiogroup', { name: 'Output mode', exact: true }).getByRole('radio', { name: isImage ? 'Image' : 'Video', exact: true }).press('Space');
         const modelControl = isImage ? 'Image models' : 'Video models';
@@ -459,11 +481,6 @@ export class RunwayBrowser {
         };
         await this.saveJob(take.id, job);
         await this.operations.changeSession(project.id, project.sessionID, (data) => { data.runway = { ...data.runway, sessionUrl: job.sessionUrl }; });
-        const title = page.getByTestId('session-title-with-session');
-        await title.getByRole('button').first().click();
-        const name = title.getByRole('textbox');
-        await name.fill(`${project.name} / ${session.name}`);
-        await name.press('Enter');
         setStep('ready');
         if (isImage && (await page.getByRole('button', { name: 'Number of images', exact: true }).innerText()).trim() !== String(engine.imageCount ?? 1)) throw new Error('Runway の画像枚数が指定値と一致しません。');
         if (!isImage && (await page.getByRole('button', { name: 'Duration', exact: true }).innerText()).trim() !== `${engine.duration}s`) throw new Error('Runway の尺が指定値と一致しません。');
@@ -522,6 +539,17 @@ export class RunwayBrowser {
             const lastIndex = await this.lastResultIndex(page);
             job.previousIndexes = Array.from({ length: lastIndex + 1 }, (_, index) => index);
             const generate = page.getByRole('button', { name: 'Generate', exact: true });
+            // Runway 側で生成枠の待機が必要と表示されたら、クリックせず待ち行列へ返す
+            if (take.engine?.engineId === 'runway-unlimited' && await generate.getAttribute('data-soft-disabled') === 'true') {
+                await generate.focus();
+                const limited = page.getByRole('tooltip').filter({ hasText: 'Please wait, or switch to' });
+                try { await limited.waitFor({ timeout: 1500 }); }
+                catch (error) { if (!(error instanceof errors.TimeoutError)) throw error; }
+                if (await limited.isVisible()) {
+                    setStep('capacity');
+                    throw new Error('Runway Unlimited の生成枠が空くまで、投入前の待ち行列で待機します。');
+                }
+            }
             if (await generate.isDisabled() || await generate.getAttribute('data-soft-disabled') === 'true') throw new Error('Runway の生成ボタンを押せません。Runway 側の処理状況と入力を確認してください。');
             setStep('submit');
             // クリックより先に記録し、応答やプロセスを失っても二重投入を防ぐ
@@ -583,13 +611,16 @@ export class RunwayBrowser {
      * @returns 署名付き URL の有効期限に依存しない参照の対応
      */
     private async readReferenceMedia(page: Page): Promise<{ label: string; mediaPath: string }[]> {
-        const references = await page.getByRole('button', { name: /^Remove (Image|Video|Audio) \d+$/ }).evaluateAll((buttons) => buttons.map((button) => {
+        const items = await page.getByRole('button', { name: /^Remove (Image|Video|Audio) \d+$/ }).evaluateAll((buttons) => buttons.map((button) => {
             const media = button.parentElement!.querySelector<HTMLImageElement | HTMLVideoElement | HTMLAudioElement>('img,video,audio');
-            let url = media?.src ? new URL(media.src) : undefined;
-            // Runway の画像プロキシは元の URL を Base64 で含むため、元ファイルのパスで比較する
-            if (url?.hostname === 'img.runwayml.com') url = new URL(atob(url.pathname.split('/m/')[1].replace(/\.[a-z]+$/, '')));
-            return { label: `@${button.getAttribute('aria-label')!.replace('Remove ', '')}`, mediaPath: url?.pathname };
+            return { label: `@${button.getAttribute('aria-label')!.replace('Remove ', '')}`, src: media?.src };
         }));
+        const references = items.map((item) => {
+            let url = item.src ? new URL(item.src) : undefined;
+            // 画像プロキシの末尾には元の URL が Base64 URL 形式で入るため、署名を除いたパスで比較する
+            if (url?.hostname === 'img.runwayml.com') url = new URL(Buffer.from(url.pathname.split('/').at(-1)!.replace(/\.[a-z]+$/, ''), 'base64url').toString());
+            return { label: item.label, mediaPath: url?.pathname };
+        });
         // 音声の一覧にはアイコンしかないため、プレビューの audio 要素から配信元を読む
         for (const reference of references) {
             if (reference.mediaPath) continue;
@@ -651,6 +682,9 @@ export class RunwayBrowser {
      * @returns 結果がなければ -1、それ以外は最後の行番号
      */
     private async lastResultIndex(page: Page): Promise<number> {
+        await this.requireEditor(page);
+        // 結果がない新規セッションには一覧自体がなく、投入前の行番号は -1 になる
+        if (await page.getByTestId('virtuoso-scroller').count() === 0 && await page.locator('[data-item-index]').count() === 0) return -1;
         await this.requireFeedView(page);
         let list = page.getByTestId('virtuoso-scroller').filter({ has: page.locator('[data-item-index]'), hasNot: page.locator('[data-output-mode]') });
         // サムネイル一覧がない画面では、結果一覧から最後の行番号を読む
@@ -713,13 +747,20 @@ export class RunwayBrowser {
             await rows.and(page.locator(`[data-item-index="${resultIndex}"]`)).waitFor();
         }
         const result = rows.and(page.locator(`[data-item-index="${resultIndex}"]`));
-        if (job.expectedModel) await result.getByText(job.expectedModel, { exact: true }).waitFor();
+        // 結果の情報が読み込まれるまで待ち、記録したモデルと照合する
+        if (job.expectedModel) {
+            try { await result.getByText(job.expectedModel, { exact: true }).waitFor(); }
+            catch (error) {
+                // 開き直した直後の待機表示が更新されるのを待ち、モデル名がまだない画像だけ次の確認へ回す
+                if (error instanceof errors.TimeoutError && job.outputKind === 'image' && job.state !== 'accepted' && await result.locator('[data-image-placeholder]').count() > 0) return undefined;
+                throw error;
+            }
+        }
         // 新しい行の入力を復元して照合し、手動投入などで増えた別の結果は受付不明のまま残す
         if (job.state !== 'accepted' && job.inputPrompt !== undefined && job.inputReferences) {
-            if (job.outputKind === 'image') {
-                // 画像の Reuse はラベルのない更新アイコンで表示される
-                await result.getByRole('toolbar').first().getByRole('button').filter({ has: page.locator('svg.lucide-refresh-cw') }).click();
-            } else await result.getByRole('button', { name: 'Reuse settings', exact: true }).click();
+            // 画像にはラベルのないモデルもあるため、結果行の再利用アイコンから入力を復元する
+            if (job.outputKind === 'image') await result.getByRole('button').filter({ has: page.locator('svg.lucide-refresh-cw') }).click();
+            else await result.getByRole('button', { name: 'Reuse settings', exact: true }).click();
             const prompt = await this.readPrompt(page);
             if (prompt !== job.inputPrompt) throw new Error('Runway の結果に記録されたプロンプトが、送信した全文と一致しません。履歴を確認してください。');
             // プロンプト本文で使わなかった参照も含め、番号とアセット ID を照合する
@@ -731,6 +772,8 @@ export class RunwayBrowser {
         }
         const video = result.locator('video[data-in-feed="true"]');
         if (job.outputKind === 'image' && job.resultImagePaths) {
+            // 行の再描画直後は画像がまだないため、保存済みの枚数が現れてから ID を照合する
+            await result.locator('img[role="button"][aria-roledescription="draggable"]').nth(job.resultImagePaths.length - 1).waitFor({ state: 'attached' });
             const paths = await this.imageResultPaths(result);
             if (JSON.stringify(paths) !== JSON.stringify(job.resultImagePaths)) throw new Error('記録した結果と画像の ID が一致しません。Runway の履歴を確認してください。');
         }
@@ -748,7 +791,9 @@ export class RunwayBrowser {
      */
     async recoverSubmission(takeID: string, signal: AbortSignal): Promise<{ engineJobId: string } | undefined> {
         const job = await this.readJob(takeID);
-        if (!job || job.state === 'prepared') return undefined;
+        if (!job) return undefined;
+        // クリック前の記録だけなら未投入と確認できるため、待ち行列から準備を再開できる
+        if (job.state === 'prepared') throw new RunwayError('ready', '生成ボタンを押す前に処理が中断されました。投入前の準備から再試行します。');
         return this.operate(signal, async (page, setStep) => {
             setStep('reconcile');
             const result = await this.resultOnPage(page, job);
@@ -776,8 +821,9 @@ export class RunwayBrowser {
                     const images = row.locator('img[role="button"][aria-roledescription="draggable"]');
                     const cancel = output.getByRole('button', { name: 'Cancel', exact: true });
                     const failure = output.getByText(/failed|error|rejected/i);
-                    await images.first().or(cancel).or(failure).first().waitFor({ state: 'attached' });
-                    if (await cancel.count()) return this.readProgress(output);
+                    const pending = output.locator('[data-image-placeholder]');
+                    await images.first().or(cancel).or(pending).or(failure).first().waitFor({ state: 'attached' });
+                    if (await cancel.count() || await pending.count()) return this.readProgress(output);
                     if (await failure.count()) return { status: 'failed', error: await failure.first().innerText() };
                     const paths = await this.imageResultPaths(row);
                     if (paths.length !== job.imageCount) throw new TransientPollError('Runway の完成画像を読み込み中です。同じ結果を再確認します。');
@@ -791,9 +837,10 @@ export class RunwayBrowser {
                 const unavailable = output.getByText('This generation is no longer available.', { exact: true });
                 // Unlimited の順番待ちの間は、生成中の Cancel も進み具合も出ない
                 const queue = output.getByText('In queue', { exact: true });
+                const progress = output.locator('[data-progress]');
                 // 行の表示直後には video 要素がないため、状態を表す要素が現れるまで待つ
                 await output.locator('video[src]').or(output.getByRole('button', { name: 'Cancel', exact: true }))
-                    .or(queue).or(failure).or(unavailable).first().waitFor({ state: 'attached' });
+                    .or(queue).or(progress).or(failure).or(unavailable).first().waitFor({ state: 'attached' });
                 const video = row.locator('video[data-in-feed="true"]');
                 if (await video.count() > 0 && await video.first().getAttribute('src')) {
                     // 完了までに一覧の行が変わった場合も、入力を再照合してから動画の ID を固定する
@@ -805,7 +852,7 @@ export class RunwayBrowser {
                     return { status: 'succeeded', videoUrl: `runway:${takeID}` };
                 }
                 // 再試行中の表示にも failed が含まれ得るため、処理中の Cancel を先に判定する
-                if (await row.getByRole('button', { name: 'Cancel', exact: true }).count() > 0) return this.readProgress(output);
+                if (await row.getByRole('button', { name: 'Cancel', exact: true }).count() > 0 || await progress.count() > 0) return this.readProgress(output);
                 if (await queue.count() > 0) return { status: 'queued' };
                 if (await failure.count() > 0) throw new Error(await failure.innerText());
                 if (await unavailable.count() === 0) break;
@@ -813,7 +860,7 @@ export class RunwayBrowser {
                 await page.reload({ waitUntil: 'domcontentloaded' });
                 await this.requireEditor(page);
             }
-            throw new Error('Runway の結果の状態を読み取れません。セッションの履歴を確認してください。');
+            throw new TransientPollError('Runway の結果の表示を切り替え中です。同じ結果を再確認します。');
         });
     }
 
@@ -872,11 +919,13 @@ export class RunwayBrowser {
      * @returns 各画像のパス
      */
     private async imageResultPaths(row: Locator): Promise<string[]> {
-        return row.locator('img[role="button"][aria-roledescription="draggable"]').evaluateAll((nodes) => nodes.map((node) => {
-            let url = new URL((node as HTMLImageElement).src);
-            if (url.hostname === 'img.runwayml.com') url = new URL(atob(url.pathname.split('/').at(-1)!.replace(/\.[a-z]+$/, '')));
+        const sources = await row.locator('img[role="button"][aria-roledescription="draggable"]').evaluateAll((nodes) => nodes.map((node) => (node as HTMLImageElement).src));
+        return sources.map((source) => {
+            let url = new URL(source);
+            // Base64 URL 形式の画像プロキシを展開し、元のファイルのパスを照合する
+            if (url.hostname === 'img.runwayml.com') url = new URL(Buffer.from(url.pathname.split('/').at(-1)!.replace(/\.[a-z]+$/, ''), 'base64url').toString());
             return url.pathname;
-        }));
+        });
     }
 
     /** 未作成の記録は undefined を返し、記録が破損していたら停止する。

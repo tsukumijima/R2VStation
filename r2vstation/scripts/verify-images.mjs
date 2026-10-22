@@ -220,6 +220,11 @@ try {
     const imageJob = { engine: { ...session.draft.engine, engineId: 'runway-unlimited' } };
     assert.equal(selectNextTakes([imageJob, structuredClone(imageJob)], []).length, 1);
     assert.equal(selectNextTakes([imageJob], [imageJob]).length, 0);
+    // 画像と動画で同じ2枠を使い、動画2本の生成中は画像を待たせる
+    const videoJob = { engine: { engineId: 'runway-unlimited', model: 'seedance-2.0' } };
+    assert.equal(selectNextTakes([imageJob], [videoJob, structuredClone(videoJob)]).length, 0);
+    assert.deepEqual(selectNextTakes([imageJob, videoJob, structuredClone(videoJob)], []), [imageJob, videoJob]);
+    assert.equal(selectNextTakes([videoJob], [imageJob, videoJob]).length, 0);
     const rejected = { ...session.draft, engine: { ...session.draft.engine, engineId: 'google', model: 'gemini-nano-banana-2.1', imageCount: 2 }, prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: '[mock-reject]' }]] }] } };
     const rejectedQuote = await operations.estimateGeneration(project.id, session.id, rejected);
     const beforeRejection = await operations.monthlyUsage();
