@@ -656,7 +656,7 @@ function takeStateMessage(take: TakeItem, now: number, approval: ApprovalItem | 
                 icon="solar:danger-triangle-linear"
                 tone="danger"
                 title="生成に失敗しました"
-                description={take.error !== null ? `${take.error.step}: ${take.error.message}` : '失敗の理由は記録されていません。'}
+                description={take.error !== null ? take.error.message : '失敗の理由は記録されていません。'}
             />
         );
     }
