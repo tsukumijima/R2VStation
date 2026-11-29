@@ -38,6 +38,8 @@ export interface ReferenceItem {
     durationSec?: number | null;
     /** 人が書いた説明文 */
     description?: string;
+    /** 動画参照で元の音声を含めるか (false なら無劣化 Remux で音声を除去して送る。未指定は true) */
+    includeAudio?: boolean;
     /** ファイルが見つからない (エクスプローラーで消された・動かされた) か */
     isMissing?: boolean;
 }

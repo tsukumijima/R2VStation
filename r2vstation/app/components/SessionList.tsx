@@ -28,6 +28,8 @@ interface SessionListProps {
     onCreateSession: (kind: SessionKind) => void | Promise<void>;
     /** セッションの名前を変える。変えられたら true を返す */
     onRenameSession: (sessionId: string, name: string) => Promise<boolean>;
+    /** この作品の Vコンテを開く */
+    onOpenVCon?: () => void;
     /** この作品の素材ツールを開く */
     onOpenMaterials: () => void;
     /** 作品の一覧へ戻る (スマホの作品の画面だけ。PC は左端の全体のナビゲーションで戻る) */
@@ -58,6 +60,7 @@ export function SessionList({
     onSelectSession,
     onCreateSession,
     onRenameSession,
+    onOpenVCon,
     onOpenMaterials,
     onBack,
 }: SessionListProps) {
@@ -271,6 +274,16 @@ export function SessionList({
             </Modal>
 
             <div className={styles['session-list__footer']}>
+                {onOpenVCon !== undefined && (
+                    <Button
+                        variant="light"
+                        className={`${styles['session-list__nav']} justify-start`}
+                        startContent={<Icon icon="solar:clapperboard-edit-linear" width="20" />}
+                        onPress={onOpenVCon}
+                    >
+                        この作品の Vコンテ
+                    </Button>
+                )}
                 <Button
                     variant="light"
                     className={`${styles['session-list__nav']} justify-start`}
@@ -322,10 +335,10 @@ function SessionRow({ session, isCurrent, onSelect, onOpenMenu }: SessionRowProp
                     {/* 生成中・待ち行列・承認待ちのテイクがあるセッションに印を付ける */}
                     {/* 既定の列幅では文言まで入らず文字の途中で切れるため、印は動くアイコンだけにして文言は読み上げとツールチップで伝える */}
                     {session.hasActiveTakes === true && (
-                        <Tooltip content="生成中のテイクがあります" placement="right">
+                        <Tooltip content="生成中または承認待ちのテイクがあります" placement="right">
                             <span className={styles['session-list__item-active']}>
                                 <Icon icon="svg-spinners:pulse-2" width="14" />
-                                <span className="sr-only">生成中</span>
+                                <span className="sr-only">生成中または承認待ち</span>
                             </span>
                         </Tooltip>
                     )}

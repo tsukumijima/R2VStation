@@ -77,6 +77,8 @@ export interface TakeCardProps {
     /** メニューを開く (対象を省くと、カードで選んでいるテイク) */
     onOpenMenu: (position: ContextMenuPosition, takeId?: string) => void;
     onOpenInMaterials: () => void;
+    /** ページ遷移なしでクイック素材加工モーダル (コマ切り出し＋背景除去 / SAM 3.1) を開く */
+    onQuickMaterial?: (seconds: number) => void;
     /** いまの時刻のコマを切り出す (isChoosing なら置き場所を選んでから) */
     onCaptureFrame: (seconds: number, isChoosing: boolean) => void;
     onMemoChange: (takeId: string, memo: string) => void;
@@ -769,7 +771,7 @@ export function GenerationProgress({ take, now, isCompact = false }: { take: Tak
 /**
  * カードの下の操作 (このコマを使う・素材ツールで開く・本生成・メモ)
  */
-function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCompleted, onCaptureFrame, onOpenInMaterials, onMemoChange, onFinalize, onModeChange }: TakeCardProps & { isCompleted: boolean }) {
+function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCompleted, onCaptureFrame, onOpenInMaterials, onQuickMaterial, onMemoChange, onFinalize, onModeChange }: TakeCardProps & { isCompleted: boolean }) {
     const finalizeResolution = useSignal(finalizeOptions[0]?.resolution ?? '');
     const isVideo = kind === 'video' && take.fileUrl !== null && isCompleted === true;
     // 選べる解像度が変わったら、選べるものへ戻す
@@ -821,8 +823,12 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                         </DropdownTrigger>
                         <DropdownMenu
                             aria-label="このコマの使い方"
-                            onAction={() => {
+                            onAction={(key) => {
                                 const video = document.querySelector<HTMLVideoElement>(`video[data-take-video="${take.takeId}"]`);
+                                if (key === 'quick-material' && onQuickMaterial !== undefined) {
+                                    onQuickMaterial(video !== null ? video.currentTime : 0);
+                                    return;
+                                }
                                 if (video === null) {
                                     onModeChange('player');
                                     return;
@@ -831,6 +837,9 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                             }}
                         >
                             <DropdownItem key="choose" startContent={<Icon icon="solar:folder-open-linear" width="18" />}>置き場所を選んで保存</DropdownItem>
+                            {onQuickMaterial !== undefined ? (
+                                <DropdownItem key="quick-material" startContent={<Icon icon="solar:scissors-square-linear" width="18" />}>クイック加工 (背景除去・切り抜き)</DropdownItem>
+                            ) : null}
                         </DropdownMenu>
                     </Dropdown>
                 </ButtonGroup>
@@ -850,17 +859,24 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                 </Tooltip>
             )}
             {take.fileUrl !== null && (
-                <Tooltip content="素材ツールで開きます (背景の除去・切り抜きなど)">
+                <Tooltip content={onQuickMaterial !== undefined ? 'ページ遷移なしで背景除去・切り抜きを行います (モーダル内からフル素材ツールも開けます)' : '素材ツールで開きます (背景の除去・切り抜きなど)'}>
                     <Button
                         size="sm"
                         variant="light"
                         className="shrink-0"
                         isIconOnly={layout === 'mobile'}
-                        aria-label="素材ツールで開く"
+                        aria-label={onQuickMaterial !== undefined ? 'クイック素材加工' : '素材ツールで開く'}
                         startContent={layout === 'desktop' ? <Icon icon="solar:magic-stick-3-linear" width="18" /> : undefined}
-                        onPress={onOpenInMaterials}
+                        onPress={(event) => {
+                            if (onQuickMaterial !== undefined) {
+                                const seconds = currentSeconds(event.target) ?? 0;
+                                onQuickMaterial(seconds);
+                            } else {
+                                onOpenInMaterials();
+                            }
+                        }}
                     >
-                        {layout === 'desktop' ? '素材ツールで開く' : <Icon icon="solar:magic-stick-3-linear" width="18" />}
+                        {layout === 'desktop' ? (onQuickMaterial !== undefined ? '素材加工' : '素材ツールで開く') : <Icon icon="solar:magic-stick-3-linear" width="18" />}
                     </Button>
                 </Tooltip>
             )}

@@ -16,7 +16,7 @@ import {
     useSortable,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Textarea } from '@heroui/react';
+import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Textarea, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useComputed, useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
@@ -66,6 +66,8 @@ interface ReferencePanelProps {
     onInsertIntoPrompt: (refId: string) => void;
     /** 説明文を保存する */
     onEditDescription: (refId: string, description: string) => void;
+    /** 動画参照の音声を含めるかを切り替える (false なら映像のみ Remux 送信) */
+    onToggleIncludeAudio?: (refId: string, includeAudio: boolean) => void;
     /** 参照欄から外す (ファイルは消さない) */
     onRemove: (refId: string) => void;
     /** 素材ツールで開く */
@@ -87,6 +89,7 @@ export function ReferencePanel({
     onPickFromFolder,
     onInsertIntoPrompt,
     onEditDescription,
+    onToggleIncludeAudio,
     onRemove,
     onOpenInMaterials,
 }: ReferencePanelProps) {
@@ -237,6 +240,9 @@ export function ReferencePanel({
                                     reference={reference}
                                     label={labels.value.get(reference.refId) ?? ''}
                                     onInsert={() => onInsertIntoPrompt(reference.refId)}
+                                    onToggleIncludeAudio={onToggleIncludeAudio !== undefined
+                                        ? () => onToggleIncludeAudio(reference.refId, reference.includeAudio === false)
+                                        : undefined}
                                     onOpenMenu={(position) => {
                                         menu.value = { refId: reference.refId, position };
                                     }}
@@ -286,6 +292,12 @@ export function ReferencePanel({
                 }}
                 items={menuReference === undefined ? [] : [
                     { key: 'insert', label: 'プロンプトに挿入', icon: 'solar:arrow-to-down-left-linear', onAction: () => onInsertIntoPrompt(menuReference.refId) },
+                    ...(menuReference.kind === 'video' && onToggleIncludeAudio !== undefined ? [{
+                        key: 'toggle-audio',
+                        label: menuReference.includeAudio === false ? '元の音声を含める' : '音声を除去して映像のみ送る',
+                        icon: menuReference.includeAudio === false ? 'solar:volume-loud-linear' : 'solar:volume-cross-linear',
+                        onAction: () => onToggleIncludeAudio(menuReference.refId, menuReference.includeAudio === false),
+                    }] : []),
                     {
                         key: 'description',
                         label: '説明文を編集',
@@ -337,6 +349,7 @@ interface ReferenceTileProps {
     reference: ReferenceItem;
     label: string;
     onInsert: () => void;
+    onToggleIncludeAudio?: () => void;
     onOpenMenu: (position: ContextMenuPosition) => void;
 }
 
@@ -344,7 +357,7 @@ interface ReferenceTileProps {
 /**
  * 参照欄の1件 (サムネイルと番号)。ドラッグで並べ替え、押すとプロンプトへ挿入する
  */
-function ReferenceTile({ reference, label, onInsert, onOpenMenu }: ReferenceTileProps) {
+function ReferenceTile({ reference, label, onInsert, onToggleIncludeAudio, onOpenMenu }: ReferenceTileProps) {
     const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: reference.refId });
     const lastTouchAt = useRef(0);
 
@@ -392,6 +405,29 @@ function ReferenceTile({ reference, label, onInsert, onOpenMenu }: ReferenceTile
             {/* 動画と音声は長さを出す (合計の上限があるため) */}
             {reference.durationSec !== undefined && reference.durationSec !== null && (
                 <span className={styles['reference-tile__duration']}>{reference.durationSec.toFixed(1)}s</span>
+            )}
+            {/* 動画参照は元の音声を含めるか映像のみで送るかを1クリックで切り替えられる */}
+            {reference.kind === 'video' && onToggleIncludeAudio !== undefined && (
+                <Tooltip content={reference.includeAudio === false ? '映像のみ送信 (音声を Remux 除去)。クリックで音声ありに戻す' : '音声を含めて送信。クリックで音声を除去 (映像のみ)'}>
+                    <button
+                        type="button"
+                        className={[
+                            styles['reference-tile__audio'],
+                            reference.includeAudio === false ? styles['reference-tile__audio--muted'] : '',
+                        ].join(' ')}
+                        aria-label={reference.includeAudio === false ? `${label} の音声を含める` : `${label} の音声を除去する`}
+                        aria-pressed={reference.includeAudio === false}
+                        onMouseDown={event => event.stopPropagation()}
+                        onTouchStart={event => event.stopPropagation()}
+                        onKeyDown={event => event.stopPropagation()}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            onToggleIncludeAudio();
+                        }}
+                    >
+                        <Icon icon={reference.includeAudio === false ? 'solar:volume-cross-bold' : 'solar:volume-loud-linear'} width="13" />
+                    </button>
+                </Tooltip>
             )}
             <button
                 type="button"

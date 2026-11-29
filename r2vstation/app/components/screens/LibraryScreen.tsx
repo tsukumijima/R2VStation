@@ -10,6 +10,7 @@ import { REFERENCE_KIND_ICONS } from '~/components/ReferencePanel';
 import { ScreenHeader } from '~/components/screens/ScreenHeader';
 import { toBlockItem, toCatalogItem } from '~/components/screens/viewModels';
 import { UploadModal } from '~/components/UploadModal';
+import { CharacterSettingsModal } from '~/components/vcon/CharacterSettingsModal';
 import { showSnackbar } from '~/contexts/snackbar';
 import { useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
@@ -21,6 +22,7 @@ import styles from './LibraryScreen.module.scss';
 
 import type { PromptBlockItem, ReferenceItem } from '~/components/GenerateViewModels';
 import type { OperationResult } from '~/hooks/useOperation';
+import type { ResolvedCharacterConfig } from '~/previs/previs-engine';
 import type { LibraryLoaderData } from '~/routes/library';
 import type { StoredUploadDestination, UploadDestination } from '~/stores/uploadDestination';
 
@@ -69,6 +71,7 @@ export function LibraryScreen() {
     const uploadFiles = useSignal<File[]>([]);
     const descriptionTarget = useSignal<ReferenceItem | null>(null);
     const descriptionDraft = useSignal('');
+    const isCharModalOpen = useSignal(false);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const saveUIState = useSaveUIState();
     useRevalidateOnChanges();
@@ -82,6 +85,13 @@ export function LibraryScreen() {
     const blocks = data.blocks.map(toBlockItem).sort((left, right) => left.name.localeCompare(right.name, 'ja'));
     const references = (data.references as Parameters<typeof toCatalogItem>[0][]).map(toCatalogItem);
     const characters = groupByCharacter(references);
+    const characterConfigs: ResolvedCharacterConfig[] = (data.characters ?? []).map(character => ({
+        name: character.name,
+        heightCm: character.heightCm,
+        headRatio: character.headRatio,
+        color: character.color,
+        description: character.description,
+    }));
 
     /**
      * 失敗した操作の理由を出す
@@ -209,6 +219,11 @@ export function LibraryScreen() {
                                 <Icon icon="solar:users-group-rounded-linear" width="18" />
                                 キャラクターの参照
                             </h2>
+                            <Button size="sm" variant="flat" startContent={<Icon icon="solar:user-id-linear" width="18" />} onPress={() => {
+                                isCharModalOpen.value = true;
+                            }}>
+                                キャラ設定 (身長・色)
+                            </Button>
                             <Button size="sm" variant="flat" color="primary" startContent={<Icon icon="solar:upload-linear" width="18" />} onPress={() => fileInputRef.current?.click()}>
                                 ファイルをアップロード
                             </Button>
@@ -409,6 +424,29 @@ export function LibraryScreen() {
                     </ModalFooter>
                 </ModalContent>
             </Modal>
+
+            <CharacterSettingsModal
+                isOpen={isCharModalOpen.value}
+                characters={characterConfigs}
+                onClose={() => {
+                    isCharModalOpen.value = false;
+                }}
+                onSaveCharacter={async (config) => {
+                    const result = await referenceOperation.run({
+                        intent: 'saveCharacter',
+                        name: config.name,
+                        character: {
+                            heightCm: config.heightCm,
+                            headRatio: config.headRatio,
+                            color: config.color,
+                            description: config.description,
+                        },
+                    });
+                    if (isSucceeded(result) === true) {
+                        void showSnackbar('success', `「${config.name}」のキャラクター設定 (身長 ${config.heightCm}cm・${config.headRatio}頭身) を保存しました。`);
+                    }
+                }}
+            />
         </div>
     );
 }

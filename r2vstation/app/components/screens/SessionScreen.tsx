@@ -4,7 +4,6 @@ import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 import { useLoaderData, useNavigate } from 'react-router';
 
-import { ReservationBadge } from '~/components/AppFrame';
 import { AppShell, resolveSessionPaneCollapsed, useWindowWidth } from '~/components/AppShell';
 import { GenerateBar, findCapability } from '~/components/GenerateBar';
 import { formatTakeName } from '~/components/GenerateViewModels';
@@ -27,6 +26,8 @@ import {
 import { SessionList } from '~/components/SessionList';
 import { TakePanel } from '~/components/TakePanel';
 import { UploadModal } from '~/components/UploadModal';
+import { AutoPolicyPanel, defaultSessionAutoPolicy } from '~/components/vcon/AutoPolicyPanel';
+import { MaterialQuickModal } from '~/components/vcon/MaterialQuickModal';
 import { UNDO_SNACKBAR_TIMEOUT_SEC } from '~/constants';
 import { showSnackbar } from '~/contexts/snackbar';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
@@ -45,6 +46,7 @@ import type { ReactNode } from 'react';
 import type { BlockInline, EngineSettings, PromptDoc, RatingAxis, RatingValue, ReferenceItem, SessionKind, TakeItem } from '~/components/GenerateViewModels';
 import type { PromptEditorHandle } from '~/components/PromptEditor';
 import type { DraftReference, GenerationData, GenerationEstimate, ReferenceView, SessionView, TakeView } from '~/components/screens/viewModels';
+import type { SessionAutoPolicy } from '~/components/vcon/AutoPolicyPanel';
 import type { OperationResult } from '~/hooks/useOperation';
 import type { ProjectLoaderData } from '~/routes/projects.$projectId._index';
 import type { StoredUploadDestination, UploadDestination } from '~/stores/uploadDestination';
@@ -163,6 +165,7 @@ export function SessionScreen() {
             onSelectSession={sessionId => navigate(`${projectPath}/sessions/${sessionId}`)}
             onCreateSession={createSession}
             onRenameSession={renameSession}
+            onOpenVCon={() => navigate(`${projectPath}/vcon`)}
             onOpenMaterials={() => navigate(`${projectPath}/materials`)}
         />
     );
@@ -341,10 +344,15 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     const referenceOperation = useOperation(editingSessionPath);
     const frameOperation = useOperation(editingSessionPath);
     const approvalOperation = useOperation(editingSessionPath);
+    const policyOperation = useOperation(editingSessionPath);
+    const materialOperation = useOperation(editingSessionPath);
     const libraryOperation = useOperation('/library');
     const editorHandleRef = useRef<PromptEditorHandle | null>(null);
 
     const draft = useSignal<Composition>(session.draft);
+    const autoPolicy = useSignal<SessionAutoPolicy>(session.autoPolicy ?? defaultSessionAutoPolicy());
+    const isAutoPolicyOpen = useSignal(false);
+    const quickMaterialTarget = useSignal<{ takeId: string; filePath: string; initialSec: number } | null>(null);
     const uploadFiles = useSignal<File[]>([]);
     const pendingFrame = useSignal<PendingFrame | null>(null);
     const isPickerOpen = useSignal(false);
@@ -383,6 +391,18 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     useEffect(() => {
         takeOverrides.value = new Map();
     }, [sessionTakes, takeOverrides]);
+
+    // 読み直した自律生成ポリシーを同期する (送信中の未確定編集は上書きしない)
+    const confirmedAutoPolicyRef = useRef<SessionAutoPolicy>(session.autoPolicy ?? defaultSessionAutoPolicy());
+    const pendingAutoPolicyRef = useRef<SessionAutoPolicy | null>(null);
+    const isSavingPolicyRef = useRef(false);
+    useEffect(() => {
+        const serverPolicy = session.autoPolicy ?? defaultSessionAutoPolicy();
+        confirmedAutoPolicyRef.current = serverPolicy;
+        if (isSavingPolicyRef.current === false && pendingAutoPolicyRef.current === null) {
+            autoPolicy.value = serverPolicy;
+        }
+    }, [session.autoPolicy, autoPolicy]);
 
     // 画面を離れるときに、待っている下書きを保存する
     useEffect(() => () => {
@@ -727,6 +747,15 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     void showSnackbar('success', '参照の説明文を保存しました。');
                 }
             }}
+            onToggleIncludeAudio={(refId, includeAudio) => {
+                const nextRefs = draft.value.references.map(ref => (
+                    ref.refId === refId ? { ...ref, includeAudio } : ref
+                ));
+                updateDraft({ ...draft.value, references: nextRefs });
+                void showSnackbar('success', includeAudio === false
+                    ? 'この動画参照は音声を除去し、映像のみで送信する設定にしました。'
+                    : 'この動画参照は元の音声を含めて送信する設定に戻しました。');
+            }}
             onRemove={(refId) => {
                 const previous = draft.value;
                 const removed = previous.references.find(reference => reference.refId === refId);
@@ -757,6 +786,43 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
         isSnackbarAnchor: isDesktop === false && isSheetOpen.value === true,
     };
 
+    /**
+     * セッション単位の宣言的な自律生成ポリシーを更新して直列に保存する (連続操作の打ち切りを防ぎ、失敗時は確定済み値へ戻す)
+     *
+     * @param next 新しいポリシー
+     */
+    const saveAutoPolicy = async (next: SessionAutoPolicy) => {
+        autoPolicy.value = next;
+        pendingAutoPolicyRef.current = next;
+        if (isSavingPolicyRef.current === true) {
+            return;
+        }
+        isSavingPolicyRef.current = true;
+        try {
+            while (pendingAutoPolicyRef.current !== null) {
+                const target = pendingAutoPolicyRef.current;
+                pendingAutoPolicyRef.current = null;
+                const result = await policyOperation.run({ intent: 'updateSessionAutoPolicy', policy: target });
+                if (reportFailure(result) === true) {
+                    confirmedAutoPolicyRef.current = target;
+                    // 後続の未送信変更がなければ成功通知を出す
+                    if (pendingAutoPolicyRef.current === null) {
+                        void showSnackbar('success', target.enabled === true
+                            ? '自律生成ポリシーを有効にして保存しました。枠内であれば AI が自動投入できます。'
+                            : '自律生成ポリシーを停止にしました。');
+                    }
+                } else if (pendingAutoPolicyRef.current === null) {
+                    // 後続の新しい編集が入っていなければ、サーバー確定済みの値へ見た目を戻す
+                    autoPolicy.value = confirmedAutoPolicyRef.current;
+                }
+            }
+        } finally {
+            isSavingPolicyRef.current = false;
+        }
+    };
+
+    const activeAutoProviderCount = Object.values(autoPolicy.value.providers).filter(provider => provider.enabled === true).length;
+
     const formContent = (
         <>
             {referencePanel}
@@ -781,6 +847,52 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 }}
                 onNotify={(level, text) => void showSnackbar(level, text)}
             />
+            <div className={styles['auto-policy-bar']}>
+                <div className={styles['auto-policy-bar__row']}>
+                    <button
+                        type="button"
+                        className={[
+                            styles['auto-policy-bar__summary'],
+                            autoPolicy.value.enabled === true ? styles['auto-policy-bar__summary--enabled'] : '',
+                        ].join(' ')}
+                        aria-expanded={isAutoPolicyOpen.value}
+                        onClick={() => {
+                            isAutoPolicyOpen.value = !isAutoPolicyOpen.value;
+                        }}
+                    >
+                        <Icon icon="solar:cpu-bolt-linear" width="16" />
+                        <span>LLM 自律生成ポリシー</span>
+                        <Icon icon={isAutoPolicyOpen.value === true ? 'solar:alt-arrow-up-linear' : 'solar:alt-arrow-down-linear'} width="14" />
+                    </button>
+                    <button
+                        type="button"
+                        className={[
+                            styles['auto-policy-bar__badge'],
+                            autoPolicy.value.enabled === true ? styles['auto-policy-bar__badge--enabled'] : '',
+                        ].join(' ')}
+                        aria-pressed={autoPolicy.value.enabled}
+                        onClick={() => {
+                            const nextEnabled = autoPolicy.value.enabled === false;
+                            if (nextEnabled === true) {
+                                isAutoPolicyOpen.value = true;
+                            }
+                            void saveAutoPolicy({ ...autoPolicy.value, enabled: nextEnabled });
+                        }}
+                    >
+                        <Icon icon={autoPolicy.value.enabled === true ? 'material-symbols:check-circle' : 'material-symbols:pause-circle-outline'} width="13" />
+                        <span>{autoPolicy.value.enabled === true ? `有効 (${activeAutoProviderCount}件)` : '停止中'}</span>
+                    </button>
+                </div>
+                {isAutoPolicyOpen.value === true && (
+                    <div className={styles['auto-policy-bar__body']}>
+                        <AutoPolicyPanel
+                            policy={autoPolicy.value}
+                            hideHeader
+                            onChange={(next) => void saveAutoPolicy(next)}
+                        />
+                    </div>
+                )}
+            </div>
             <GenerateBar {...generateBarProps} />
         </>
     );
@@ -833,6 +945,77 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     isPickerOpen.value = false;
                 }}
             />
+            <MaterialQuickModal
+                isOpen={quickMaterialTarget.value !== null}
+                projectId={project.id}
+                projectFolderPath={project.path}
+                sourceFilePath={quickMaterialTarget.value?.filePath ?? null}
+                initialSec={quickMaterialTarget.value?.initialSec ?? 0}
+                onClose={() => {
+                    quickMaterialTarget.value = null;
+                }}
+                onRunExtractAndProcess={async (payload) => {
+                    const target = quickMaterialTarget.value;
+                    if (target === null) return false;
+                    const destination = { scope: 'project' as const, kind: payload.destinationKind };
+                    if (payload.tool === 'frame-only') {
+                        const frameResult = await frameOperation.run<{ path: string; name: string }>({
+                            intent: 'captureFrame',
+                            takeID: target.takeId,
+                            seconds: payload.timeSec,
+                            destination: { scope: 'project', projectID: project.id, kind: destination.kind },
+                        });
+                        if (reportFailure(frameResult) === false) return false;
+                        void showSnackbar('success', `${frameResult.result.name} を 02_Reference/${destination.kind} に保存しました。`, {
+                            timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+                            action: { label: '素材ツールで開く', icon: 'solar:magic-stick-3-linear', onPress: () => navigate(`${projectPath}/materials?path=${encodeURIComponent(frameResult.result.path)}`) },
+                        });
+                        return true;
+                    }
+                    if (payload.tool === 'rmbg-image') {
+                        let imagePath = payload.filePath;
+                        // 動画テイクは先に指定時刻の原寸コマを切り出してから背景除去へ渡す
+                        if (session.kind === 'video') {
+                            const frameResult = await frameOperation.run<{ path: string; name: string }>({
+                                intent: 'captureFrame',
+                                takeID: target.takeId,
+                                seconds: payload.timeSec,
+                                destination: { scope: 'project', projectID: project.id, kind: payload.destinationKind },
+                            });
+                            if (reportFailure(frameResult) === false) return false;
+                            imagePath = frameResult.result.path;
+                        }
+                        const rmbgResult = await materialOperation.run({
+                            intent: 'executeMaterial',
+                            path: imagePath,
+                            options: { tool: 'image-rmbg' },
+                        });
+                        if (reportFailure(rmbgResult) === false) return false;
+                        void showSnackbar('success', '背景除去 (RMBG 2.0) の処理を開始しました。素材ツールで結果を確認して保存できます。', {
+                            timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+                            action: { label: '素材ツールで開く', icon: 'solar:magic-stick-3-linear', onPress: () => navigate(`${projectPath}/materials?path=${encodeURIComponent(imagePath)}`) },
+                        });
+                        return true;
+                    }
+                    const samResult = await materialOperation.run({
+                        intent: 'executeMaterial',
+                        path: payload.filePath,
+                        options: {
+                            tool: 'sam3',
+                            method: 'matting',
+                            prompt: payload.prompt?.trim() || 'person',
+                            output_format: 'H.264 MP4',
+                            mp4_background: 'GB (Green Background)',
+                        },
+                    });
+                    if (reportFailure(samResult) === false) return false;
+                    void showSnackbar('success', 'SAM 3.1 の動画切り抜きを開始しました。素材ツールで結果を確認して保存できます。', {
+                        timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+                        action: { label: '素材ツールで開く', icon: 'solar:magic-stick-3-linear', onPress: () => navigate(`${projectPath}/materials?path=${encodeURIComponent(payload.filePath)}`) },
+                    });
+                    return true;
+                }}
+            />
         </>
     );
 
@@ -859,6 +1042,20 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             {isCollapsed === true && (
                 <Tooltip content={`${project.name} / ${session.name}`} placement="bottom">
                     <span className={styles['session-heading__name']}>{session.name}</span>
+                </Tooltip>
+            )}
+            {session.linkedCutIds !== undefined && session.linkedCutIds.length > 0 && (
+                <Tooltip content="このセッションが紐づく Vコンテ画面へ戻ります">
+                    <Button
+                        size="sm"
+                        variant="flat"
+                        color="primary"
+                        className="shrink-0"
+                        startContent={<Icon icon="solar:clapperboard-edit-linear" width="15" />}
+                        onPress={() => navigate(`${projectPath}/vcon?cut=${encodeURIComponent(session.linkedCutIds?.[0] ?? '')}`)}
+                    >
+                        Vコンテ ({session.linkedCutIds.length}カット)
+                    </Button>
                 </Tooltip>
             )}
         </div>
@@ -962,6 +1159,14 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 const take = sessionTakes.find(item => item.id === takeId);
                 navigate(`${projectPath}/materials${take?.path !== undefined ? `?path=${encodeURIComponent(take.path)}` : ''}`);
             }}
+            onQuickMaterial={(takeId, seconds) => {
+                const take = sessionTakes.find(item => item.id === takeId);
+                if (take?.path === undefined) {
+                    void showSnackbar('error', 'このテイクのファイルが見つからないため、素材加工を開けません。');
+                    return;
+                }
+                quickMaterialTarget.value = { takeId, filePath: take.path, initialSec: seconds };
+            }}
             onCaptureFrame={(takeId, seconds, isChoosing) => {
                 if (isChoosing === false) {
                     void captureFrame(takeId, seconds, lastUploadDestination.value);
@@ -1003,7 +1208,9 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     <p className="truncate text-xs leading-tight text-app-light">{project.name}</p>
                     <h1 className="truncate font-bold leading-snug">{session.name}</h1>
                 </div>
-                <ReservationBadge variant="header" />
+                <Button size="sm" variant="flat" className="shrink-0" startContent={<Icon icon="solar:clapperboard-edit-linear" width="16" />} onPress={() => navigate(`${projectPath}/vcon`)}>
+                    Vコンテ
+                </Button>
             </header>
             <div className={styles['mobile-feed']}>{takePanel}</div>
             {/* 引き出していないときは、シートの後ろの結果の流れを押せるように覆いを出さない */}

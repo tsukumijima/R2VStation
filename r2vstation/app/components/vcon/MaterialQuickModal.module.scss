@@ -1,0 +1,94 @@
+.quick-mat {
+    &__header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    &__path {
+        margin: 0 0 10px;
+        color: rgb(var(--text-light));
+        font-size: 12.5px;
+        word-break: break-all;
+
+        code {
+            padding: 2px 6px;
+            border-radius: 5px;
+            background: rgb(var(--background-dark));
+            color: rgb(var(--color-primary-light));
+        }
+    }
+
+    &__tools {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+    }
+
+    &__tool {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+        padding: 10px;
+        border: 1px solid rgb(var(--color-border-light));
+        border-radius: 10px;
+        background: rgb(var(--background-dark));
+        color: rgb(var(--text-light));
+        text-align: left;
+        cursor: pointer;
+
+        strong {
+            color: rgb(var(--text-normal));
+            font-size: 12.5px;
+        }
+
+        span {
+            color: rgb(var(--text-placeholder));
+            font-size: 11px;
+        }
+
+        &--on {
+            border-color: rgb(var(--color-primary));
+            background: rgb(var(--color-primary) / 0.16);
+        }
+    }
+
+    &__row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        margin-top: 12px;
+    }
+
+    &__field {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        margin-top: 8px;
+        color: rgb(var(--text-light));
+        font-size: 12.5px;
+
+        input,
+        select {
+            padding: 6px 8px;
+            border: 1px solid rgb(var(--color-border-light));
+            border-radius: 8px;
+            background: rgb(var(--background-dark));
+            color: rgb(var(--text-normal));
+            font-size: 13px;
+        }
+    }
+
+    &__footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+    }
+
+    &__footer-right {
+        display: flex;
+        gap: 8px;
+    }
+}

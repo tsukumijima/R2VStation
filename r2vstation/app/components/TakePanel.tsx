@@ -106,6 +106,8 @@ interface TakePanelProps {
     /** セッションのプロンプトと参照を、このテイクを送ったときの版に戻す */
     onRestorePrompt: (takeId: string) => void;
     onOpenInMaterials: (takeId: string) => void;
+    /** ページ遷移なしでクイック素材加工モーダルを開く */
+    onQuickMaterial?: (takeId: string, seconds: number) => void;
     /** 動画のいまの時刻のコマを切り出す (isChoosing なら置き場所を選んでから) */
     onCaptureFrame: (takeId: string, seconds: number, isChoosing: boolean) => void;
     /** 承認待ちの予約を投入する */
@@ -702,6 +704,13 @@ export function TakePanel(props: TakePanelProps) {
                 isDisabled: take.sentPrompt === null,
                 onAction: () => propsRef.current.onRestorePrompt(take.takeId),
             },
+            ...(propsRef.current.onQuickMaterial !== undefined ? [{
+                key: 'quick-material',
+                label: 'クイック素材加工 (背景除去・切り抜き)',
+                icon: 'solar:scissors-square-linear',
+                isDisabled: take.fileUrl === null,
+                onAction: () => propsRef.current.onQuickMaterial?.(take.takeId, 0),
+            }] : []),
             { key: 'materials', label: '素材ツールで開く', icon: 'solar:magic-stick-3-linear', isDisabled: take.fileUrl === null, onAction: () => propsRef.current.onOpenInMaterials(take.takeId) },
         ];
     };
@@ -871,6 +880,9 @@ export function TakePanel(props: TakePanelProps) {
                             menu.value = { takeId: takeId ?? focusTake.takeId, position };
                         }}
                         onOpenInMaterials={() => propsRef.current.onOpenInMaterials(focusTake.takeId)}
+                        onQuickMaterial={propsRef.current.onQuickMaterial !== undefined
+                            ? seconds => propsRef.current.onQuickMaterial?.(focusTake.takeId, seconds)
+                            : undefined}
                         onCaptureFrame={(seconds, isChoosing) => propsRef.current.onCaptureFrame(focusTake.takeId, seconds, isChoosing)}
                         onMemoChange={(takeId, memo) => propsRef.current.onMemoChange(takeId, memo)}
                         onFinalize={resolution => propsRef.current.onFinalize(focusTake.takeId, resolution)}

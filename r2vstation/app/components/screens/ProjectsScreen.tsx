@@ -59,7 +59,7 @@ export function ProjectsScreen() {
         }
         newName.value = '';
         void showSnackbar('success', `作品「${result.result.name}」を作り、6つのフォルダを用意しました。`);
-        navigate(`/projects/${result.result.id}`);
+        navigate(`/projects/${result.result.id}/vcon`);
     });
 
     /**
@@ -73,11 +73,11 @@ export function ProjectsScreen() {
             void showSnackbar('error', result.error);
             return;
         }
-        // 足りないフォルダがあれば、作るかどうかは作品のホームで選べることを伝える
+        // 足りないフォルダがあれば、作るかどうかはセッション画面から選べることを伝える
         void showSnackbar('success', result.result.missingFolders.length > 0
-            ? `${path} を作品として開きました。足りないフォルダ (${result.result.missingFolders.join('・')}) は作品のホームから作れます。`
+            ? `${path} を作品として開きました。足りないフォルダ (${result.result.missingFolders.join('・')}) はセッション画面から作れます。`
             : `${path} を作品として開きました。`);
-        navigate(`/projects/${result.result.id}`);
+        navigate(`/projects/${result.result.id}/vcon`);
     });
 
     /**
@@ -147,7 +147,7 @@ export function ProjectsScreen() {
                                 <button
                                     type="button"
                                     className="flex w-full items-center gap-3 rounded-lg px-4 py-3 text-left hover:bg-app-light-hover/40"
-                                    onClick={() => navigate(`/projects/${project.id}`)}
+                                    onClick={() => navigate(`/projects/${project.id}/vcon`)}
                                 >
                                     <Icon icon="solar:folder-linear" width="22" className="shrink-0 text-app-primary-light" />
                                     <span className="min-w-0 flex-1">

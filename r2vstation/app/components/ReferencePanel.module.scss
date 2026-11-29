@@ -167,6 +167,36 @@ $grid-gap: 6px;
         line-height: 16px;
     }
 
+    &__audio {
+        position: absolute;
+        right: 3px;
+        bottom: 3px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        border-radius: 4px;
+        background: rgb(0 0 0 / 0.62);
+        color: rgb(var(--text-light));
+        transition: background-color 0.15s ease, color 0.15s ease;
+
+        &:hover {
+            background: rgb(0 0 0 / 0.85);
+            color: rgb(var(--background-white));
+        }
+
+        &--muted {
+            background: rgb(var(--color-highlight) / 0.88);
+            color: #16181c;
+
+            &:hover {
+                background: rgb(var(--color-highlight));
+                color: #16181c;
+            }
+        }
+    }
+
     &__menu {
         position: absolute;
         top: 2px;

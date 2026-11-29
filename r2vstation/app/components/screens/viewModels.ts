@@ -207,6 +207,7 @@ export function toReferenceItem(reference: DraftReference, catalog: readonly Ref
         previewUrl: thumbnailUrl,
         durationSec: found?.duration ?? null,
         description: found?.description ?? '',
+        includeAudio: reference.includeAudio,
         isMissing,
     };
 }

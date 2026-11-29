@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useRouteLoaderData } from 'react-router';
 
 import { AppLogo } from '~/components/AppLogo';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
-import { hasRestoredLastLocation, lastProjectsPath } from '~/stores/navigation';
+import { hasRestoredLastLocation, lastActiveProjectId, lastSessionPathByProject } from '~/stores/navigation';
 
 import styles from './AppFrame.module.scss';
 
@@ -15,37 +15,67 @@ import type { RootLoaderData } from '~/.server/route-handlers';
 /** PC の左端の列の幅 (px)。AppFrame.module.scss の値と揃え、画面の列の幅の計算から差し引く */
 export const APP_FRAME_RAIL_PX = 80;
 
-/** 全体のナビゲーションの場所 (利用者が実際に行き来する場所だけ) */
-type FrameSection = 'projects' | 'library' | 'approvals';
+/** 全体のナビゲーションの場所 */
+type FrameSection = 'vcon' | 'sessions' | 'materials' | 'projects' | 'library';
 
-/** 全体のナビゲーションの並び */
-const SECTIONS: { key: Exclude<FrameSection, 'approvals'>; label: string; icon: string }[] = [
+interface NavEntry {
+    key: FrameSection;
+    label: string;
+    icon: string;
+}
+
+/** 作品を開いているときに上部へ並べる制作セクション */
+const PROJECT_SECTIONS: NavEntry[] = [
+    { key: 'vcon', label: 'Vコンテ', icon: 'solar:clapperboard-edit-linear' },
+    { key: 'sessions', label: 'セッション', icon: 'solar:clapperboard-play-linear' },
+    { key: 'materials', label: '素材', icon: 'solar:magic-stick-3-linear' },
+];
+
+/** 作品をまたぐグローバルセクション */
+const GLOBAL_SECTIONS: NavEntry[] = [
     { key: 'projects', label: '作品', icon: 'solar:folder-with-files-linear' },
     { key: 'library', label: 'ライブラリ', icon: 'solar:library-linear' },
 ];
 
 
 /**
- * いまの URL がどの場所に属するかを返す
+ * URL から開いている作品の識別子を取り出す
+ *
+ * @param pathname URL のパス
+ * @returns 作品 ID (作品外の URL なら null)
+ */
+function projectIdOf(pathname: string): string | null {
+    const match = /^\/projects\/([^/]+)/.exec(pathname);
+    return match !== null ? decodeURIComponent(match[1]) : null;
+}
+
+/**
+ * いまの URL がどのナビゲーション場所に属するかを返す
  *
  * @param pathname URL のパス
  * @returns 全体のナビゲーションの場所
  */
 function sectionOf(pathname: string): FrameSection {
-    if (pathname.startsWith('/approvals')) {
-        return 'approvals';
-    }
     if (pathname.startsWith('/library')) {
         return 'library';
+    }
+    if (/^\/projects\/[^/]+\/vcon(\/|$)/.test(pathname)) {
+        return 'vcon';
+    }
+    if (/^\/projects\/[^/]+\/materials(\/|$)/.test(pathname)) {
+        return 'materials';
+    }
+    if (/^\/projects\/[^/]+(\/|$)/.test(pathname)) {
+        return 'sessions';
     }
     return 'projects';
 }
 
 /**
- * セッションの中の URL かを返す (スマホではセッションの中で全体のナビゲーションを出さない)
+ * セッション詳細の URL かを返す (スマホではセッションの中で全体のナビゲーションを出さない)
  *
  * @param pathname URL のパス
- * @returns セッションの中なら true
+ * @returns セッション詳細の中なら true
  */
 function isInSession(pathname: string): boolean {
     return /^\/projects\/[^/]+\/sessions\//.test(pathname);
@@ -53,43 +83,14 @@ function isInSession(pathname: string): boolean {
 
 
 /**
- * AI (MCP) の予約が届いていることを知らせる印。予約が1件以上あるときだけ出し、押すと全作品の承認待ちを開く
- *
- * @param props.variant 置き場所 (PC の左端の列・スマホの下端のタブ・スマホのセッションの見出し)
- */
-export function ReservationBadge({ variant }: { variant: 'rail' | 'tab' | 'header' }) {
-    const navigate = useNavigate();
-    const location = useLocation();
-    const rootData = useRouteLoaderData<RootLoaderData>('root');
-    const count = rootData?.pendingApprovalCount ?? 0;
-    if (count === 0) {
-        return null;
-    }
-    const isCurrent = sectionOf(location.pathname) === 'approvals';
-    return (
-        <button
-            type="button"
-            className={[styles['reservation-badge'], styles[`reservation-badge--${variant}`], isCurrent === true ? styles['reservation-badge--current'] : ''].join(' ')}
-            aria-current={isCurrent === true ? 'page' : undefined}
-            aria-label={`AI の予約が ${count} 件あります。承認待ちを開く`}
-            onClick={() => navigate('/approvals')}
-        >
-            <Icon icon="solar:checklist-minimalistic-linear" width={variant === 'header' ? 18 : 20} />
-            {/* 細い列とタブでは「AI の予約」と件数を2行に分け、語の途中で折り返さない */}
-            {variant === 'header'
-                ? <span>AI の予約 {count} 件</span>
-                : <span className={styles['reservation-badge__label']}><span>AI の予約</span><span>{count} 件</span></span>}
-        </button>
-    );
-}
-
-
-/**
  * 全画面に共通の枠
  *
- * PC は左端の縦の列に、スマホは下端のタブに、作品とライブラリへのナビゲーションを出す。
- * スマホのセッションの中では全体のナビゲーションを出さず、見出しの戻るから作品へ戻る。
- * 起動して最初に作品の一覧を開いたときは、前回の作品とセッションを開き直す。
+ * PC は左端の縦バーに、作品を開いているときは「Vコンテ」「セッション」「素材」を上段、
+ * 「作品」「ライブラリ」を下段に並べる。スマホは下端のタブで切り替える。
+ * 起動して最初に作品の一覧を開いたときは、前回の作品の Vコンテ画面を開き直す。
+ *
+ * @param props.children 画面の本体
+ * @returns 共通フレーム
  */
 export function AppFrame({ children }: { children: ReactNode }) {
     const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
@@ -98,44 +99,83 @@ export function AppFrame({ children }: { children: ReactNode }) {
     const rootData = useRouteLoaderData<RootLoaderData>('root');
     const lastLocation = rootData?.lastLocation ?? null;
     const current = sectionOf(location.pathname);
+    const routeProjectId = projectIdOf(location.pathname);
+    const activeProjectId = routeProjectId ?? lastActiveProjectId.value ?? lastLocation?.projectID ?? null;
 
-    // 起動して最初に開いた画面が作品の一覧なら、前回の作品とセッションへ移る (1回の起動につき1回だけ)
+    // 起動して最初に開いた画面が作品の一覧なら、前回の作品の Vコンテ画面へ移る (1回の起動につき1回だけ)
     useEffect(() => {
         if (hasRestoredLastLocation.peek() === true) {
             return;
         }
         hasRestoredLastLocation.value = true;
         if (window.location.pathname === '/' && lastLocation !== null) {
-            const projectPath = `/projects/${lastLocation.projectID}`;
-            navigate(lastLocation.sessionID !== null ? `${projectPath}/sessions/${lastLocation.sessionID}` : projectPath, { replace: true });
+            lastActiveProjectId.value = lastLocation.projectID;
+            navigate(`/projects/${encodeURIComponent(lastLocation.projectID)}/vcon`, { replace: true });
         }
     }, [lastLocation, navigate]);
 
-    // 作品の中で見ていた場所を覚え、ライブラリから「作品」に戻ったときにそこへ戻す
+    // 作品を開いたら直近の作品 ID とセッション URL を記憶する
     useEffect(() => {
-        if (sectionOf(location.pathname) === 'projects') {
-            lastProjectsPath.value = location.pathname + location.search;
+        if (routeProjectId !== null) {
+            lastActiveProjectId.value = routeProjectId;
+            if (current === 'sessions') {
+                lastSessionPathByProject.value = {
+                    ...lastSessionPathByProject.peek(),
+                    [routeProjectId]: location.pathname + location.search,
+                };
+            }
         }
-    }, [location.pathname, location.search]);
+    }, [routeProjectId, current, location.pathname, location.search]);
 
     /**
-     * 全体のナビゲーションの場所へ移る
+     * 指定したナビゲーションセクションへ遷移する
      *
      * @param section 移る先
      */
-    const open = (section: typeof SECTIONS[number]['key']) => {
-        if (section === current) {
+    const open = (section: FrameSection) => {
+        if (section === current && (section !== 'sessions' || routeProjectId === activeProjectId)) {
             return;
         }
         // テイクの選択は replaceState で URL を変えるので、離れる直前の実際の URL を戻り先にする
-        if (current === 'projects') {
-            lastProjectsPath.value = window.location.pathname + window.location.search;
+        if (current === 'sessions' && routeProjectId !== null) {
+            lastSessionPathByProject.value = {
+                ...lastSessionPathByProject.peek(),
+                [routeProjectId]: window.location.pathname + window.location.search,
+            };
         }
-        // 「作品」は、いつも直前に作業していた作品の場所へ戻る (作品の一覧は作品の名前の切り替えから開く)
-        navigate(section === 'projects' ? lastProjectsPath.value : '/library');
+
+        if (section === 'projects') {
+            navigate('/');
+            return;
+        }
+        if (section === 'library') {
+            navigate('/library');
+            return;
+        }
+        if (activeProjectId === null) {
+            navigate('/');
+            return;
+        }
+        const encodedProjectId = encodeURIComponent(activeProjectId);
+        if (section === 'vcon') {
+            navigate(`/projects/${encodedProjectId}/vcon`);
+            return;
+        }
+        if (section === 'materials') {
+            navigate(`/projects/${encodedProjectId}/materials`);
+            return;
+        }
+        const rememberedSessionPath = lastSessionPathByProject.peek()[activeProjectId];
+        navigate(rememberedSessionPath ?? `/projects/${encodedProjectId}`);
     };
 
-    const items = SECTIONS.map(section => (
+    /**
+     * ナビゲーションボタンを描画する
+     *
+     * @param section 項目定義
+     * @returns ボタン要素
+     */
+    const renderItem = (section: NavEntry) => (
         <button
             key={section.key}
             type="button"
@@ -143,10 +183,14 @@ export function AppFrame({ children }: { children: ReactNode }) {
             aria-current={section.key === current ? 'page' : undefined}
             onClick={() => open(section.key)}
         >
-            <Icon icon={section.icon} width="24" />
+            <Icon icon={section.icon} width="22" />
             <span className={styles['app-frame__label']}>{section.label}</span>
         </button>
-    ));
+    );
+
+    const mobileSections: NavEntry[] = activeProjectId !== null
+        ? [...PROJECT_SECTIONS, { key: 'library', label: 'ライブラリ', icon: 'solar:library-linear' }]
+        : GLOBAL_SECTIONS;
 
     const isTabsShown = isDesktop === false && isInSession(location.pathname) === false;
 
@@ -155,19 +199,32 @@ export function AppFrame({ children }: { children: ReactNode }) {
         <div className={isDesktop === true ? styles['app-frame'] : styles['app-frame-mobile']}>
             {isDesktop === true && (
                 <nav className={styles['app-frame__rail']} aria-label="R2VStation のナビゲーション">
-                    <button type="button" className={styles['app-frame__brand']} aria-label="直前に作業していた作品へ" onClick={() => open('projects')}>
-                        <AppLogo size={36} />
+                    <button
+                        type="button"
+                        className={styles['app-frame__brand']}
+                        aria-label={activeProjectId !== null ? '現在の作品の Vコンテへ' : '作品の一覧へ'}
+                        onClick={() => open(activeProjectId !== null ? 'vcon' : 'projects')}
+                    >
+                        <AppLogo size={34} />
                         <span className={styles['app-frame__brand-name']}>R2VStation</span>
                     </button>
-                    <ReservationBadge variant="rail" />
-                    {items}
+                    {activeProjectId !== null && (
+                        <>
+                            <div className={styles['app-frame__group']}>
+                                {PROJECT_SECTIONS.map(renderItem)}
+                            </div>
+                            <div className={styles['app-frame__divider']} role="separator" />
+                        </>
+                    )}
+                    <div className={styles['app-frame__group']}>
+                        {GLOBAL_SECTIONS.map(renderItem)}
+                    </div>
                 </nav>
             )}
             <div className={isDesktop === true ? styles['app-frame__content'] : styles['app-frame-mobile__content']}>{children}</div>
             {isTabsShown === true && (
                 <nav className={styles['app-frame-mobile__tabs']} aria-label="R2VStation のナビゲーション" data-snackbar-anchor="">
-                    {items}
-                    <ReservationBadge variant="tab" />
+                    {mobileSections.map(renderItem)}
                 </nav>
             )}
         </div>
