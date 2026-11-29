@@ -4,11 +4,11 @@ import path from 'node:path';
 import { readJSON, resolveInside, walk } from '~/.server/fs';
 import { projectSchema, sessionSchema, type Project, type Session } from '~/.server/schema';
 
-export const projectFolders = ['01_Storyboard', '02_Reference', '03_Project', '04_Render', '05_Media', '06_Export', '07_Document'];
+export const projectFolders = ['01_Project', '02_Reference', '03_Previs', '04_Media', '05_Export', '06_Document'];
 export const projectSubfolders = [
     '02_Reference/Location', '02_Reference/Look', '02_Reference/Motion', '02_Reference/Other',
-    '05_Media/Generated/Images', '05_Media/Generated/Videos',
-    '05_Media/Camera', '05_Media/Voice', '05_Media/SoundEffect', '05_Media/Music',
+    '04_Media/Generated/Images', '04_Media/Generated/Videos',
+    '04_Media/Camera', '04_Media/Voice', '04_Media/SoundEffect', '04_Media/Music',
 ];
 export type ProjectEntry = Project & { path: string; missingFolders: string[] };
 export type SessionEntry = { path: string; data: Session };

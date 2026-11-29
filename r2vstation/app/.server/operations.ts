@@ -421,7 +421,7 @@ export class Operations {
      */
     async listProjects() { return listProjects(this.config.projectsRoot); }
 
-    /** 7フォルダを備えた作品を作る。
+    /** 6フォルダを備えた作品を作る。
      * @param name 作品名
      * @returns 作った作品
      */
@@ -549,7 +549,7 @@ export class Operations {
             let sessionPath = '';
             // 同じ分の作成と外部からの追加が重なっても、既存フォルダを使い回さない
             for (let number = 1; ; number++) {
-                sessionPath = await resolveInside(this.config.projectsRoot, path.join(project.path, `05_Media/Generated/${kind === 'image' ? 'Images' : 'Videos'}`, baseName + (number === 1 ? '' : `-${String(number).padStart(2, '0')}`)));
+                sessionPath = await resolveInside(this.config.projectsRoot, path.join(project.path, `04_Media/Generated/${kind === 'image' ? 'Images' : 'Videos'}`, baseName + (number === 1 ? '' : `-${String(number).padStart(2, '0')}`)));
                 await mkdir(path.dirname(sessionPath), { recursive: true });
                 try { await mkdir(sessionPath); break; }
                 catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
@@ -1075,7 +1075,7 @@ export class Operations {
         if (projectID) {
             const project = await this.findProject(projectID);
             roots.push(await resolveInside(this.config.projectsRoot, path.join(project.path, '02_Reference')));
-            generatedImagesRoot = await resolveInside(this.config.projectsRoot, path.join(project.path, '05_Media/Generated/Images'));
+            generatedImagesRoot = await resolveInside(this.config.projectsRoot, path.join(project.path, '04_Media/Generated/Images'));
             roots.push(generatedImagesRoot);
         }
         const results: ReferenceView[] = [];

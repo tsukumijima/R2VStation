@@ -83,20 +83,20 @@ const runID = randomUUID();
 const project = await requestData('/', { intent: 'createProject', name: `Sample Project ${runID}` });
 const projectPath = path.join(root, project.path);
 const topFolders = (await readdir(projectPath, { withFileTypes: true })).filter((entry) => entry.isDirectory());
-assert.equal(topFolders.length, 7);
-console.log('Project folders: 7/7');
+assert.equal(topFolders.length, 6);
+console.log('Project folders: 6/6');
 
 // 型が異なる既存フォルダは、利用者のファイルと階層を保ったまま認定する
 const candidatePath = path.join(root, `202601_Existing Project ${runID}`);
-await mkdir(path.join(candidatePath, '01_Project'), { recursive: true });
-await writeFile(path.join(candidatePath, '01_Project/source.txt'), 'original');
+await mkdir(path.join(candidatePath, '02_Media'), { recursive: true });
+await writeFile(path.join(candidatePath, '02_Media/source.txt'), 'original');
 const existing = await requestData('/', { intent: 'openProjectFolder', path: path.basename(candidatePath) });
 assert.equal((await readdir(candidatePath)).length, 2);
-assert.equal(await readFile(path.join(candidatePath, '01_Project/source.txt'), 'utf8'), 'original');
-assert.equal(existing.missingFolders.length, 7);
+assert.equal(await readFile(path.join(candidatePath, '02_Media/source.txt'), 'utf8'), 'original');
+assert.equal(existing.missingFolders.length, 6);
 await requestData(`/projects/${existing.id}`, { intent: 'createMissingFolders' });
-assert.equal(await readFile(path.join(candidatePath, '01_Project/source.txt'), 'utf8'), 'original');
-console.log('Existing folder: 0 moves, 0 renames, 7 missing folders added explicitly');
+assert.equal(await readFile(path.join(candidatePath, '02_Media/source.txt'), 'utf8'), 'original');
+console.log('Existing folder: 0 moves, 0 renames, 6 missing folders added explicitly');
 
 const projectRoute = `/projects/${project.id}`;
 const first = await requestData(projectRoute, { intent: 'createSession', name: 'Session A' });
