@@ -104,22 +104,21 @@ R2VStation Projects/
     PromptBlocks/                  定型文ブロック (1ブロック1ファイル)
   YYYYMM_作品名/
     R2VStation.json                作品の識別子と設定
-    01_Storyboard/                 字コンテ・絵コンテ・ショット一覧
+    01_Project/                    外部の編集ソフト (YMM4・AviUtl など) のプロジェクト
     02_Reference/{Location,Look,Motion,Other}/   入力にしか使わない素材
-    03_Project/                    外部ツールのプロジェクト
-    04_Render/                     元のファイルとレシピから作り直せる派生物
-    05_Media/
+    03_Previs/                     3D ワールド・Vコンテ・プリビズの出力
+    04_Media/
       Generated/{Images,Videos}/<セッション>/
         Session.json
         Take01_Seedance2.5.mp4
         Take01_Seedance2.5_tile.jpg
         Rejected/
       Camera/  Voice/  SoundEffect/  Music/
-    06_Export/                     完成品
-    07_Document/                   メモと資料
+    05_Export/                     完成品
+    06_Document/                   メモと資料
 ```
 
-- 新しい作品を作るときは7つのフォルダをすべて作る。型に合っていない既存の作品フォルダは、移動や改名をせず、足りないフォルダの作成を提案するだけにする
+- 新しい作品を作るときは6つのフォルダをすべて作る。型に合っていない既存の作品フォルダは、移動や改名をせず、足りないフォルダの作成を提案するだけにする
 - テイクのファイル名は取り込み時にシステムが付ける。それ以外の、人が付けたファイル名・フォルダ名にシステムは依存しない
 - ファイルは名前ではなく身元 (NTFS のファイル ID と、サイズと先頭・中間・末尾から作る指紋) で見分ける。改名・移動・`Rejected/` への出し入れ・削除・追加・複製に追随する
 - 「不採用か」と「どのセッションか」は JSON に書かず、ファイルの置き場所から毎回判定する
