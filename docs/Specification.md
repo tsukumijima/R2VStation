@@ -84,22 +84,21 @@ R2VStation Projects/
     PromptBlocks/                  定型文ブロック (1ブロック1ファイル)
   YYYYMM_作品名/
     R2VStation.json                作品の識別子
-    01_Storyboard/
+    01_Project/                    外部の編集ソフト (YMM4・AviUtl など) のプロジェクト
     02_Reference/{Location,Look,Motion,Other}/
-    03_Project/
-    04_Render/
-    05_Media/
+    03_Previs/                     3D ワールド・Vコンテ・プリビズの出力
+    04_Media/
       Generated/{Images,Videos}/<セッション>/
         Session.json
         Take01_Seedance2.5.mp4
         Take01_Seedance2.5_tile.jpg
         Rejected/
       Camera/  Voice/  SoundEffect/  Music/
-    06_Export/
-    07_Document/
+    05_Export/
+    06_Document/
 ```
 
-- 新しい作品を作ると7つのフォルダをすべて作る。型に合わない既存のフォルダは、移動や改名をせず「作品として開く」で `R2VStation.json` を置き、足りないフォルダの作成を提案する
+- 新しい作品を作ると6つのフォルダをすべて作る。型に合わない既存のフォルダは、移動や改名をせず「作品として開く」で `R2VStation.json` を置き、足りないフォルダの作成を提案する
 - 参照や素材の説明文と派生の来歴は、同じフォルダの `R2VStation.Folder.json` に置く
 - 削除は必ずごみ箱に送る
 
