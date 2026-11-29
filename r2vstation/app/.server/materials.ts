@@ -8,7 +8,7 @@ import { z } from 'zod';
 
 import { listProjects, listSessions } from '~/.server/catalog';
 import { locateReference } from '~/.server/engines/references';
-import { identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
+import { fileConcurrency, identify, imageExtensions, mapConcurrent, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
 import { serveFile, type MediaAccess } from '~/.server/media';
 import { folderSchema, identitySchema } from '~/.server/schema';
 import { WorkerClient, workerJobSchema, workerOptionsSchema } from '~/.server/worker';
@@ -59,22 +59,25 @@ export class Materials {
         // 入力の範囲を、開いている作品と共有素材に限定する
         if (!project) throw new Error('作品が見つかりません。');
         const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path));
-        const inputs = [];
         // フォルダ構成をパスに残し、画面で素材の置き場所を判別できるようにする
-        for (const owner of [project.path, 'Library']) {
+        const ownerInputs = await Promise.all([project.path, 'Library'].map(async (owner) => {
             const root = await resolveInside(this.config.projectsRoot, owner);
-            for (const filePath of await walk(root)) {
+            const candidates = (await walk(root)).flatMap((filePath) => {
                 const extension = path.extname(filePath).toLowerCase();
-                const kind = imageExtensions.has(extension) ? 'image' : videoExtensions.has(extension) ? 'video' : undefined;
-                if (!kind || /_tile(?:-\d+)?$/i.test(path.parse(filePath).name)) continue;
+                const kind = imageExtensions.has(extension) ? 'image' as const : videoExtensions.has(extension) ? 'video' as const : undefined;
+                if (!kind || /_tile(?:-\d+)?$/i.test(path.parse(filePath).name)) return [];
+                return [{ filePath, kind }];
+            });
+            // 素材の数だけファイルを同時に開かないよう、身元の取得は同時実行数を絞る
+            return mapConcurrent(candidates, fileConcurrency, async ({ filePath, kind }) => {
                 const folder = path.dirname(filePath);
                 const session = sessions.find((entry) => folder === entry.path || folder.startsWith(entry.path + path.sep));
                 const sessionName = session?.data.name ?? null;
                 const folderName = session ? path.join(session.data.name, path.relative(session.path, folder)).split(path.sep).join('/') : null;
-                inputs.push({ path: this.relative(filePath), name: path.basename(filePath), folder: this.relative(folder), folderName, sessionName, kind, identity: await identify(filePath) });
-            }
-        }
-        return inputs;
+                return { path: this.relative(filePath), name: path.basename(filePath), folder: this.relative(folder), folderName, sessionName, kind, identity: await identify(filePath) };
+            });
+        }));
+        return ownerInputs.flat();
     }
 
     /** 選択順に画像を並べ、1枚目の隣へ保存する。

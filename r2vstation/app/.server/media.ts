@@ -76,10 +76,14 @@ async function fileResponse(root: string, relativePath: string, request: Request
     const filePath = await resolveInside(root, relativePath);
     const info = await stat(filePath);
     if (!info.isFile()) throw new Error('ファイルを選んでください。');
+    // 同じパスで別のファイルに差し替わっても取り違えないよう、ファイル ID・サイズ・更新日時から検証子を作る
+    const etag = `W/"${info.ino.toString(16)}-${info.size.toString(16)}-${Math.floor(info.mtimeMs).toString(16)}"`;
+    const validators = { 'ETag': etag, 'Last-Modified': info.mtime.toUTCString(), 'Cache-Control': 'no-cache' };
+    // ブラウザが同じ内容を持っていれば本文を送らない (Range 付きの再生でも、条件の判定を先に行う)
+    if (isNotModified(request, etag)) return new Response(null, { status: 304, headers: validators });
     const headers = new Headers({
         'Accept-Ranges': 'bytes', 'Content-Type': mime.lookup(filePath) || 'application/octet-stream',
-        'Content-Length': String(info.size), 'Last-Modified': info.mtime.toUTCString(),
-        'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff',
+        'Content-Length': String(info.size), ...validators, 'X-Content-Type-Options': 'nosniff',
     });
     let start = 0;
     let end = info.size - 1;
@@ -111,11 +115,16 @@ async function fileResponse(root: string, relativePath: string, request: Request
  * @param relativePath 対象の相対パス
  * @param access 操作層と共有する読み取りの管理
  * @param size 1600 を指定すると長辺 1600px 以内のカード用画像を返す (省略時は 480×270px 以内)
+ * @param request HTTP リクエスト (渡すと、ブラウザが同じ画像を持っているときに 304 を返す)
  * @returns JPEG の応答
  */
-export async function serveThumbnail(root: string, cacheDirectory: string, relativePath: string, access?: MediaAccess, size?: 1600): Promise<Response> {
+export async function serveThumbnail(root: string, cacheDirectory: string, relativePath: string, access?: MediaAccess, size?: 1600, request?: Request): Promise<Response> {
     const filePath = await resolveInside(root, relativePath);
     const identity = access ? await access.read(filePath, () => identify(filePath)) : await identify(filePath);
+    // サムネイルの中身は元の素材の指紋と大きさだけで決まるので、それを検証子にする
+    const etag = `"${identity.fingerprint}${size === 1600 ? '-1600' : ''}"`;
+    const validators = { 'ETag': etag, 'Cache-Control': 'no-cache' };
+    if (request !== undefined && isNotModified(request, etag)) return new Response(null, { status: 304, headers: validators });
     const cachePath = path.join(cacheDirectory, `${identity.fingerprint}${size === 1600 ? '-1600' : ''}.jpg`);
     const image = await serialize(cachePath, async () => {
         try {
@@ -137,7 +146,20 @@ export async function serveThumbnail(root: string, cacheDirectory: string, relat
         await replaceFile(cachePath, output);
         return output;
     });
-    return new Response(new Uint8Array(image), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-cache' } });
+    return new Response(new Uint8Array(image), { headers: { 'Content-Type': 'image/jpeg', ...validators } });
+}
+
+/** ブラウザが送った If-None-Match が今の内容の ETag と一致し、本文を送らずに済むか判定する (弱い比較)。
+ * 更新日時を保ったまま別のファイルへ差し替えても取り違えないよう、If-Modified-Since では判定しない。
+ * @param request HTTP リクエスト
+ * @param etag 今の内容の ETag
+ * @returns 304 を返してよければ true
+ */
+function isNotModified(request: Request, etag: string): boolean {
+    const ifNoneMatch = request.headers.get('if-none-match');
+    if (ifNoneMatch === null) return false;
+    const current = etag.replace(/^W\//, '');
+    return ifNoneMatch.split(',').some((candidate) => candidate.trim().replace(/^W\//, '') === current);
 }
 
 /** ffmpeg で先頭の代表フレームを取り出す。

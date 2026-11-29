@@ -4,9 +4,11 @@ import { mkdir, readdir, rename, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { listProjects, listSessions, type SessionEntry } from '~/.server/catalog';
-import { identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, videoExtensions, walk, writeJSON } from '~/.server/fs';
+import { fileConcurrency, identify, imageExtensions, mapConcurrent, readJSON, recycle, resolveInside, sameFile, serialize, videoExtensions, walk, writeJSON } from '~/.server/fs';
 import { folderSchema, generationBillingID, sessionSchema, type FileIdentity, type Folder, type Take } from '~/.server/schema';
 import { readTileMetadata, tileMetadataPath } from '~/.server/tiles/metadata';
+
+import type { ReferenceSearch } from '~/.server/engines/references';
 
 type LocatedFile = { path: string; identity: FileIdentity; session: SessionEntry };
 
@@ -20,28 +22,51 @@ export class FileSync {
     private isRootDirty = false;
     private isAllDirty = false;
     private readonly knownSessions = new Map<string, string>();
+    // 監視開始後に変更通知が来ていない作品パスを記録し、ページ遷移ごとの重複全走査を避ける
+    private readonly cleanProjects = new Set<string>();
+    // 参照の改名先を探すための作品ルート全体のファイル索引 (パス・サイズ・ファイル ID)
+    // 画面の読み出しのたびに全ファイルを stat し直さないよう、監視の通知が来るまで使い回す
+    private readonly referencePaths: ReferenceSearch['paths'] = new Map();
 
     /**
      * @param root 作品ルート
      */
     constructor(readonly root: string) {}
 
+    /** 画面に出す参照の現在地を調べるための索引を返す。
+     * 監視の稼働中は、ファイルの変更通知で捨てる索引を読み出しの間で共有する。監視していないときは呼び出しごとに作り直す。
+     * 課金を伴う投入では使わず、そのたびに作り直した索引で照合すること。
+     * @returns locateReference に渡す索引
+     */
+    referenceSearch(): ReferenceSearch {
+        return { paths: this.watcher !== undefined ? this.referencePaths : new Map() };
+    }
+
     /** 起動時の全走査後に1つの監視を開始する。 */
     async start(): Promise<void> {
         await mkdir(this.root, { recursive: true });
         // ルートのハンドル1つで監視し、Windows でも子フォルダを手動で改名できるようにする
         this.watcher = watch(this.root, { recursive: true }, (_event, filename) => {
+            // 隠しファイルも含めてどこかが変われば、参照の索引は次の読み出しで作り直す
+            this.referencePaths.clear();
             if (filename !== null && /(^|[/\\])\./.test(filename)) return;
             const top = filename?.split(path.sep)[0];
             // パスを特定できない通知では、共有素材も含めて全作品を見直す
-            if (filename === null) { this.isAllDirty = true; this.isLibraryDirty = true; }
+            if (filename === null) { this.isAllDirty = true; this.isLibraryDirty = true; this.cleanProjects.clear(); }
             if (top === 'Library') this.isLibraryDirty = true;
-            else if (top) this.dirtyProjects.add(top);
+            else if (top) { this.dirtyProjects.add(top); this.cleanProjects.delete(top); }
             this.isRootDirty = true;
             if (this.timer) clearTimeout(this.timer);
             this.timer = setTimeout(() => { void this.flush().catch((error) => console.error('Reconciliation failed', error)); }, 200);
         });
-        this.watcher.on('error', (error) => console.error('File watcher failed', error));
+        this.watcher.on('error', (error) => {
+            console.error('File watcher failed', error);
+            // 監視が止まると変更を検知できないため、監視に頼る再利用 (走査済みの作品・参照の索引) をやめて毎回読み直す
+            this.watcher?.close();
+            this.watcher = undefined;
+            this.cleanProjects.clear();
+            this.referencePaths.clear();
+        });
         await this.scanAll();
         console.log('File watcher started: 1');
     }
@@ -49,7 +74,7 @@ export class FileSync {
     /** 全作品と共有素材を走査する。 */
     async scanAll(): Promise<void> {
         const { projects } = await listProjects(this.root);
-        for (const project of projects) await this.scanProject(project.path);
+        for (const project of projects) await this.scanProject(project.path, true);
         const library = await resolveInside(this.root, 'Library');
         await serialize(library, () => this.scanFolders(library));
     }
@@ -66,7 +91,7 @@ export class FileSync {
         this.isAllDirty = false;
         const { projects } = await listProjects(this.root);
         // セッション間の移動は作品単位で全体を突き合わせる
-        for (const project of projects.filter((entry) => isAllDirty || directories.includes(entry.path))) await this.scanProject(project.path);
+        for (const project of projects.filter((entry) => isAllDirty || directories.includes(entry.path))) await this.scanProject(project.path, true);
         if (isLibraryDirty) {
             const library = await resolveInside(this.root, 'Library');
             await serialize(library, () => this.scanFolders(library));
@@ -76,10 +101,14 @@ export class FileSync {
 
     /** 作品全体で身元を突き合わせ、セッションとフォルダの記録を更新する。
      * @param relativePath 作品ルートからの相対パス
+     * @param force 監視中に変更通知がなくても強制的に再走査するか
      */
-    async scanProject(relativePath: string): Promise<void> {
+    async scanProject(relativePath: string, force = false): Promise<void> {
+        // 監視稼働中かつ変更検知されていない作品は前回の走査結果が有効なため再走査を省く
+        if (!force && this.watcher !== undefined && this.cleanProjects.has(relativePath)) return;
         const directory = await resolveInside(this.root, relativePath);
         await serialize(directory, async () => {
+            if (!force && this.watcher !== undefined && this.cleanProjects.has(relativePath)) return;
             const sessions = await listSessions(directory);
             const original = new Map(sessions.map((session) => [session.path, JSON.stringify(session.data)]));
             const locations = new Map<string, { key: string; birthtime: number }>();
@@ -287,6 +316,7 @@ export class FileSync {
                 this.notify();
             }
             await this.scanFolders(directory);
+            this.cleanProjects.add(relativePath);
         });
     }
 
@@ -300,7 +330,8 @@ export class FileSync {
             folders.set(path.dirname(filePath), await readJSON(filePath, folderSchema));
         }
         const media = paths.filter((entry) => !entry.endsWith('.json') && !path.basename(entry).startsWith('.'));
-        const identities = await Promise.all(media.map(async (filePath) => ({ path: filePath, identity: await identify(filePath) })));
+        // 作品内の全メディアを同時に開かないよう、身元の取得は同時実行数を絞る
+        const identities = await mapConcurrent(media, fileConcurrency, async (filePath) => ({ path: filePath, identity: await identify(filePath) }));
         const used = new Set<string>();
         const records = [...folders].flatMap(([parent, folder]) => folder.files.map((file) => ({ parent, file })));
         const matches = new Map<typeof records[number], typeof identities[number]>();

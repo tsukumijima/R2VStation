@@ -14,7 +14,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
     const services = context.get(backgroundServicesContext);
     return respond(() => {
         const size = z.enum(['1600']).nullable().parse(new URL(request.url).searchParams.get('size'));
-        return serveThumbnail(services.config.projectsRoot, services.cacheDirectory, params['*'] ?? '', services.operations.media, size === '1600' ? 1600 : undefined);
+        return serveThumbnail(services.config.projectsRoot, services.cacheDirectory, params['*'] ?? '', services.operations.media, size === '1600' ? 1600 : undefined, request);
     });
 }
 

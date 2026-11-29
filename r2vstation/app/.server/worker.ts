@@ -56,20 +56,28 @@ const offlineMessage = 'Worker が起動していないか、接続できませ�
 
 /** 設定された Worker のジョブ API を呼ぶ。GPU 処理は Worker が受け持つ。 */
 export class WorkerClient {
+    private healthCache?: { expiresAt: number; result: { isOnline: true; status: 'ok'; version: string; uptime_seconds: number; has_gpu: boolean; loaded_models: string[]; error: null } | { isOnline: false; error: string } };
+
     /**
      * @param url 設定の worker.url
      */
     constructor(private readonly url: string) {}
 
-    /** Worker の起動状態を確認する。
+    /** Worker の起動状態を確認する。停止中に画面遷移を待たせないため短いタイムアウトと短時間キャッシュを使う。
      * @returns 稼働状態か起動の案内
      */
     async health() {
+        const now = Date.now();
+        if (this.healthCache && this.healthCache.expiresAt > now) return this.healthCache.result;
         try {
-            const response = await this.request('/api/health');
-            return { isOnline: true, ...healthSchema.parse(await response.json()), error: null };
+            const response = await this.request('/api/health', { signal: AbortSignal.timeout(1000) });
+            const result = { isOnline: true as const, ...healthSchema.parse(await response.json()), error: null };
+            this.healthCache = { expiresAt: now + 5000, result };
+            return result;
         } catch (error) {
-            return { isOnline: false, error: error instanceof Error ? error.message : String(error) };
+            const result = { isOnline: false as const, error: error instanceof Error ? error.message : String(error) };
+            this.healthCache = { expiresAt: now + 5000, result };
+            return result;
         }
     }
 

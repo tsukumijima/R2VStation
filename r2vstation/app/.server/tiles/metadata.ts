@@ -1,8 +1,13 @@
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { z } from 'zod';
 
 import { readJSON } from '~/.server/fs';
+
+/** コマ情報 JSON の mtime・サイズ別キャッシュ (同一ファイルへの重複読み込みを抑える) */
+const tileMetadataCache = new Map<string, { mtimeMs: number; size: number; data: TileMetadata }>();
+const TILE_METADATA_CACHE_LIMIT = 2048;
 
 export const tileMetadataSchema = z.object({
     width: z.number().int().positive(),
@@ -30,8 +35,16 @@ export function tileMetadataPath(tilePath: string): string {
  * @returns コマ情報 (JSON がないか読めなければ undefined)
  */
 export async function readTileMetadata(tilePath: string): Promise<TileMetadata | undefined> {
-    try { return await readJSON(tileMetadataPath(tilePath), tileMetadataSchema); }
-    catch (error) {
+    const metadataPath = tileMetadataPath(tilePath);
+    try {
+        const info = await stat(metadataPath);
+        const cached = tileMetadataCache.get(metadataPath);
+        if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) return cached.data;
+        const data = await readJSON(metadataPath, tileMetadataSchema);
+        if (tileMetadataCache.size >= TILE_METADATA_CACHE_LIMIT) tileMetadataCache.clear();
+        tileMetadataCache.set(metadataPath, { mtimeMs: info.mtimeMs, size: info.size, data });
+        return data;
+    } catch (error) {
         // コマ情報は無くても近似で動くので、手で書き換えられて壊れていても作品の表示を止めない
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error('Tile metadata could not be read', { tilePath, error });
         return undefined;

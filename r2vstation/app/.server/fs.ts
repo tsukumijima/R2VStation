@@ -94,6 +94,35 @@ export async function writeUniqueFile(filePath: string, data: Buffer): Promise<s
     });
 }
 
+/** 多数のファイルを開く処理を同時に走らせる数の既定値 (ファイルハンドルの枯渇を防ぐ) */
+export const fileConcurrency = 16;
+
+/** 配列の各要素へ非同期の処理を、同時実行数を制限して適用する。結果は入力と同じ順に並ぶ。
+ * @param items 処理する要素
+ * @param limit 同時に走らせる処理の上限
+ * @param task 要素ごとの処理
+ * @returns 各要素の処理結果
+ */
+export async function mapConcurrent<T, R>(items: readonly T[], limit: number, task: (item: T, index: number) => Promise<R>): Promise<R[]> {
+    const results = new Array<R>(items.length);
+    let cursor = 0;
+    // 空いた枠から次の要素を取り、1件の失敗で全体を失敗させる (Promise.all と同じ扱い)
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (cursor < items.length) {
+            const index = cursor++;
+            results[index] = await task(items[index], index);
+        }
+    }));
+    return results;
+}
+
+/** identify() のインメモリキャッシュ (mtimeMs・size・ino・dev が一致すれば再読込を省く) */
+const identityCache = new Map<string, { mtimeMs: bigint; identity: FileIdentity }>();
+const IDENTITY_CACHE_MAX = 4096;
+
+/** resolveInside() でルート実パスの解決結果を保持するキャッシュ */
+const rootRealpathCache = new Map<string, string>();
+
 /** ファイル ID と、サイズ・先頭・中間・末尾の指紋を取得する。
  * @param filePath 対象の絶対パス
  * @returns ファイルの身元
@@ -101,6 +130,12 @@ export async function writeUniqueFile(filePath: string, data: Buffer): Promise<s
 export async function identify(filePath: string): Promise<FileIdentity> {
     const info = await stat(filePath, { bigint: true });
     const size = Number(info.size);
+    const ino = String(info.ino);
+    const dev = String(info.dev);
+    const cached = identityCache.get(filePath);
+    if (cached && cached.mtimeMs === info.mtimeMs && cached.identity.size === size && cached.identity.ino === ino && cached.identity.dev === dev) {
+        return cached.identity;
+    }
     const hash = createHash('sha256').update(String(size));
     const handle = await open(filePath, 'r');
     try {
@@ -113,7 +148,13 @@ export async function identify(filePath: string): Promise<FileIdentity> {
     } finally {
         await handle.close();
     }
-    return { ino: String(info.ino), dev: String(info.dev), size, fingerprint: hash.digest('hex') };
+    const identity: FileIdentity = { ino, dev, size, fingerprint: hash.digest('hex') };
+    if (identityCache.size >= IDENTITY_CACHE_MAX) {
+        const oldestKey = identityCache.keys().next().value;
+        if (oldestKey !== undefined) identityCache.delete(oldestKey);
+    }
+    identityCache.set(filePath, { mtimeMs: info.mtimeMs, identity });
+    return identity;
 }
 
 /** ファイル ID の一致を判定する。
@@ -132,7 +173,11 @@ export function sameFile(left: FileIdentity, right: FileIdentity): boolean {
  */
 export async function resolveInside(root: string, relativePath: string): Promise<string> {
     const target = path.resolve(root, relativePath);
-    const rootPath = await realpath(root);
+    let rootPath = rootRealpathCache.get(root);
+    if (rootPath === undefined) {
+        rootPath = await realpath(root);
+        rootRealpathCache.set(root, rootPath);
+    }
     assertInside(root, target);
     let ancestor = target;
     // 新規ファイルでは、最初に存在する親までさかのぼってリンク先を確かめる

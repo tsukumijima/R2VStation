@@ -16,7 +16,7 @@ import { ModelArkAdapter } from '~/.server/engines/modelark';
 import { estimateCost, falVideoReferenceTokens, readExchangeRate } from '~/.server/engines/pricing';
 import { countPromptCharacters, expandPrompt } from '~/.server/engines/prompt';
 import { locateReference, referenceDuration, referenceMediaInfo, type ReferenceSearch } from '~/.server/engines/references';
-import { audioExtensions, identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
+import { audioExtensions, fileConcurrency, identify, imageExtensions, mapConcurrent, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
 import { Materials } from '~/.server/materials';
 import { captureFrame, MediaAccess } from '~/.server/media';
 import { autoPolicySchema, blockContentSchema, blockSchema, compositionSchema, folderSchema, generationGroup, projectSchema, ratingChangeSchema, sessionSchema, type AutoPolicy, type Composition, type FileIdentity, type PromptBlock, type Session, type Take } from '~/.server/schema';
@@ -176,10 +176,12 @@ export class Operations {
      * @param sessionID セッション ID
      * @param composition 省略時は保存された編集内容
      * @param draftTakeID 本生成の元となる下書き
+     * @param preloadedSession 呼び出し元で読み込み済みのセッション (省略時は読み直す)
+     * @param options shouldReuseReferenceIndex は、画面に出すだけの見積もりで参照の索引を読み出しの間で使い回すか (投入では指定しない)
      * @returns 固定する入力、送信全文、文字数、能力と円見積もり
      */
-    async estimateGeneration(projectID: string, sessionID: string, composition?: Composition, draftTakeID?: string) {
-        const session = (await this.openProject(projectID)).sessions.find((item) => item.id === sessionID);
+    async estimateGeneration(projectID: string, sessionID: string, composition?: Composition, draftTakeID?: string, preloadedSession?: SessionView, options: { shouldReuseReferenceIndex?: boolean } = {}) {
+        const session = preloadedSession ?? (await this.openProject(projectID, { includeTileMetadata: false })).sessions.find((item) => item.id === sessionID);
         if (!session) throw new Error('セッションが見つかりません。');
         let sourceDraft: Take | undefined;
         let input = compositionSchema.parse(composition ?? session.draft);
@@ -217,7 +219,8 @@ export class Operations {
         let falReferenceTokens = 0;
         const referenceIDs = new Set<string>();
         // Runway の次の投入では同じファイル ID の最新版を固定し、承認後のアップロードはその指紋を照合する
-        const referenceSearch: ReferenceSearch = { paths: new Map(), canRefreshContent: input.engine.engineId.startsWith('runway-') };
+        // 投入に使う見積もりは、改名先の候補もそのたびに調べ直した索引で照合する
+        const referenceSearch: ReferenceSearch = { ...(options.shouldReuseReferenceIndex === true ? this.sync.referenceSearch() : { paths: new Map() }), canRefreshContent: input.engine.engineId.startsWith('runway-') };
         for (const reference of input.references) {
             if (referenceIDs.has(reference.refId)) throw new Error('参照の識別子が重複しています。参照を選び直してください。');
             referenceIDs.add(reference.refId);
@@ -528,16 +531,18 @@ export class Operations {
 
     /** 作品を開き、手動操作に追随してから情報を返す。
      * @param projectID 作品 ID
+     * @param options 読み出しオプション (タイルコマ情報が必要ない画面では省略して高速化する)
      * @returns 作品とセッション一覧
      */
-    async openProject(projectID: string): Promise<{ project: ProjectEntry; sessions: SessionView[] }> {
+    async openProject(projectID: string, options: { includeTileMetadata?: boolean } = {}): Promise<{ project: ProjectEntry; sessions: SessionView[] }> {
         const project = await this.findProject(projectID);
         await this.sync.scanProject(project.path);
         const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path));
-        const views: SessionView[] = [];
-        const referenceSearch: ReferenceSearch = { paths: new Map() };
-        // 参照の身元を調べた結果を loader と MCP に共通で返す
-        for (const entry of sessions) views.push(await this.sessionView(entry, referenceSearch));
+        // 表示用の参照の現在地は、変更通知が来るまで使い回す索引で調べる (作品ルート全体の stat を毎回繰り返さない)
+        const referenceSearch = this.sync.referenceSearch();
+        const includeTileMetadata = options.includeTileMetadata !== false;
+        // 参照の身元を調べた結果を loader と MCP に共通で返す (セッション単位で並列構築する)
+        const views = await Promise.all(sessions.map((entry) => this.sessionView(entry, referenceSearch, includeTileMetadata)));
         return { project, sessions: views };
     }
 
@@ -679,7 +684,7 @@ export class Operations {
             await cp(entry.path, target, { recursive: true, errorOnExist: true, force: false });
             return target;
         });
-        await this.sync.scanProject(project.path);
+        await this.sync.scanProject(project.path, true);
         const entry = (await listSessions(directory)).find((session) => session.path === destination)!;
         this.sync.notify();
         return this.sessionView(entry);
@@ -989,7 +994,7 @@ export class Operations {
         const directory = await resolveInside(this.config.projectsRoot, project.path);
         // 走査による ID の修復前に、曖昧な ID を使った編集を拒否する
         await serialize(directory, () => this.findSession(directory, sessionID));
-        await this.sync.scanProject(project.path);
+        await this.sync.scanProject(project.path, true);
         return serialize(directory, async () => {
             const entry = await this.findSession(directory, sessionID);
             const filePath = path.join(entry.path, 'Session.json');
@@ -1145,29 +1150,30 @@ export class Operations {
             generatedImagesRoot = await resolveInside(this.config.projectsRoot, path.join(project.path, '04_Media/Generated/Images'));
             roots.push(generatedImagesRoot);
         }
-        const results: ReferenceView[] = [];
-        for (const root of roots) {
+        const queryLower = query.toLocaleLowerCase();
+        const rootResults = await Promise.all(roots.map(async (root) => {
             const paths = await walk(root);
             const folders = new Map<string, z.infer<typeof folderSchema>>();
-            for (const filePath of paths.filter((entry) => path.basename(entry) === 'R2VStation.Folder.json')) {
+            await Promise.all(paths.filter((entry) => path.basename(entry) === 'R2VStation.Folder.json').map(async (filePath) => {
                 folders.set(path.dirname(filePath), await readJSON(filePath, folderSchema));
-            }
-            for (const filePath of paths) {
+            }));
+            // 参照の候補が多くてもファイルを同時に開きすぎないよう、身元と尺の取得は同時実行数を絞る
+            const matched = await mapConcurrent(paths, fileConcurrency, async (filePath): Promise<ReferenceView | null> => {
                 const kind = this.mediaKind(filePath);
-                if (!kind) continue;
+                if (!kind) return null;
                 // 生成画像は、セッション内の Rejected フォルダの外にある画像を候補にする
-                if (root === generatedImagesRoot && kind === 'image' && path.relative(root, filePath).split(path.sep).slice(1, -1).includes('Rejected')) continue;
+                if (root === generatedImagesRoot && kind === 'image' && path.relative(root, filePath).split(path.sep).slice(1, -1).includes('Rejected')) return null;
                 const identity = await identify(filePath);
                 const metadata = folders.get(path.dirname(filePath))?.files.find((file) => sameFile(file.identity, identity));
                 const name = path.basename(filePath);
                 const description = metadata?.description ?? '';
-                if (`${name}\n${description}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())) {
-                    const duration = kind === 'image' ? undefined : await this.media.read(filePath, () => referenceDuration(filePath, path.join(this.dataDirectory, 'cache/durations')));
-                    results.push({ path: this.relative(filePath), name, identity, kind, description, duration });
-                }
-            }
-        }
-        return results;
+                if (!`${name}\n${description}`.toLocaleLowerCase().includes(queryLower)) return null;
+                const duration = kind === 'image' ? undefined : await this.media.read(filePath, () => referenceDuration(filePath, path.join(this.dataDirectory, 'cache/durations')));
+                return { path: this.relative(filePath), name, identity, kind, description, duration };
+            });
+            return matched.filter((item): item is ReferenceView => item !== null);
+        }));
+        return rootResults.flat();
     }
 
     /** 定型文ブロックと、現在それを使うセッション数を返す。
@@ -1265,9 +1271,10 @@ export class Operations {
     /** 正本から表示用の採否と配信パスを求める。
      * @param entry セッションとパス
      * @param referenceSearch 同じ作品の読み出しで共有する参照の索引
+     * @param includeTileMetadata タイル画像のコマ情報を読み込むか
      * @returns loader で返すセッション
      */
-    private async sessionView(entry: SessionEntry, referenceSearch: ReferenceSearch = { paths: new Map() }): Promise<SessionView> {
+    private async sessionView(entry: SessionEntry, referenceSearch: ReferenceSearch = { paths: new Map() }, includeTileMetadata = true): Promise<SessionView> {
         const referenceAvailability: SessionView['referenceAvailability'] = [];
         // ファイルの改名・移動・内容の変更を、生成時と同じ身元の判定で調べる
         for (const reference of entry.data.draft.references) {
@@ -1282,7 +1289,7 @@ export class Operations {
             ...take, isRejected: take.file?.name.startsWith('Rejected/') ?? false,
             path: take.file ? this.relative(path.join(entry.path, take.file.name)) : undefined,
             tilePath: take.tile ? this.relative(path.join(entry.path, take.tile.name)) : undefined,
-            tileMetadata: take.tile ? await readTileMetadata(await resolveInside(this.config.projectsRoot, path.relative(this.config.projectsRoot, path.join(entry.path, take.tile.name)))) : undefined,
+            tileMetadata: includeTileMetadata && take.tile ? await readTileMetadata(await resolveInside(this.config.projectsRoot, path.relative(this.config.projectsRoot, path.join(entry.path, take.tile.name)))) : undefined,
             sentReferencePaths: await this.sentReferencePaths(take, referenceSearch),
         }))) };
     }

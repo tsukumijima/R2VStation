@@ -80,10 +80,14 @@ export async function locateReference(root: string, reference: Composition['refe
         const located = await match(exact);
         if (located) return located;
     }
+    // match() がサイズで弾く候補は先に外し、残りだけを並べ替える (作品ルート全体の候補を参照ごとに並べ替えると遅いため)
+    const isMatchable = (candidate: ReferenceCandidate) => candidate.size === reference.identity.size || (search.canRefreshContent === true &&
+        (candidate.ino === undefined || (candidate.ino === reference.identity.ino && candidate.dev === reference.identity.dev)));
+    const remaining = candidates.filter((candidate) => candidate.filePath !== originalPath && candidate !== exact && isMatchable(candidate));
     // 元の作品と共有素材を先に探し、無関係な作品のファイルを読む回数を抑える
     const owner = reference.path.split('/')[0];
-    const prioritized = candidates.filter((candidate) => candidate.filePath !== originalPath && candidate !== exact).sort((left, right) =>
-        Number(![owner, 'Library'].includes(path.relative(root, left.filePath).split(path.sep)[0])) - Number(![owner, 'Library'].includes(path.relative(root, right.filePath).split(path.sep)[0])));
+    const isPreferred = (candidate: ReferenceCandidate) => [owner, 'Library'].includes(path.relative(root, candidate.filePath).split(path.sep)[0]);
+    const prioritized = [...remaining.filter(isPreferred), ...remaining.filter((candidate) => !isPreferred(candidate))];
     for (const candidate of prioritized) {
         const located = await match(candidate);
         if (located) return located;
@@ -93,6 +97,10 @@ export async function locateReference(root: string, reference: Composition['refe
     throw new Error(`参照「${path.basename(reference.path)}」が見つからないか、内容が変わっています。参照を選び直してください。`);
 }
 
+/** 指紋ごとのメディア情報 (尺・フレームレート) のインメモリキャッシュ */
+const mediaInfoCache = new Map<string, { duration: number; frameRate?: number }>();
+const MEDIA_INFO_CACHE_MAX = 4096;
+
 /** 入力動画・音声の尺と、動画の実フレームレートを同じキャッシュから取得する。
  * @param filePath メディアの絶対パス
  * @param cacheDirectory 指紋をキーにしたメディア情報のキャッシュ先
@@ -100,6 +108,8 @@ export async function locateReference(root: string, reference: Composition['refe
  */
 export async function referenceMediaInfo(filePath: string, cacheDirectory: string): Promise<{ duration: number; frameRate?: number }> {
     const identity = await identify(filePath);
+    const cached = mediaInfoCache.get(identity.fingerprint);
+    if (cached !== undefined) return cached;
     // 尺だけのキャッシュと区別し、フレームレートも記録された情報を共有する
     const cachePath = path.join(cacheDirectory, identity.fingerprint + '-media.json');
     const info = await serialize(cachePath, async () => {
@@ -112,7 +122,13 @@ export async function referenceMediaInfo(filePath: string, cacheDirectory: strin
     });
     const [frames, seconds] = (info.streams[0]?.avg_frame_rate ?? '0/1').split('/').map(Number);
     const frameRate = frames / seconds;
-    return { duration: info.format.duration, frameRate: Number.isFinite(frameRate) && frameRate > 0 ? frameRate : undefined };
+    const computed = { duration: info.format.duration, frameRate: Number.isFinite(frameRate) && frameRate > 0 ? frameRate : undefined };
+    if (mediaInfoCache.size >= MEDIA_INFO_CACHE_MAX) {
+        const oldestKey = mediaInfoCache.keys().next().value;
+        if (oldestKey !== undefined) mediaInfoCache.delete(oldestKey);
+    }
+    mediaInfoCache.set(identity.fingerprint, computed);
+    return computed;
 }
 
 /** 入力動画・音声の実際の尺を取得する。

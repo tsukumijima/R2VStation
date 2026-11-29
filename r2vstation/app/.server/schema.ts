@@ -46,11 +46,25 @@ export const ratingsSchema = z.object({
 });
 export const ratingChangeSchema = ratingsSchema.partial().refine((value) => Object.keys(value).length > 0, '変更する評価を指定してください。');
 const fileSchema = z.object({ name: relativePathSchema, identity: identitySchema, isIdentityPending: z.boolean().optional() });
+/** Runway 履歴など外部から取り込んだ手動テイクの読み取り専用来歴メタ */
+export const runwaySourceSchema = z.object({
+    model: z.string(),
+    resolution: z.string(),
+    ratio: z.string(),
+    duration: z.number().nonnegative(),
+    hasAudio: z.boolean(),
+    mode: z.enum(['runway-unlimited', 'runway-credits']).optional(),
+    taskId: z.string(),
+    assetId: z.string(),
+    createdAt: z.string(),
+    conversion: z.string().optional(),
+});
 export const takeSchema = z.object({
     id: z.string().uuid(), version: z.number().int().nonnegative(), number: z.number().int().positive(),
     groupID: z.string().uuid().optional(), groupIndex: z.number().int().min(1).max(4).optional(), groupSize: z.number().int().min(1).max(4).optional(),
     status: z.enum(['reserved', 'queued', 'submitting', 'generating', 'completed', 'failed', 'deleted']),
     origin: z.enum(['generated', 'manual']), engine: engineSchema.optional(),
+    runwaySource: runwaySourceSchema.optional(),
     sentPrompt: z.string().optional(), sentReferences: z.array(referenceSchema).optional(),
     file: fileSchema.optional(), tile: fileSchema.optional(),
     job: z.object({
@@ -105,6 +119,8 @@ export const sessionSchema = z.object({
     takes: z.array(takeSchema),
     // Vコンテのどのカットのために作ったセッションか (VCon.json の cuts[].id)
     linkedCutIds: z.array(z.string().min(1)).optional(),
+    // カットの範囲から作ったセッションで、参照動画の中での各カットの区間 (秒)。テイクをカットへ当て込むときに使う
+    cutTimings: z.array(z.object({ cutId: z.string().min(1), inSec: z.number().nonnegative(), outSec: z.number().positive() })).optional(),
     autoPolicy: autoPolicySchema.optional(),
     runway: z.object({ sessionUrl: z.string().url(), pendingTakeID: z.string().uuid().optional() }).optional(),
     identityRepair: z.object({ previousID: z.string().uuid(), repairedAt: z.string(), reason: z.string() }).optional(),

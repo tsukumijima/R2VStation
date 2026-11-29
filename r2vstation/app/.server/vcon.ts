@@ -7,11 +7,11 @@ import { promisify } from 'node:util';
 import dayjs from 'dayjs';
 import { z } from 'zod';
 
-import { capabilities } from '~/.server/engines/capabilities';
+import { capabilities, engineCapabilities } from '~/.server/engines/capabilities';
 import { locateReference, referenceDuration, type ReferenceSearch } from '~/.server/engines/references';
 import { audioExtensions, identify, imageExtensions, readJSON, recycle, replaceFile, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
 import { characterPatchSchema, characterSchema, vconCutBaseSchema, vconCutSchema, vconSchema, worldSchema, type Character, type Composition, type FileIdentity, type VCon, type VConCut, type World } from '~/.server/schema';
-import { cutTimings, exportFramesVideo, exportRangeVideo, type ExportedVideo, type RenderedCutPiece } from '~/.server/vcon-export';
+import { cutTimings, exportFramesVideo, exportRangeVideo, type CutTiming, type ExportedVideo, type RenderedCutPiece } from '~/.server/vcon-export';
 import { exportVConToYmmp } from '~/.server/ymmp';
 
 const execute = promisify(execFile);
@@ -569,7 +569,7 @@ export class VConStudio {
     /** 連続するカットの書き出し動画を参照動画にした生成セッションを作り、カットと紐づける。
      * 下書きのプロンプトには、各カットの切り替わり秒数と字コンテ・仮セリフのメモを入れる。
      * @param projectID 作品 ID
-     * @param options 範囲・セッション名・既存の書き出し動画 (作品内パス。省略時はサーバーで書き出す)
+     * @param options 範囲・セッション名 (空なら範囲のカット番号とタイトルから付ける)・既存の書き出し動画 (作品内パス。省略時はサーバーで書き出す)
      * @returns 作ったセッション、参照にした動画、カットの切り替わり秒数
      */
     async createSessionFromRange(projectID: string, options: { cutIds: string[]; name?: string; exportPath?: string }) {
@@ -579,21 +579,22 @@ export class VConStudio {
         const range = cutTimings(vcon, options.cutIds);
         const rangeStart = range[0].startSec;
         const totalSec = range.at(-1)!.endSec - rangeStart;
+        // 参照動画にできない尺の範囲は、プリビズ動画を書き出す前に断って Exports に使えないファイルを残さない
+        if (totalSec < 2 - 1e-6) throw new Error(`参照動画は2秒以上にしてください。選んだカットの合計は${totalSec.toFixed(1)}秒です。前後のカットも選ぶか、カットの尺を延ばしてください。`);
         if (totalSec > 15 + 1e-6) throw new Error(`参照動画は15秒までです。選んだカットの合計は${totalSec.toFixed(1)}秒です。カットを減らしてください。`);
+        const name = options.name?.trim() || this.rangeSessionName(range);
         // 書き出し済みの動画がなければ、取得済みの同じ VCon スナップショットから範囲を書き出して整合を保つ
-        const exportPath = options.exportPath ?? (await (async () => {
-            const views = (await this.operations.openProject(projectID)).sessions;
-            return (await this.saveExport(directory, this.exportName(options.name ? `${options.name}_Previs` : undefined, 'VCon', '.mp4'), () => exportRangeVideo({
-                vcon, range, directory, includeAudio: true, resolveTake: this.takeResolver(views),
-                temporaryDirectory: path.join(this.operations.dataDirectory, 'cache/vcon-export'),
-            }))).path;
-        })());
+        const views = (await this.operations.openProject(projectID)).sessions;
+        const exportPath = options.exportPath ?? (await this.saveExport(directory, this.exportName(`${name}_Previs`, 'VCon', '.mp4'), () => exportRangeVideo({
+            vcon, range, directory, includeAudio: true, resolveTake: this.takeResolver(views),
+            temporaryDirectory: path.join(this.operations.dataDirectory, 'cache/vcon-export'),
+        }))).path;
         const exportFile = await resolveInside(directory, exportPath);
         if (!videoExtensions.has(path.extname(exportFile).toLowerCase())) throw new Error('参照にする書き出し動画 (MP4) を指定してください。');
         await stat(exportFile);
         const referenceSeconds = await referenceDuration(exportFile, path.join(this.operations.dataDirectory, 'cache/durations'));
         if (referenceSeconds < 2 || referenceSeconds > 15.05) throw new Error(`参照動画は2〜15秒にしてください。書き出し動画は${referenceSeconds.toFixed(1)}秒です。`);
-        const engine: Composition['engine'] = { engineId: 'modelark', model: 'seedance-2.5', resolution: '720p', ratio: '16:9', duration: 5, generateAudio: true, draft: true };
+        const engine = await this.inheritedEngine(views);
         const ability = capabilities(engine);
         // 生成の尺は書き出し動画の秒数 (端数を黒で埋めた整数秒) に合わせる
         engine.duration = Math.min(ability.durations.max, Math.max(ability.durations.min, Math.round(referenceSeconds)));
@@ -614,8 +615,12 @@ export class VConStudio {
                 ...lines.map((line) => [{ type: 'text' as const, text: line }]),
             ] }] },
         };
-        const created = await this.operations.createSession(projectID, options.name ?? '', draft, 'video');
-        const session = await this.operations.changeSession(projectID, created.id, (data) => { data.linkedCutIds = range.map(({ cut }) => cut.id); });
+        const created = await this.operations.createSession(projectID, name, draft, 'video');
+        const session = await this.operations.changeSession(projectID, created.id, (data) => {
+            data.linkedCutIds = range.map(({ cut }) => cut.id);
+            // 生成したテイクをカットへ当て込むとき、参照動画と同じ区間で切り分けられるように記録する
+            data.cutTimings = range.map(({ cut, startSec, endSec }) => ({ cutId: cut.id, inSec: startSec - rangeStart, outSec: endSec - rangeStart }));
+        });
         await this.change(projectID, (current) => ({
             ...current, cuts: current.cuts.map((cut) => options.cutIds.includes(cut.id) && !cut.linkedSessionIds.includes(session.id) ? { ...cut, linkedSessionIds: [...cut.linkedSessionIds, session.id] } : cut),
         }));
@@ -623,6 +628,38 @@ export class VConStudio {
             session, exportPath,
             cutTimings: range.map(({ cut, startSec, endSec }) => ({ cutId: cut.id, title: cut.title, startSec: startSec - rangeStart, endSec: endSec - rangeStart })),
         };
+    }
+
+    /** カットの範囲から、セッション名を「C03 タイトル」「C03-C05 タイトル」の形で作る。
+     * タイトルは範囲の先頭のカットのものを使い、ファイル名に使えない文字は空白に置き換える。
+     * @param range Vコンテの並び順の範囲
+     * @returns フォルダ名に使えるセッション名
+     */
+    private rangeSessionName(range: CutTiming[]): string {
+        const label = (timing: CutTiming) => `C${String(timing.index + 1).padStart(2, '0')}`;
+        const numbers = range.length === 1 ? label(range[0]) : `${label(range[0])}-${label(range.at(-1)!)}`;
+        // フォルダ名に使えない文字と制御文字を空白にし、末尾の空白とピリオドを落とす
+        const title = range[0].cut.title.replace(/[<>:"/\\|?*\p{Cc}]/gu, ' ').replace(/\s+/g, ' ').slice(0, 40).replace(/[. ]+$/, '').trim();
+        return title ? `${numbers} ${title}` : numbers;
+    }
+
+    /** 範囲から作るセッションの初期のエンジン設定を、同じ作品の直近の動画セッションから引き継ぐ。
+     * 直前に開いたセッションを優先し、なければ作成日時が最も新しいセッションを使う。
+     * 参照動画を受け付けないモデル (T2V・I2V) や画像のセッションしかないときは、Seedance 2.5 の 720p 下書きにする。
+     * @param views 作品のセッション
+     * @returns 引き継いだエンジン設定の複製
+     */
+    private async inheritedEngine(views: SessionView[]): Promise<Composition['engine']> {
+        const fallback: Composition['engine'] = { engineId: 'modelark', model: 'seedance-2.5', resolution: '720p', ratio: '16:9', duration: 5, generateAudio: true, draft: true };
+        const { lastSessionID } = await this.operations.readUIState();
+        const videoSessions = views.filter((session) => session.kind === 'video').sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+        const latest = videoSessions.find((session) => session.id === lastSessionID) ?? videoSessions[0];
+        if (!latest) return fallback;
+        const engine = structuredClone(latest.draft.engine);
+        // 能力表にない古い組み合わせや、参照動画を渡せないモデルは引き継がない
+        const ability = engineCapabilities.find((item) => item.engineId === engine.engineId && item.model === engine.model);
+        if (!ability || ability.kind !== 'video' || ability.referenceLimits.video < 1) return fallback;
+        return engine;
     }
 
     /** カットとセッションの紐づけを追加・解除し、VCon.json と Session.json の双方を同期する。
@@ -653,6 +690,64 @@ export class VConStudio {
             // 既に削除されたセッションの解除で失敗させない
             if (isLinked === true) throw error;
         }
+    }
+
+    /** セッションのテイクを、そのセッションに紐づくカットの動画ソースとして一括で当て込む。
+     * カットの範囲から作ったセッションは、作成時に記録した区間で1本のテイクを切り分けて各カットへ当てる。
+     * 区間の記録がないセッションは、各カットへテイクの先頭からカットの尺の分を当てる。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param takeID 当て込むテイクの ID
+     * @returns 当て込んだカットの ID と、先頭のカットの ID
+     */
+    async assignTakeToCuts(projectID: string, sessionID: string, takeID: string): Promise<{ updatedCutIds: string[]; firstCutId: string }> {
+        const { directory } = await this.project(projectID);
+        const session = (await this.operations.openProject(projectID)).sessions.find((entry) => entry.id === sessionID);
+        if (!session) throw new Error('セッションが見つかりません。セッションの一覧を読み直してください。');
+        if (!session.linkedCutIds?.length) throw new Error('このセッションは Vコンテのカットに紐づいていません。Vコンテ画面でカットとセッションを紐づけてから当て込んでください。');
+        const take = session.takes.find((entry) => entry.id === takeID);
+        if (!take) throw new Error('テイクが見つかりません。セッションを読み直してください。');
+        if (take.status !== 'completed' || !take.path) throw new Error(`テイク ${take.number} はまだ動画がありません。生成の完了を待ってから当て込んでください。`);
+        const takeFile = path.join(this.operations.config.projectsRoot, take.path);
+        if (!videoExtensions.has(path.extname(takeFile).toLowerCase())) throw new Error('動画のテイクを選んでください。');
+        const relative = path.relative(directory, takeFile);
+        // 別の作品のフォルダへ移された動画は作品内のパスで表せないので当て込めない
+        if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('テイクの動画が作品フォルダの外にあります。作品の 04_Media に戻してから当て込んでください。');
+        const filePath = relative.split(path.sep).join('/');
+        const takeDuration = await referenceDuration(takeFile, path.join(this.operations.dataDirectory, 'cache/durations'));
+        const linkedCutIds = session.linkedCutIds;
+        const storedTimings = session.cutTimings;
+        const updatedCutIds: string[] = [];
+        await this.change(projectID, (current) => {
+            updatedCutIds.length = 0;
+            // 範囲セッションは記録した区間を、それ以外は紐づくカットごとに先頭からカットの尺を当てる
+            const spans = storedTimings?.length
+                ? storedTimings.map(({ cutId, inSec, outSec }) => ({ cutId, inSec, outSec }))
+                : linkedCutIds.flatMap((cutId) => {
+                    const cut = current.cuts.find((item) => item.id === cutId);
+                    return cut ? [{ cutId, inSec: 0, outSec: cut.durationSec }] : [];
+                });
+            const assignments = new Map<string, { inSec: number; outSec: number }>();
+            for (const span of spans) {
+                // 実際のテイクが参照動画より短いときは末尾で切り詰め、区間がテイクの外に出たカットは当て込まない
+                const outSec = Math.min(span.outSec, takeDuration);
+                if (outSec - span.inSec < 0.05) continue;
+                assignments.set(span.cutId, { inSec: span.inSec, outSec });
+            }
+            const cuts = current.cuts.map((cut) => {
+                const assignment = assignments.get(cut.id);
+                if (!assignment) return cut;
+                updatedCutIds.push(cut.id);
+                return {
+                    ...cut, mode: 'video' as const,
+                    videoSource: { filePath, inSec: assignment.inSec, outSec: assignment.outSec, muted: false },
+                    selectedTakeRef: { sessionId: session.id, takeId: take.id },
+                };
+            });
+            if (updatedCutIds.length === 0) throw new Error('当て込めるカットがありません。紐づいたカットが Vコンテから削除されたか、テイクが短すぎます。');
+            return { ...current, cuts };
+        });
+        return { updatedCutIds, firstCutId: updatedCutIds[0] };
     }
 
     /** 作品内の動画ファイルから指定時刻の1コマを原寸 PNG として参照フォルダへ切り出す。

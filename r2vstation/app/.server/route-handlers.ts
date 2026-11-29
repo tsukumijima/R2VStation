@@ -9,6 +9,7 @@ import { backgroundServicesContext } from '~/context';
 
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import type { ReferenceSearch } from '~/.server/engines/references';
+import type { SessionView } from '~/.server/operations';
 import type { Composition } from '~/.server/schema';
 
 /** loader・action の失敗を画面から読める応答へ変える。
@@ -49,41 +50,84 @@ export async function projectsLoader({ context }: LoaderFunctionArgs) {
 }
 export type ProjectsLoaderData = Awaited<ReturnType<typeof projectsLoader>>;
 
+/** セッション一覧の1行。
+ * 取り消しの記録・Runway の連携情報・身元の修復記録は型からも外す。
+ * versions と referenceAvailability は画面の型との互換のために空配列で残し、テイクの任意項目 (送信全文・参照の記録・費用・承認・ファイルの身元・タイルのコマ情報) は値を持たない。
+ * これらの項目は一覧の行から読まず、開いているセッション (sessionLoader の session) から読む。
+ */
+export type SessionListEntry = Omit<SessionView, 'undo' | 'runway' | 'identityRepair'>;
+
+/** セッション一覧の1行に要らない重い項目 (版の履歴・取り消しの記録・テイクの送信全文と参照の記録・費用・タイルのコマ情報など) を外す。
+ * 一覧の行は名前・種類・作成日時とテイクの件数・状態だけを使う。開いているセッションは loader の session で全項目を返す。
+ * @param session 全項目のセッション
+ * @returns 一覧の行に使う項目だけを残したセッション
+ */
+function toSessionListEntry(session: SessionView): SessionListEntry {
+    const { undo: _undo, runway: _runway, identityRepair: _identityRepair, takes, ...rest } = session;
+    return {
+        ...rest, versions: [], referenceAvailability: [],
+        takes: takes.map(({ sentPrompt: _sentPrompt, sentReferences: _sentReferences, runwaySource: _runwaySource, cost: _cost, approval: _approval, file: _file, tile: _tile, tileMetadata: _tileMetadata, sentReferencePaths: _sentReferencePaths, ...take }) => take),
+    };
+}
+
 /** 作品・セッション一覧と参照・ブロックを返す。
  * @param args loader の引数
  * @returns 作品画面のデータ
  */
-export async function projectLoader({ context, params, request }: LoaderFunctionArgs) {
-    const { operations } = context.get(backgroundServicesContext);
-    const projectID = z.string().uuid().parse(params.projectId);
-    const data = await operations.openProject(projectID);
-    const references = await operations.searchReferences(new URL(request.url).searchParams.get('q') ?? '', projectID);
-    const currentState = await operations.readUIState();
-    const uiState = await operations.saveUIState({ lastProjectID: projectID, ...(currentState.lastProjectID !== projectID ? { lastSessionID: null } : {}) });
-    const durationTakes = data.sessions.flatMap((session) => session.takes.filter((take) =>
-        take.status === 'generating' || (take.status === 'submitting' && take.job?.submittedAt !== undefined)));
-    return { ...data, ...await operations.navigation(durationTakes), references, blocks: await operations.listBlocks(), uiState };
+export async function projectLoader(args: LoaderFunctionArgs) {
+    const data = await loadProject(args);
+    return { ...data, sessions: data.sessions.map(toSessionListEntry) };
 }
 export type ProjectLoaderData = Awaited<ReturnType<typeof projectLoader>>;
+
+/** 作品画面とセッション画面が共有する、全項目のセッションを含む作品のデータを読む。
+ * @param args loader の引数
+ * @returns 作品・全セッション・参照・ブロック・ナビゲーション
+ */
+async function loadProject({ context, params, request }: LoaderFunctionArgs) {
+    const { operations } = context.get(backgroundServicesContext);
+    const projectID = z.string().uuid().parse(params.projectId);
+    const query = new URL(request.url).searchParams.get('q') ?? '';
+    const [data, references, currentState, blocks] = await Promise.all([
+        operations.openProject(projectID),
+        operations.searchReferences(query, projectID),
+        operations.readUIState(),
+        operations.listBlocks(),
+    ]);
+    const durationTakes = data.sessions.flatMap((session) => session.takes.filter((take) =>
+        take.status === 'generating' || (take.status === 'submitting' && take.job?.submittedAt !== undefined)));
+    const [uiState, nav] = await Promise.all([
+        operations.saveUIState({ lastProjectID: projectID, ...(currentState.lastProjectID !== projectID ? { lastSessionID: null } : {}) }),
+        operations.navigation(durationTakes),
+    ]);
+    return { ...data, ...nav, references, blocks, uiState };
+}
 
 /** 選んだセッションとテイクを返す。
  * @param args loader の引数
  * @returns 生成画面のデータ
  */
 export async function sessionLoader(args: LoaderFunctionArgs) {
-    const data = await projectLoader(args);
+    const data = await loadProject(args);
     const session = data.sessions.find((entry) => entry.id === args.params.sessionId);
     if (!session) throw new Error('セッションが見つかりません。');
     const take = args.params.takeId ? session.takes.find((entry) => entry.id === args.params.takeId) : undefined;
     if (args.params.takeId && !take) throw new Error('テイクが見つかりません。');
     const { operations } = args.context.get(backgroundServicesContext);
-    const uiState = await operations.saveUIState({ lastProjectID: data.project.id, lastSessionID: session.id });
     let estimate: Awaited<ReturnType<typeof operations.estimateGeneration>> | undefined;
     let estimateError: string | undefined;
     // 編集途中の不完全な参照は画面全体の読み込みを止めず、生成欄へ理由を返す
-    try { estimate = await operations.estimateGeneration(data.project.id, session.id); }
-    catch (error) { estimateError = error instanceof Error ? error.message : String(error); }
-    return { ...data, uiState, session, take, generation: { capabilities: operations.generationCapabilities(session.kind), estimate, estimateError, monthlyUsage: await operations.monthlyUsage(), autoPolicy: operations.autoPolicyStatus(session) } };
+    const [uiState, monthlyUsage] = await Promise.all([
+        operations.saveUIState({ lastProjectID: data.project.id, lastSessionID: session.id }),
+        operations.monthlyUsage(),
+        (async () => {
+            // 画面に出すだけの見積もりなので、参照の索引は変更通知が来るまで使い回す
+            try { estimate = await operations.estimateGeneration(data.project.id, session.id, undefined, undefined, session, { shouldReuseReferenceIndex: true }); }
+            catch (error) { estimateError = error instanceof Error ? error.message : String(error); }
+        })(),
+    ]);
+    // 一覧の行には軽い形を渡し、開いているセッションだけを session で全項目返す
+    return { ...data, sessions: data.sessions.map(toSessionListEntry), uiState, session, take, generation: { capabilities: operations.generationCapabilities(session.kind), estimate, estimateError, monthlyUsage, autoPolicy: operations.autoPolicyStatus(session) } };
 }
 export type SessionLoaderData = Awaited<ReturnType<typeof sessionLoader>>;
 export type TakeLoaderData = SessionLoaderData;
@@ -92,10 +136,28 @@ export type TakeLoaderData = SessionLoaderData;
  * @param args loader の引数
  * @returns 素材ツール画面のデータ
  */
-export async function materialsLoader(args: LoaderFunctionArgs) {
-    const data = await projectLoader(args);
-    const { materials } = args.context.get(backgroundServicesContext).operations;
-    return { ...data, materials: await materials.inputs(data.project.id), worker: await materials.health(), jobs: await materials.list(data.project.id) };
+export async function materialsLoader({ context, params }: LoaderFunctionArgs) {
+    const { operations } = context.get(backgroundServicesContext);
+    const projectID = z.string().uuid().parse(params.projectId);
+    const { materials } = operations;
+    // 素材画面ではタイルコマ情報・ブロック一覧・参照検索・全作品のナビゲーションを省き、独立した読み出しをすべて並列化する
+    const [{ project, sessions }, currentState, inputs, worker, jobs] = await Promise.all([
+        operations.openProject(projectID, { includeTileMetadata: false }),
+        operations.readUIState(),
+        materials.inputs(projectID),
+        materials.health(),
+        materials.list(projectID),
+    ]);
+    const uiState = await operations.saveUIState({ lastProjectID: projectID, ...(currentState.lastProjectID !== projectID ? { lastSessionID: null } : {}) });
+    return {
+        project,
+        // 画面は直前に開いていたセッションが今もあるかだけを見るので、セッションは ID と名前だけ返す
+        sessions: sessions.map((session) => ({ id: session.id, name: session.name })),
+        references: [] as Awaited<ReturnType<typeof operations.searchReferences>>, blocks: [] as Awaited<ReturnType<typeof operations.listBlocks>>, uiState,
+        // 素材の身元は保存や実行のときにサーバーで照合し直すので、画面には送らない
+        materials: inputs.map(({ identity: _identity, ...material }) => material),
+        worker, jobs,
+    };
 }
 export type MaterialsLoaderData = Awaited<ReturnType<typeof materialsLoader>>;
 
@@ -266,6 +328,10 @@ export async function operationsAction({ context, params, request }: ActionFunct
                 result = await operations.editBlock(z.string().uuid().parse(body.blockID), z.string().parse(body.name), blockContentSchema.parse(body.content)); message = '定型文ブロックを更新しました。'; break;
             case 'deleteBlock':
                 result = await operations.deleteBlock(z.string().uuid().parse(body.blockID)); message = '定型文ブロックをごみ箱に移しました。'; break;
+            case 'assignTakeToVConCuts': {
+                const assigned = await operations.vcon.assignTakeToCuts(projectID, sessionID, z.string().uuid().parse(body.takeID));
+                result = assigned; message = `このテイクを Vコンテの${assigned.updatedCutIds.length}カットに当て込みました。`; break;
+            }
             default: throw new Error('指定した操作が見つかりません。');
         }
         return { ok: true, message, result };
@@ -279,16 +345,24 @@ export async function operationsAction({ context, params, request }: ActionFunct
 export async function vconLoader({ context, params }: LoaderFunctionArgs) {
     const { operations } = context.get(backgroundServicesContext);
     const projectID = z.string().uuid().parse(params.projectId);
-    const { project, sessions } = await operations.openProject(projectID);
-    const { vcon, missingFiles } = await operations.vcon.read(projectID);
-    const uiState = await operations.saveUIState({ lastProjectID: projectID });
-    return {
-        project, sessions, vcon, missingFiles,
-        worlds: await operations.vcon.listWorlds(projectID),
-        characters: await operations.vcon.listCharacters(),
-        assets: await operations.vcon.listAssets(projectID, sessions),
-        ...await operations.navigation(), uiState,
-    };
+    // 独立した正本読み込みを並列実行して画面初期表示・再取得の待ち時間を短縮する
+    const [{ project, sessions }, { vcon, missingFiles }, uiState, worlds, characters] = await Promise.all([
+        operations.openProject(projectID, { includeTileMetadata: false }),
+        operations.vcon.read(projectID),
+        operations.saveUIState({ lastProjectID: projectID }),
+        operations.vcon.listWorlds(projectID),
+        operations.vcon.listCharacters(),
+    ]);
+    const assets = await operations.vcon.listAssets(projectID, sessions);
+    // 右のドロワーはセッションとテイクの一覧だけを出すので、版の履歴やテイクの送信全文は送らない
+    const sessionSummaries = sessions.map((session) => ({
+        id: session.id, name: session.name, kind: session.kind, createdAt: session.createdAt, linkedCutIds: session.linkedCutIds, autoPolicy: session.autoPolicy,
+        takes: session.takes.map((take) => ({
+            id: take.id, number: take.number, status: take.status, path: take.path, isRejected: take.isRejected, ratings: take.ratings,
+            engine: take.engine ? { duration: take.engine.duration } : undefined,
+        })),
+    }));
+    return { project, sessions: sessionSummaries, vcon, missingFiles, worlds, characters, assets, uiState };
 }
 export type VConLoaderData = Awaited<ReturnType<typeof vconLoader>>;
 
