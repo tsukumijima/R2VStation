@@ -9,7 +9,7 @@ import { TransientPollError } from '~/.server/engines/adapter';
 import { capabilities, imageModels, isImageEngine } from '~/.server/engines/capabilities';
 import { estimateCost } from '~/.server/engines/pricing';
 import { formatReference } from '~/.server/engines/prompt';
-import { locateReference } from '~/.server/engines/references';
+import { resolveSendFile } from '~/.server/engines/references';
 import { identify, readJSON, sameFile, serialize, writeJSON } from '~/.server/fs';
 import { identitySchema } from '~/.server/schema';
 
@@ -72,7 +72,7 @@ export class RunwayBrowser {
      * @param dataDirectory アセットの対応とジョブの保存先
      * @param operations Runway セッションの URL を保存する操作層
      */
-    constructor(private readonly config: Config, dataDirectory: string, private readonly operations?: Pick<Operations, 'readSession' | 'changeSession'>) {
+    constructor(private readonly config: Config, private readonly dataDirectory: string, private readonly operations?: Pick<Operations, 'readSession' | 'changeSession'>) {
         this.directory = path.join(dataDirectory, 'runway');
     }
 
@@ -219,7 +219,9 @@ export class RunwayBrowser {
         const cache = await this.readOptional(cachePath, assetsSchema) ?? { assets: [], folders: [] };
         for (const reference of take.sentReferences) {
             signal.throwIfAborted();
-            const { filePath, reference: located } = await locateReference(this.config.projectsRoot, reference);
+            // 音声を渡さない設定の参照動画は、音声を外した複製をアセットとして上げる
+            const { filePath, identity } = await resolveSendFile(this.config, this.dataDirectory, reference, signal);
+            const located = { identity };
             // 同じファイル ID を優先し、移動や複製では内容の一致から既存アセットを再利用する
             let asset = cache.assets.find((item) => sameFile(item.identity, located.identity) && item.identity.fingerprint === located.identity.fingerprint) ??
                 cache.assets.find((item) => item.identity.fingerprint === located.identity.fingerprint);
@@ -309,10 +311,11 @@ export class RunwayBrowser {
         // 並列アップロードでは完了順に番号が付くため、各素材の表示を待ってから次へ進む
         for (const reference of take.sentReferences ?? []) {
             signal.throwIfAborted();
-            const { filePath } = await locateReference(this.config.projectsRoot, reference);
+            const { filePath, identity } = await resolveSendFile(this.config, this.dataDirectory, reference, signal);
             const number = ++numbers[reference.kind];
             const label = `${{ image: 'Image', video: 'Video', audio: 'Audio' }[reference.kind]} ${number}`;
-            const known = cache.assets.find((asset) => asset.identity.fingerprint === reference.identity.fingerprint);
+            // アップロードしたファイル (音声を外した複製を含む) の指紋でアセットを引く
+            const known = cache.assets.find((asset) => asset.identity.fingerprint === identity.fingerprint);
             // 名前は検索の手掛かりにだけ使い、追加したチップのアセット ID で対応を確定する
             if (known) {
                 let isMatched = false;

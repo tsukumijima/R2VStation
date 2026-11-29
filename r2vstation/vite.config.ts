@@ -5,6 +5,13 @@ import tsconfigPaths from 'vite-tsconfig-paths';
 
 
 export default defineConfig(({ isSsrBuild }) => ({
+    // サーバー専用のネイティブモジュール (.node) がクライアントの依存スキャンへ混入するのを防ぐ
+    optimizeDeps: {
+        exclude: ['@napi-rs/canvas', '@napi-rs/canvas-win32-x64-msvc'],
+    },
+    ssr: {
+        external: ['@napi-rs/canvas'],
+    },
     // custom server の Express アプリをサーバービルドの起点にする
     build: {
         rollupOptions: isSsrBuild ? {

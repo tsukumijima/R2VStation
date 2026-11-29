@@ -16,6 +16,8 @@ export const engineSchema = z.object({
 });
 export const referenceSchema = z.object({
     refId: z.string().uuid(), identity: identitySchema, path: relativePathSchema, kind: z.enum(['image', 'video', 'audio']),
+    // 参照動画の音声をエンジンへ渡すか (省略時は渡す)。false のときは投入時に音声トラックを除いた複製を送る
+    includeAudio: z.boolean().optional(),
 });
 export const inlineSchema = z.union([
     z.object({ type: z.literal('text'), text: z.string() }),
@@ -66,7 +68,8 @@ export const takeSchema = z.object({
         referenceVideoSeconds: z.number().optional(),
         usage: z.record(z.string(), z.unknown()).optional(),
     }).optional(),
-    approval: z.object({ approvedAt: z.string(), estimateJpy: z.number(), via: z.enum(['ui', 'mcp']) }).optional(),
+    // isAutoPolicy は、人の都度の承認ではなくセッションの自律生成ポリシーの枠内で投入したことを表す
+    approval: z.object({ approvedAt: z.string(), estimateJpy: z.number(), via: z.enum(['ui', 'mcp']), isAutoPolicy: z.boolean().optional() }).optional(),
     draftOf: z.string().uuid().optional(), ratings: ratingsSchema, memo: z.string(), createdAt: z.string(),
 }).refine((take) => take.origin === 'manual' || take.engine !== undefined, '生成テイクのエンジン設定がありません。')
     .transform((take) => {
@@ -84,12 +87,25 @@ const undoSchema = z.object({ id: z.string().uuid().optional(), takes: z.array(z
 export const blockSchema = z.object({
     schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), content: blockContentSchema, updatedAt: z.string(),
 });
+/** セッション単位の自律生成ポリシー。提供元 (エンジン ID) ごとに上限を宣言する */
+export const autoPolicySchema = z.object({
+    enabled: z.boolean(),
+    providers: z.record(z.string(), z.object({
+        enabled: z.boolean(),
+        maxTakes: z.number().int().nonnegative().nullable(),
+        maxCredits: z.number().nonnegative().nullable(),
+        maxJpy: z.number().nonnegative().nullable(),
+    })),
+});
 export const sessionSchema = z.object({
     schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), createdAt: z.string(),
     kind: z.enum(['video', 'image']).default('video'),
     draft: compositionSchema,
     versions: z.array(z.object({ version: z.number().int().positive(), createdAt: z.string(), composition: compositionSchema, blocks: z.array(blockSchema).optional() })),
     takes: z.array(takeSchema),
+    // Vコンテのどのカットのために作ったセッションか (VCon.json の cuts[].id)
+    linkedCutIds: z.array(z.string().min(1)).optional(),
+    autoPolicy: autoPolicySchema.optional(),
     runway: z.object({ sessionUrl: z.string().url(), pendingTakeID: z.string().uuid().optional() }).optional(),
     identityRepair: z.object({ previousID: z.string().uuid(), repairedAt: z.string(), reason: z.string() }).optional(),
     // 取り消す前の値だけを残し、現在の採否はファイルの置き場所から求める
@@ -112,6 +128,8 @@ export type Session = z.infer<typeof sessionSchema>;
 export type Take = z.infer<typeof takeSchema>;
 export type Folder = z.infer<typeof folderSchema>;
 export type PromptBlock = z.infer<typeof blockSchema>;
+export type AutoPolicy = z.infer<typeof autoPolicySchema>;
+export type Reference = z.infer<typeof referenceSchema>;
 
 /** 複製・削除をまたいで、同じ生成の課金を識別する。
  * @param take 計上するテイク
@@ -129,3 +147,188 @@ export function generationBillingID(take: Take): string {
 export function generationGroup(session: Pick<Session, 'takes'>, take: Take): Take[] {
     return take.groupID ? session.takes.filter((item) => item.groupID === take.groupID) : [take];
 }
+
+// ---- Vコンテ・3D ワールド・キャラクター (03_Previs と Library/Characters の正本) ----
+
+const vector3Schema = z.tuple([z.number(), z.number(), z.number()]);
+const hexColorSchema = z.string().regex(/^#[0-9a-f]{6}$/i, '色は #RRGGBB で指定してください。');
+const poseSchema = z.enum(['stand', 'sit', 'walk', 'wave', 'point']);
+const transitionSchema = z.enum(['cut', 'fade', 'dissolve']);
+/** 作品フォルダからの相対パス (例: 04_Media/Music/song.mp3) */
+const projectFileSchema = relativePathSchema;
+
+/** Library/Characters/<キャラクター>/Character.json */
+export const characterSchema = z.object({
+    schemaVersion: z.literal(1),
+    name: z.string().min(1),
+    heightCm: z.number().positive().max(400).default(160),
+    headRatio: z.number().positive().max(20).default(6.5),
+    color: hexColorSchema.default('#e2b857'),
+    description: z.string().default(''),
+});
+
+/** 03_Previs/Worlds/<ワールド>/World.json */
+export const worldSchema = z.object({
+    schemaVersion: z.literal(1),
+    id: z.string().min(1),
+    name: z.string().min(1),
+    description: z.string().default(''),
+    ambientLight: z.object({ intensity: z.number().nonnegative(), color: hexColorSchema }).default({ intensity: 0.6, color: '#ffffff' }),
+    sunDirection: vector3Schema.default([0.5, 1, 0.3]),
+    defaultOverrideColor: hexColorSchema.default('#d4d7dc'),
+    useFlatPrevisShading: z.boolean().default(true),
+    objects: z.array(z.object({
+        id: z.string().min(1),
+        name: z.string(),
+        kind: z.enum(['glb', 'box', 'cylinder', 'plane', 'sphere']),
+        // ワールドのフォルダからの相対パス (例: Assets/chair.glb)
+        assetPath: relativePathSchema.optional(),
+        dimensions: vector3Schema.optional(),
+        position: vector3Schema,
+        rotation: vector3Schema,
+        scale: vector3Schema,
+        color: hexColorSchema.optional(),
+    }).refine((object) => object.kind !== 'glb' || object.assetPath !== undefined, '.glb のオブジェクトには assetPath を指定してください。')).default([]),
+    characters: z.array(z.object({
+        id: z.string().min(1),
+        characterName: z.string().min(1),
+        position: vector3Schema,
+        rotationY: z.number(),
+        headYaw: z.number().default(0),
+        headPitch: z.number().default(0),
+        pose: poseSchema.default('stand'),
+    })).default([]),
+});
+
+/** カット内のキーフレーム (この時刻の状態を固定し、次のキーフレームまで補間または保持する) */
+export const vconFrameSchema = z.object({
+    id: z.string().min(1),
+    offsetSec: z.number().nonnegative(),
+    easing: z.enum(['linear', 'ease-in-out', 'ease-in', 'ease-out', 'quick']).default('linear'),
+    camera: z.object({
+        position: vector3Schema,
+        target: vector3Schema,
+        // 35mm 判換算の焦点距離
+        fovMm: z.number().min(10).max(300),
+        fStop: z.number().min(1.4).max(22),
+        focusDistance: z.number().nonnegative(),
+        bokehStrength: z.number().nonnegative(),
+        exposureEv: z.number(),
+        lensShiftY: z.number(),
+        panFocus: z.boolean(),
+        roll: z.number().default(0),
+        aspect: z.number().positive().default(16 / 9),
+        verticalCorrection: z.boolean().default(false),
+        clipNear: z.number().positive().default(0.05),
+    }).optional(),
+    // キーはワールドのオブジェクト ID かキャラクターの配置 ID
+    objects: z.record(z.string(), z.object({
+        position: vector3Schema,
+        rotation: vector3Schema,
+        scale: vector3Schema.optional(),
+        headYaw: z.number().optional(),
+        headPitch: z.number().optional(),
+        pose: poseSchema.optional(),
+    })).optional(),
+    layers2d: z.array(z.object({
+        id: z.string().min(1),
+        filePath: projectFileSchema,
+        identity: identitySchema.optional(),
+        // キャンバス中央を原点とした画像中心の相対位置 (%)。y は下向きが正
+        x: z.number(),
+        y: z.number(),
+        // キャンバス幅を基準にした表示倍率 (1.0 でキャンバス内に収まる基準サイズ)
+        scale: z.number().positive(),
+        rotationDeg: z.number(),
+        opacity: z.number().min(0).max(1),
+        zIndex: z.number().int(),
+    })).optional(),
+    canvasBg: z.enum(['black', 'white']).optional(),
+});
+
+/** カットの入力の形。既定値を持たない項目だけで組み、部分更新 (.partial()) で省略した項目が既定値に戻らないようにする
+ * (Zod 4 では optional の内側の default も適用されるため、既定値は vconCutSchema の変換で補う)
+ */
+export const vconCutBaseSchema = z.object({
+    id: z.string().min(1),
+    title: z.string().optional(),
+    durationSec: z.number().positive().max(600),
+    sceneDescription: z.string().optional(),
+    dialogues: z.array(z.object({
+        id: z.string().min(1), speaker: z.string(), text: z.string(),
+        offsetSec: z.number().nonnegative(), durationSec: z.number().positive(),
+    })).optional(),
+    transitionIn: transitionSchema.optional(),
+    transitionOut: transitionSchema.optional(),
+    transitionDurationSec: z.number().nonnegative().optional(),
+    mode: z.enum(['blank', 'text', '2d', '3d', 'video']).optional(),
+    worldId: z.string().optional(),
+    frames: z.array(vconFrameSchema).optional(),
+    videoSource: z.object({
+        filePath: projectFileSchema,
+        identity: identitySchema.optional(),
+        inSec: z.number().nonnegative(),
+        outSec: z.number().positive(),
+        muted: z.boolean().default(false),
+    }).refine((source) => source.outSec > source.inSec, '動画の終了位置は開始位置より後にしてください。').optional(),
+    linkedSessionIds: z.array(z.string().uuid()).optional(),
+    selectedTakeRef: z.object({ sessionId: z.string().uuid(), takeId: z.string().uuid() }).optional(),
+});
+export const vconCutSchema = vconCutBaseSchema.transform((cut) => {
+    // 先頭の楔 (offsetSec = 0) は必須で、楔は時刻順に並べる
+    const frames = [...cut.frames ?? []].sort((left, right) => left.offsetSec - right.offsetSec);
+    if (frames[0]?.offsetSec !== 0) frames.unshift({ id: `${cut.id}-f0`, offsetSec: 0, easing: 'linear' });
+    return {
+        ...cut, frames,
+        title: cut.title ?? '', sceneDescription: cut.sceneDescription ?? '', dialogues: cut.dialogues ?? [],
+        transitionIn: cut.transitionIn ?? 'cut', transitionOut: cut.transitionOut ?? 'cut', transitionDurationSec: cut.transitionDurationSec ?? 0.5,
+        mode: cut.mode ?? 'text', linkedSessionIds: cut.linkedSessionIds ?? [],
+    };
+});
+
+/** キャラクターの部分更新用スキーマ (省略した項目を既定値で上書きしないため default を持たない) */
+export const characterPatchSchema = z.object({
+    heightCm: z.number().positive().max(400).optional(),
+    headRatio: z.number().positive().max(20).optional(),
+    color: hexColorSchema.optional(),
+    description: z.string().optional(),
+});
+
+export const vconSchema = z.object({
+    schemaVersion: z.literal(1),
+    fps: z.number().int().positive().max(120).default(24),
+    resolution: z.object({
+        width: z.number().int().positive().refine((value) => value % 2 === 0, '解像度の幅は偶数にしてください。'),
+        height: z.number().int().positive().refine((value) => value % 2 === 0, '解像度の高さは偶数にしてください。'),
+    }).default({ width: 1280, height: 720 }),
+    bpm: z.number().positive().nullable().default(null),
+    bpmOffsetSec: z.number().default(0),
+    audioTracks: z.array(z.object({
+        id: z.string().min(1),
+        filePath: projectFileSchema,
+        identity: identitySchema.optional(),
+        label: z.string().default(''),
+        // タイムライン上の開始位置と、素材の中の使う範囲
+        startSec: z.number().nonnegative(),
+        inSec: z.number().nonnegative(),
+        outSec: z.number().positive(),
+        // 音量 (%)。100 で元の音量
+        volume: z.number().nonnegative().max(400).default(100),
+        fadeInSec: z.number().nonnegative().default(0),
+        fadeOutSec: z.number().nonnegative().default(0),
+        muted: z.boolean().default(false),
+    }).refine((track) => track.outSec > track.inSec, '音声の終了位置は開始位置より後にしてください。')).default([]),
+    cuts: z.array(vconCutSchema).default([]),
+    characterOverrides: z.record(z.string(), z.object({
+        heightCm: z.number().positive().max(400).optional(),
+        headRatio: z.number().positive().max(20).optional(),
+        color: hexColorSchema.optional(),
+        description: z.string().optional(),
+    })).default({}),
+}).refine((vcon) => new Set(vcon.cuts.map((cut) => cut.id)).size === vcon.cuts.length, 'カットの ID が重複しています。');
+
+export type Character = z.infer<typeof characterSchema>;
+export type World = z.infer<typeof worldSchema>;
+export type VCon = z.infer<typeof vconSchema>;
+export type VConCut = z.infer<typeof vconCutSchema>;
+export type VConFrame = z.infer<typeof vconFrameSchema>;

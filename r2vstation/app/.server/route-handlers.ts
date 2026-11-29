@@ -1,8 +1,9 @@
 import { z } from 'zod';
 
 import { locateReference } from '~/.server/engines/references';
-import { blockContentSchema, compositionSchema, ratingChangeSchema } from '~/.server/schema';
+import { autoPolicySchema, blockContentSchema, characterPatchSchema, compositionSchema, ratingChangeSchema, vconSchema, worldSchema } from '~/.server/schema';
 import { uiStateChangeSchema, uploadDestinationSchema } from '~/.server/ui-state';
+import { vconCutInputSchema } from '~/.server/vcon';
 import { workerOptionsSchema } from '~/.server/worker';
 import { backgroundServicesContext } from '~/context';
 
@@ -82,7 +83,7 @@ export async function sessionLoader(args: LoaderFunctionArgs) {
     // 編集途中の不完全な参照は画面全体の読み込みを止めず、生成欄へ理由を返す
     try { estimate = await operations.estimateGeneration(data.project.id, session.id); }
     catch (error) { estimateError = error instanceof Error ? error.message : String(error); }
-    return { ...data, uiState, session, take, generation: { capabilities: operations.generationCapabilities(session.kind), estimate, estimateError, monthlyUsage: await operations.monthlyUsage() } };
+    return { ...data, uiState, session, take, generation: { capabilities: operations.generationCapabilities(session.kind), estimate, estimateError, monthlyUsage: await operations.monthlyUsage(), autoPolicy: operations.autoPolicyStatus(session) } };
 }
 export type SessionLoaderData = Awaited<ReturnType<typeof sessionLoader>>;
 export type TakeLoaderData = SessionLoaderData;
@@ -104,7 +105,13 @@ export type MaterialsLoaderData = Awaited<ReturnType<typeof materialsLoader>>;
  */
 export async function libraryLoader({ context, request }: LoaderFunctionArgs) {
     const { operations } = context.get(backgroundServicesContext);
-    return { references: await operations.searchReferences(new URL(request.url).searchParams.get('q') ?? ''), blocks: await operations.listBlocks(), ...await operations.navigation(), uiState: await operations.readUIState() };
+    return {
+        references: await operations.searchReferences(new URL(request.url).searchParams.get('q') ?? ''),
+        blocks: await operations.listBlocks(),
+        characters: await operations.vcon.listCharacters(),
+        ...await operations.navigation(),
+        uiState: await operations.readUIState(),
+    };
 }
 export type LibraryLoaderData = Awaited<ReturnType<typeof libraryLoader>>;
 
@@ -173,7 +180,7 @@ export async function operationsAction({ context, params, request }: ActionFunct
         let message: string;
         switch (intent) {
             case 'captureFrame':
-                result = await operations.captureFrame(projectID, sessionID, z.string().uuid().parse(body.takeID), z.number().nonnegative().parse(body.seconds), uploadDestinationSchema.parse(body.destination)); message = 'このコマを画像として保存しました。'; break;
+                result = await operations.captureFrame(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), z.string().uuid().parse(body.takeID), z.number().nonnegative().parse(body.seconds), uploadDestinationSchema.parse(body.destination)); message = 'このコマを画像として保存しました。'; break;
             case 'appendReferences':
                 result = await operations.appendReferences(projectID, sessionID, z.array(z.string()).min(1).parse(body.paths)); message = '参照欄に素材を追加しました。'; break;
             case 'composeGrid':
@@ -205,6 +212,14 @@ export async function operationsAction({ context, params, request }: ActionFunct
                 }
                 break;
             }
+            case 'submitAutonomousGeneration': {
+                const options = z.object({ composition: compositionSchema.optional(), draftTakeID: z.string().uuid().optional() }).parse(body);
+                result = await operations.submitAutonomousGeneration(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), { ...options, via: 'ui' }); message = '自律生成の枠内で、生成を待ち行列に追加しました。'; break;
+            }
+            case 'updateSessionAutoPolicy':
+                result = await operations.updateSessionAutoPolicy(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), autoPolicySchema.nullable().parse(body.policy)); message = body.policy ? '自律生成の設定を保存しました。' : '自律生成の設定を外しました。'; break;
+            case 'readSessionAutoPolicy':
+                result = await operations.readSessionAutoPolicy(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID)); message = '自律生成の設定を読み込みました。'; break;
             case 'approveReservation':
                 result = await operations.approveReservation(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), z.string().uuid().parse(body.takeID), z.number().nonnegative().parse(body.approvedEstimateJpy)); message = '予約を承認し、待ち行列に追加しました。'; break;
             case 'cancelGeneration':
@@ -241,6 +256,10 @@ export async function operationsAction({ context, params, request }: ActionFunct
                 result = await operations.undoTakeOperation(projectID, sessionID, z.string().uuid().optional().parse(body.operationId)); message = 'テイクの操作を元に戻しました。'; break;
             case 'saveReferenceDescription':
                 result = await operations.saveReferenceDescription(z.string().parse(body.path), z.string().parse(body.description)); message = '参照の説明を保存しました。'; break;
+            case 'saveCharacter':
+                result = await operations.vcon.saveCharacter(z.string().parse(body.name), characterPatchSchema.parse(body.character)); message = 'キャラクターの設定を保存しました。'; break;
+            case 'saveProjectCharacterOverride':
+                result = await operations.vcon.setCharacterOverride(projectID, z.string().min(1).parse(body.name), characterPatchSchema.parse(body.character)); message = '作品専用のキャラクター設定を保存しました。'; break;
             case 'createBlock':
                 result = await operations.createBlock(z.string().parse(body.name), blockContentSchema.parse(body.content)); message = '定型文ブロックを作成しました。'; break;
             case 'editBlock':
@@ -248,6 +267,93 @@ export async function operationsAction({ context, params, request }: ActionFunct
             case 'deleteBlock':
                 result = await operations.deleteBlock(z.string().uuid().parse(body.blockID)); message = '定型文ブロックをごみ箱に移しました。'; break;
             default: throw new Error('指定した操作が見つかりません。');
+        }
+        return { ok: true, message, result };
+    });
+}
+
+/** Vコンテ画面のデータ (作品・Vコンテ・ワールド・キャラクター・作品内の素材・全セッションとテイク) を返す。
+ * @param args loader の引数
+ * @returns Vコンテ画面のデータ
+ */
+export async function vconLoader({ context, params }: LoaderFunctionArgs) {
+    const { operations } = context.get(backgroundServicesContext);
+    const projectID = z.string().uuid().parse(params.projectId);
+    const { project, sessions } = await operations.openProject(projectID);
+    const { vcon, missingFiles } = await operations.vcon.read(projectID);
+    const uiState = await operations.saveUIState({ lastProjectID: projectID });
+    return {
+        project, sessions, vcon, missingFiles,
+        worlds: await operations.vcon.listWorlds(projectID),
+        characters: await operations.vcon.listCharacters(),
+        assets: await operations.vcon.listAssets(projectID, sessions),
+        ...await operations.navigation(), uiState,
+    };
+}
+export type VConLoaderData = Awaited<ReturnType<typeof vconLoader>>;
+
+/** Vコンテ画面の action。Vコンテ・ワールド・キャラクター・書き出しの intent を処理し、それ以外 (コマの切り出し・素材ツール・セッションの操作) は共通の action へ渡す。
+ * @param args action の引数
+ * @returns 操作結果と成功通知に使える文言
+ */
+export async function vconAction(args: ActionFunctionArgs) {
+    const { context, params, request } = args;
+    // アップロードは共通の action が受け持つ
+    if (!request.headers.get('content-type')?.startsWith('application/json')) return operationsAction(args);
+    const body = z.record(z.string(), z.unknown()).parse(await request.clone().json());
+    const vconIntents = [
+        'readVCon', 'saveVCon', 'upsertVConCut', 'deleteVConCut', 'reorderVConCuts',
+        'linkCutSession', 'unlinkCutSession', 'captureVideoFrame', 'saveProjectCharacterOverride',
+        'saveWorld', 'deleteWorld', 'saveCharacter', 'createSessionFromVConRange', 'exportVConVideo', 'exportVConYmmp',
+    ];
+    // Vコンテ以外の intent は、本文を読み直せる複製を残したまま共通の action へ渡す
+    if (!vconIntents.includes(String(body.intent))) return operationsAction(args);
+    return respond(async () => {
+        const { operations } = context.get(backgroundServicesContext);
+        const projectID = z.string().uuid().parse(params.projectId);
+        let result: unknown;
+        let message: string;
+        switch (body.intent) {
+            case 'readVCon':
+                result = await operations.vcon.read(projectID); message = 'Vコンテを読み込みました。'; break;
+            case 'saveVCon':
+                result = await operations.vcon.save(projectID, vconSchema.parse(body.vcon)); message = 'Vコンテを保存しました。'; break;
+            case 'upsertVConCut':
+                result = await operations.vcon.upsertCut(projectID, vconCutInputSchema.parse(body.cut), z.number().int().nonnegative().optional().parse(body.index)); message = 'カットを保存しました。'; break;
+            case 'deleteVConCut':
+                result = await operations.vcon.deleteCut(projectID, z.string().parse(body.cutId)); message = 'カットを削除しました。'; break;
+            case 'reorderVConCuts':
+                result = await operations.vcon.reorderCuts(projectID, z.array(z.string()).parse(body.cutIds)); message = 'カットを並べ替えました。'; break;
+            case 'linkCutSession':
+                await operations.vcon.setCutSessionLink(projectID, z.string().min(1).parse(body.cutId), z.string().uuid().parse(body.sessionId), true);
+                result = { linked: true }; message = 'セッションをカットへ紐づけました。'; break;
+            case 'unlinkCutSession':
+                await operations.vcon.setCutSessionLink(projectID, z.string().min(1).parse(body.cutId), z.string().uuid().parse(body.sessionId), false);
+                result = { linked: false }; message = 'セッションの紐づけを解除しました。'; break;
+            case 'captureVideoFrame': {
+                const parsed = z.object({
+                    filePath: z.string().min(1),
+                    seconds: z.number().nonnegative(),
+                    kind: z.enum(['Location', 'Look', 'Motion', 'Other']),
+                }).parse(body);
+                result = await operations.vcon.captureVideoFrame(projectID, parsed.filePath, parsed.seconds, parsed.kind);
+                message = '動画のコマを静止画として保存しました。';
+                break;
+            }
+            case 'saveWorld':
+                result = await operations.vcon.saveWorld(projectID, worldSchema.omit({ schemaVersion: true, id: true }).extend({ id: z.string().optional() }).parse(body.world)); message = 'ワールドを保存しました。'; break;
+            case 'deleteWorld':
+                result = await operations.vcon.deleteWorld(projectID, z.string().parse(body.worldId)); message = 'ワールドをごみ箱に移しました。'; break;
+            case 'saveCharacter':
+                result = await operations.vcon.saveCharacter(z.string().parse(body.name), characterPatchSchema.parse(body.character)); message = 'キャラクターの設定を保存しました。'; break;
+            case 'saveProjectCharacterOverride':
+                result = await operations.vcon.setCharacterOverride(projectID, z.string().min(1).parse(body.name), characterPatchSchema.parse(body.character)); message = '作品専用のキャラクター設定を保存しました。'; break;
+            case 'createSessionFromVConRange':
+                result = await operations.vcon.createSessionFromRange(projectID, z.object({ cutIds: z.array(z.string()).min(1), name: z.string().optional(), exportPath: z.string().optional() }).parse(body)); message = '選んだカットから生成セッションを作りました。'; break;
+            case 'exportVConVideo':
+                result = await operations.vcon.exportRange(projectID, z.object({ cutIds: z.array(z.string()).min(1).optional(), name: z.string().optional(), includeAudio: z.boolean().optional() }).parse(body)); message = 'プリビズ動画を書き出しました。'; break;
+            default:
+                result = await operations.vcon.exportYmmp(projectID, z.object({ previsVideoPath: z.string().optional() }).parse(body)); message = 'YMM4 のプロジェクトを 01_Project に書き出しました。'; break;
         }
         return { ok: true, message, result };
     });

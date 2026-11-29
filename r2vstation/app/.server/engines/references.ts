@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -124,6 +124,50 @@ export async function referenceDuration(filePath: string, cacheDirectory: string
     return (await referenceMediaInfo(filePath, cacheDirectory)).duration;
 }
 
+/** 参照動画から音声トラックだけを無劣化で外した複製を作り、キャッシュから返す。
+ * 映像は再エンコードせず (`-c:v copy`)、同じ元ファイルには一度だけ ffmpeg を実行する。
+ * @param filePath 元の動画の絶対パス
+ * @param identity 元の動画の身元 (指紋をキャッシュのキーにする)
+ * @param cacheDirectory 音声を外した複製の置き場
+ * @param signal 終了通知
+ * @returns 音声を外した複製の絶対パス (元のファイル名に _noaudio を付けた名前)
+ */
+export async function mutedVideoCopy(filePath: string, identity: FileIdentity, cacheDirectory: string, signal?: AbortSignal): Promise<string> {
+    const source = path.parse(filePath);
+    // Runway のアセット名にも使われるので、元の名前が読める形で置く
+    const directory = path.join(cacheDirectory, identity.fingerprint);
+    const destination = path.join(directory, `${source.name}_noaudio${source.ext}`);
+    await serialize(directory, async () => {
+        try { await stat(destination); return; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        await mkdir(directory, { recursive: true });
+        // 書き込み途中のファイルを完成品として再利用しないよう、一時ファイルに書いてから置き換える
+        const temporary = path.join(directory, `${randomBytes(8).toString('hex')}.tmp${source.ext}`);
+        try {
+            await execute('ffmpeg', ['-v', 'error', '-nostdin', '-y', '-i', filePath, '-map', '0:v', '-c:v', 'copy', '-an', '-movflags', '+faststart', temporary], { windowsHide: true, signal });
+            await rename(temporary, destination);
+        } finally {
+            await rm(temporary, { force: true });
+        }
+    });
+    return destination;
+}
+
+/** 参照の現在地を探し、エンジンへ送るファイルを決める。
+ * 音声を渡さない設定の参照動画は、音声を外した複製とその身元を返す。
+ * @param config 作品ルートの設定
+ * @param dataDirectory キャッシュの保存先
+ * @param reference 固定した参照
+ * @param signal 終了通知
+ * @returns 送るファイルの絶対パスと身元、元の参照の現在地
+ */
+export async function resolveSendFile(config: Pick<Config, 'projectsRoot'>, dataDirectory: string, reference: Composition['references'][number], signal?: AbortSignal) {
+    const located = await locateReference(config.projectsRoot, reference);
+    if (reference.kind !== 'video' || reference.includeAudio !== false) return { filePath: located.filePath, identity: located.reference.identity, located };
+    const filePath = await mutedVideoCopy(located.filePath, located.reference.identity, path.join(dataDirectory, 'cache/muted-refs'), signal);
+    return { filePath, identity: await identify(filePath), located };
+}
+
 /** 投入に登録した動画だけを、専用の配信口と quick tunnel で公開する。 */
 export class ReferenceDelivery {
     private server?: Server;
@@ -231,7 +275,8 @@ export async function prepareReferences(config: Config, dataDirectory: string, r
     let falDataUriBytes = 0;
     // 種類ごとの番号は元の並びを保ち、変換で順序を変えない
     for (const reference of references) {
-        let { filePath } = await locateReference(config.projectsRoot, reference);
+        // 音声を渡さない設定の参照動画は、音声を外した複製を送る
+        let { filePath } = await resolveSendFile(config, dataDirectory, reference, signal);
         // 透過部分がある画像は PNG で保持し、送信先の上限を超えるときだけ縮小する
         if (reference.kind === 'image') {
             const metadata = await sharp(filePath).metadata();

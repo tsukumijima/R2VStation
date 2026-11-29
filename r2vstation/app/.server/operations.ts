@@ -6,6 +6,7 @@ import dayjs from 'dayjs';
 import sharp from 'sharp';
 import { z } from 'zod';
 
+import { evaluateAutoPolicy } from '~/.server/auto-policy';
 import { generationBudgetEntry, initializeBudgetLedger, readBudgetLedger, recordBudgetEntries } from '~/.server/budget';
 import { listProjects, listSessions, projectFolders, projectSubfolders, type ProjectEntry, type SessionEntry } from '~/.server/catalog';
 import { capabilities, engineCapabilities, isImageEngine } from '~/.server/engines/capabilities';
@@ -18,10 +19,11 @@ import { locateReference, referenceDuration, referenceMediaInfo, type ReferenceS
 import { audioExtensions, identify, imageExtensions, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
 import { Materials } from '~/.server/materials';
 import { captureFrame, MediaAccess } from '~/.server/media';
-import { blockContentSchema, blockSchema, compositionSchema, folderSchema, generationGroup, projectSchema, ratingChangeSchema, sessionSchema, type Composition, type FileIdentity, type PromptBlock, type Session, type Take } from '~/.server/schema';
+import { autoPolicySchema, blockContentSchema, blockSchema, compositionSchema, folderSchema, generationGroup, projectSchema, ratingChangeSchema, sessionSchema, type AutoPolicy, type Composition, type FileIdentity, type PromptBlock, type Session, type Take } from '~/.server/schema';
 import { assertAbsent, type FileSync } from '~/.server/sync';
 import { readTileMetadata, tileMetadataPath, type TileMetadata } from '~/.server/tiles/metadata';
 import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSchema } from '~/.server/ui-state';
+import { VConStudio } from '~/.server/vcon';
 
 import type { Config } from '~/.server/config';
 import type { EngineAdapter } from '~/.server/engines/adapter';
@@ -47,6 +49,7 @@ export const defaultImageComposition: Composition = {
 export class Operations {
     readonly media: MediaAccess;
     readonly materials: Materials;
+    readonly vcon: VConStudio;
     readonly adapters: EngineAdapter[];
     /**
      * @param config 検証済みの設定
@@ -56,6 +59,7 @@ export class Operations {
     constructor(readonly config: Config, readonly sync: FileSync, readonly dataDirectory = path.resolve('data')) {
         this.media = new MediaAccess(config.projectsRoot);
         this.materials = new Materials(config, sync, this.media, dataDirectory);
+        this.vcon = new VConStudio(this);
         this.adapters = [new ModelArkAdapter(config.modelark), new FalAdapter(config.fal), new ImageAPIAdapter('openai', config, dataDirectory), new ImageAPIAdapter('google', config, dataDirectory)];
     }
 
@@ -268,7 +272,7 @@ export class Operations {
      * @returns 登録したテイク
      */
     async generate(projectID: string, sessionID: string, options: { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string } = {}): Promise<Take> {
-        return this.enqueueGeneration(projectID, sessionID, options, false);
+        return this.enqueueGeneration(projectID, sessionID, options, 'approved');
     }
 
     /** MCP が使う予約を作る。ここからは有料・無料とも投入しない。
@@ -278,7 +282,61 @@ export class Operations {
      * @returns 承認待ちのテイク
      */
     async reserveGeneration(projectID: string, sessionID: string, options: { composition?: Composition; draftTakeID?: string } = {}): Promise<Take> {
-        return this.enqueueGeneration(projectID, sessionID, options, true);
+        return this.enqueueGeneration(projectID, sessionID, options, 'reserved');
+    }
+
+    /** セッションの自律生成ポリシーの枠内なら、承認待ちに止めずに待ち行列へ入れる。
+     * 枠を超えるとき・ポリシーが無効なときは、理由と残りの枠を添えて断る。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param options 入力・本生成の元・呼び出し元
+     * @returns 待ち行列に入れたテイク
+     */
+    async submitAutonomousGeneration(projectID: string, sessionID: string, options: { composition?: Composition; draftTakeID?: string; via?: 'ui' | 'mcp' } = {}): Promise<Take> {
+        return this.enqueueGeneration(projectID, sessionID, options, 'policy');
+    }
+
+    /** セッションの自律生成ポリシーを保存する。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param policy 新しいポリシー。null で設定を外す
+     * @returns 更新したセッション
+     */
+    async updateSessionAutoPolicy(projectID: string, sessionID: string, policy: AutoPolicy | null): Promise<SessionView> {
+        const valid = autoPolicySchema.nullable().parse(policy);
+        // 提供元のキーは能力表にあるエンジン ID に限り、打ち間違いで枠が効かない状態を防ぐ
+        const engineIds = new Set(engineCapabilities.map((ability) => ability.engineId));
+        const unknown = Object.keys(valid?.providers ?? {}).filter((engineId) => !engineIds.has(engineId as never));
+        if (unknown.length) throw new Error(`自律生成の提供元 ${unknown.join('・')} はありません。${[...engineIds].join('・')} から選んでください。`);
+        return this.changeSession(projectID, sessionID, (session) => {
+            if (valid) session.autoPolicy = valid;
+            else delete session.autoPolicy;
+        });
+    }
+
+    /** セッションの自律生成ポリシーと、提供元ごとの消費量・残りの枠を返す。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @returns ポリシーと提供元ごとの集計
+     */
+    async readSessionAutoPolicy(projectID: string, sessionID: string) {
+        const { session } = await this.readSession(projectID, sessionID);
+        return { ...this.autoPolicyStatus(session), monthlyUsage: await this.monthlyUsage() };
+    }
+
+    /** 読み込み済みのセッションから、自律生成ポリシーの提供元ごとの消費量と残りの枠を求める。
+     * @param session セッション
+     * @returns ポリシーと、設定済みか使用済みの提供元ごとの集計
+     */
+    autoPolicyStatus(session: Pick<Session, 'takes' | 'autoPolicy'>) {
+        const engineIds = [...new Set([...Object.keys(session.autoPolicy?.providers ?? {}), ...session.takes.flatMap((take) => take.engine ? [take.engine.engineId] : [])])];
+        return {
+            policy: session.autoPolicy ?? null,
+            providers: engineIds.map((engineId) => {
+                const decision = evaluateAutoPolicy(session, engineId, { takes: 0, credits: 0, jpy: 0 });
+                return { engineId, isEnabled: decision.isAllowed, usage: decision.usage, remaining: decision.remaining, limits: session.autoPolicy?.providers[engineId] ?? null };
+            }),
+        };
     }
 
     /** 版・テイク・承認を1回の正本更新で記録する。
@@ -288,13 +346,22 @@ export class Operations {
      * @param isReserved 予約だけで止めるか
      * @returns 作成したテイク
      */
-    private async enqueueGeneration(projectID: string, sessionID: string, options: { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string }, isReserved: boolean): Promise<Take> {
+    private async enqueueGeneration(projectID: string, sessionID: string, options: { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string; via?: 'ui' | 'mcp' }, mode: 'approved' | 'reserved' | 'policy'): Promise<Take> {
         const quote = await this.estimateGeneration(projectID, sessionID, options.composition, options.draftTakeID);
         if (!quote.capabilities.isConnected) throw new Error(quote.capabilities.unavailableReason);
+        const isReserved = mode === 'reserved';
         return serialize(path.join(this.config.projectsRoot, '.generation-budget'), async () => {
-            if (!isReserved) await this.checkGenerationBudget(quote.cost.estimatedJpy, options.approvedEstimateJpy, quote.capabilities.isBillable);
+            // 自律生成では見積もりそのものを承認額として扱い、月の上限だけを確かめる
+            if (mode === 'approved') await this.checkGenerationBudget(quote.cost.estimatedJpy, options.approvedEstimateJpy, quote.capabilities.isBillable);
+            if (mode === 'policy') await this.checkGenerationBudget(quote.cost.estimatedJpy, quote.cost.estimatedJpy, quote.capabilities.isBillable);
             const id = randomUUID();
             const updated = await this.changeSession(projectID, sessionID, (session) => {
+                // ポリシーの判定はセッションのロック内で行い、同時の投入で枠を超えないようにする
+                if (mode === 'policy') {
+                    const size = session.kind === 'image' ? quote.composition.engine.imageCount ?? 1 : 1;
+                    const decision = evaluateAutoPolicy(session, quote.composition.engine.engineId, { takes: size, credits: quote.cost.credits ?? 0, jpy: quote.cost.estimatedJpy }, quote.capabilities.engineLabel);
+                    if (!decision.isAllowed) throw Object.assign(new Error(decision.reason), { remaining: decision.remaining });
+                }
                 const last = session.versions.at(-1);
                 const previousTake = session.takes.filter((take) => take.version === last?.version && take.origin === 'generated').at(-1);
                 // 定型文の元が編集された場合も、実際に送る全文が変われば新しい版にする
@@ -307,7 +374,7 @@ export class Operations {
                     ...(session.kind === 'image' ? { groupID: id, groupIndex: index, groupSize: size } : {}),
                     status: isReserved ? 'reserved' : 'queued', origin: 'generated', engine: quote.composition.engine,
                     sentPrompt: quote.sentPrompt, sentReferences: quote.composition.references, cost: index === 1 ? quote.cost : undefined,
-                    approval: !isReserved && quote.capabilities.isBillable ? { approvedAt: now, estimateJpy: quote.cost.estimatedJpy, via: 'ui' } : undefined,
+                    approval: !isReserved && quote.capabilities.isBillable ? { approvedAt: now, estimateJpy: quote.cost.estimatedJpy, via: options.via ?? 'ui', ...(mode === 'policy' ? { isAutoPolicy: true } : {}) } : undefined,
                     queueKey: now + ':' + id, draftOf: options.draftTakeID,
                     ratings: { video: null, audio: null }, memo: '', createdAt: now,
                 });
