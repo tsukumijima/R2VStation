@@ -11,15 +11,17 @@ import styles from './AppShell.module.scss';
 import type { ReactNode } from 'react';
 
 
-/** 左のセッション一覧の幅 (px) */
+/** 左のセッション一覧の幅の最小値・既定値・最大値 (px) */
+export const SESSION_PANE_MIN_PX = 180;
 export const SESSION_PANE_PX = 240;
+export const SESSION_PANE_MAX_PX = 420;
 
 /** フォーム (参照・プロンプト・生成バー) の最小幅と既定値 (px)。プロンプトが読める幅を残す */
 const FORM_PANE_MIN_PX = 360;
 export const FORM_PANE_DEFAULT_PX = 520;
 
 /** 結果の流れと地図に必ず残す幅 (px)。結果の流れを最も広く取るため、フォームより先に確保する */
-const MAIN_PANE_MIN_PX = 720;
+const MAIN_PANE_MIN_PX = 620;
 
 /** セッションの一覧を既定で開いておく画面の幅 (px)。これより狭いと、結果の流れの幅を優先して畳む */
 const SESSION_PANE_AUTO_OPEN_MIN_PX = 1440;
@@ -36,6 +38,10 @@ interface AppShellProps {
     mainPane: ReactNode;
     /** スマホで出す中身 (作品のホームならセッションの一覧、セッションなら見出しと結果の流れとフォームのシート) */
     mobileContent: ReactNode;
+    /** 保存されているセッション一覧の幅 (px) */
+    sessionPaneWidthPx?: number;
+    /** ドラッグで確定したセッション一覧の幅を通知する (UI ステートへの保存用) */
+    onSessionWidthCommit?: (widthPx: number) => void;
     /** 保存されているフォームの幅 (px) */
     formPaneWidthPx?: number;
     /** ドラッグで確定したフォームの幅を通知する (UI ステートへの保存用) */
@@ -82,12 +88,27 @@ export function useWindowWidth(): number {
  * フォームの右端をドラッグして幅を変えられる。スマホは渡された中身をそのまま出す。
  * 部品はどちらの配置でも1回だけ描く。
  */
-export function AppShell({ sessionPane, isSessionPaneCollapsed, formPane, mainPane, mobileContent, formPaneWidthPx = FORM_PANE_DEFAULT_PX, onFormWidthCommit }: AppShellProps) {
+export function AppShell({
+    sessionPane,
+    isSessionPaneCollapsed,
+    formPane,
+    mainPane,
+    mobileContent,
+    sessionPaneWidthPx = SESSION_PANE_PX,
+    onSessionWidthCommit,
+    formPaneWidthPx = FORM_PANE_DEFAULT_PX,
+    onFormWidthCommit,
+}: AppShellProps) {
     const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
     const windowWidth = useWindowWidth();
+    const sessionWidth = useSignal(sessionPaneWidthPx);
     const formWidth = useSignal(formPaneWidthPx);
+    const isResizing = useSignal(false);
 
     // 保存されていた幅が後から届いたとき (loader の読み直し) に追随する
+    useEffect(() => {
+        sessionWidth.value = sessionPaneWidthPx;
+    }, [sessionPaneWidthPx, sessionWidth]);
     useEffect(() => {
         formWidth.value = formPaneWidthPx;
     }, [formPaneWidthPx, formWidth]);
@@ -96,19 +117,48 @@ export function AppShell({ sessionPane, isSessionPaneCollapsed, formPane, mainPa
         return <div className={styles['app-shell-mobile']}>{mobileContent}</div>;
     }
 
-    // 左端の全体のナビゲーションと、開いていればセッションの一覧を除いた幅を、フォームと結果の流れで分け合う
+    // 左端の全体のナビゲーションを除いた幅を、セッション一覧・フォーム・結果の流れで分け合う
     const isCollapsed = resolveSessionPaneCollapsed(isSessionPaneCollapsed, windowWidth);
-    const restWidth = windowWidth - APP_FRAME_RAIL_PX - (isCollapsed === true ? 0 : SESSION_PANE_PX);
+    const sessionMax = Math.min(SESSION_PANE_MAX_PX, Math.max(SESSION_PANE_MIN_PX, windowWidth - APP_FRAME_RAIL_PX - (formPane !== null ? FORM_PANE_MIN_PX : 0) - MAIN_PANE_MIN_PX));
+    const effectiveSessionWidth = Utils.clamp(sessionWidth.value, SESSION_PANE_MIN_PX, sessionMax);
+    const restWidth = windowWidth - APP_FRAME_RAIL_PX - (isCollapsed === true ? 0 : effectiveSessionWidth);
     const formMaximum = Math.max(FORM_PANE_MIN_PX, restWidth - MAIN_PANE_MIN_PX);
     const effectiveFormWidth = Utils.clamp(formWidth.value, FORM_PANE_MIN_PX, formMaximum);
 
     return (
         <div className={styles['app-shell']}>
-            {isCollapsed === false && (
-                <aside className={styles['app-shell__pane']} style={{ width: SESSION_PANE_PX }}>
+            <aside
+                className={[
+                    styles['app-shell__pane'],
+                    styles['app-shell__pane--session'],
+                    isCollapsed === true ? styles['app-shell__pane--collapsed'] : '',
+                    isResizing.value === true ? styles['app-shell__pane--resizing'] : '',
+                ].join(' ')}
+                style={{ width: isCollapsed === true ? 0 : effectiveSessionWidth }}
+                aria-hidden={isCollapsed === true ? true : undefined}
+            >
+                <div className={styles['app-shell__pane-inner']} style={{ width: effectiveSessionWidth }}>
                     {sessionPane}
-                </aside>
-            )}
+                </div>
+                {isCollapsed === false && (
+                    <ListPaneResizeHandle
+                        widthPx={effectiveSessionWidth}
+                        minWidthPx={SESSION_PANE_MIN_PX}
+                        maxWidthPx={sessionMax}
+                        restMinWidthPx={(formPane !== null ? FORM_PANE_MIN_PX : 0) + MAIN_PANE_MIN_PX}
+                        ariaLabel="セッション一覧の幅を調整"
+                        onDraggingChange={(dragging) => {
+                            isResizing.value = dragging;
+                        }}
+                        onWidthChange={(widthPx) => {
+                            sessionWidth.value = widthPx;
+                        }}
+                        onWidthCommit={(widthPx) => {
+                            onSessionWidthCommit?.(widthPx);
+                        }}
+                    />
+                )}
+            </aside>
             {formPane !== null && (
                 <section className={[styles['app-shell__pane'], styles['app-shell__pane--form']].join(' ')} style={{ width: effectiveFormWidth }}>
                     {formPane}
@@ -117,6 +167,9 @@ export function AppShell({ sessionPane, isSessionPaneCollapsed, formPane, mainPa
                         minWidthPx={FORM_PANE_MIN_PX}
                         restMinWidthPx={MAIN_PANE_MIN_PX}
                         ariaLabel="フォームと結果の流れの幅を調整"
+                        onDraggingChange={(dragging) => {
+                            isResizing.value = dragging;
+                        }}
                         onWidthChange={(widthPx) => {
                             formWidth.value = widthPx;
                         }}

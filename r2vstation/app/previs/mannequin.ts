@@ -3,6 +3,9 @@ import * as THREE from 'three';
 /** 積み木棒人間の姿勢プリセット */
 export type MannequinPose = 'stand' | 'sit' | 'walk' | 'wave' | 'point';
 
+/** 頭の向きを回すピボットの Object3D 名 (エンジンが組み直さずに頭だけ回すときに探す) */
+export const MANNEQUIN_HEAD_PIVOT_NAME = 'headPivot';
+
 /** 積み木棒人間を生成するための設定 */
 export interface MannequinSpec {
     /** 識別 ID */
@@ -117,6 +120,8 @@ export function buildMannequinGroup(spec: MannequinSpec): THREE.Group {
 
     // 頭部ピボット (顔向きと視線制御・顔優先 AF の対象)
     const headPivot = new THREE.Group();
+    // 頭の向きだけが変わるときは、組み直さずにこのピボットを回す
+    headPivot.name = MANNEQUIN_HEAD_PIVOT_NAME;
     headPivot.position.y = headCenterY;
     headPivot.rotation.order = 'YXZ';
     headPivot.rotation.y = spec.headYaw * THREE.MathUtils.DEG2RAD;

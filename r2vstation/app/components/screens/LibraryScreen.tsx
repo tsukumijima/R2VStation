@@ -428,6 +428,7 @@ export function LibraryScreen() {
             <CharacterSettingsModal
                 isOpen={isCharModalOpen.value}
                 characters={characterConfigs}
+                allowProjectScope={false}
                 onClose={() => {
                     isCharModalOpen.value = false;
                 }}

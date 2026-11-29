@@ -72,7 +72,7 @@ export function MaterialQuickModal({
     };
 
     return (
-        <Modal isOpen={isOpen} onOpenChange={(open) => { if (open === false) onClose(); }} size="lg">
+        <Modal isOpen={isOpen} onOpenChange={(open) => { if (open === false && isSubmitting.value === false) onClose(); }} size="lg" backdrop="blur">
             <ModalContent>
                 <ModalHeader className={styles['quick-mat__header']}>
                     <Icon icon="solar:magic-stick-3-linear" width={20} />
@@ -89,8 +89,8 @@ export function MaterialQuickModal({
                             onClick={() => { tool.value = 'rmbg-image'; }}
                         >
                             <Icon icon="solar:scissors-square-linear" width={20} />
-                            <strong>コマ切り出し＋背景除去</strong>
-                            <span>RMBG 2.0 で透過 PNG を作成</span>
+                            <strong>背景除去 (透過)</strong>
+                            <span>RMBG 2.0 でコマ切り出し＋透過 PNG</span>
                         </button>
                         <button
                             type="button"
@@ -125,7 +125,7 @@ export function MaterialQuickModal({
                             />
                         </label>
                         <label className={styles['quick-mat__field']}>
-                            <span>保存先 (`02_Reference/`)</span>
+                            <span>保存先 (02_Reference/)</span>
                             <select
                                 value={destinationKind.value}
                                 onChange={(e) => { destinationKind.value = e.target.value as 'Location' | 'Look' | 'Motion' | 'Other'; }}
@@ -168,14 +168,14 @@ export function MaterialQuickModal({
                         素材タブで詳しく開く
                     </Button>
                     <div className={styles['quick-mat__footer-right']}>
-                        <Button variant="flat" startContent={<Icon icon="material-symbols:close" width={16} />} onPress={onClose}>
+                        <Button variant="flat" isDisabled={isSubmitting.value === true} startContent={<Icon icon="material-symbols:close" width={16} />} onPress={onClose}>
                             閉じる
                         </Button>
                         <Button
                             color="primary"
                             isLoading={isSubmitting.value === true}
                             isDisabled={sourceFilePath === null}
-                            startContent={<Icon icon="solar:magic-stick-3-linear" width={17} />}
+                            startContent={isSubmitting.value === false ? <Icon icon="solar:magic-stick-3-linear" width={17} /> : undefined}
                             onPress={() => { void handleRun(); }}
                         >
                             実行して保存

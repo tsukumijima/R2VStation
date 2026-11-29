@@ -6,6 +6,7 @@ import { memo, useEffect, useRef } from 'react';
 
 import { IMAGE_QUALITY_LABELS, formatTakeName } from '~/components/GenerateViewModels';
 import { TwoStepButton } from '~/components/TwoStepButton';
+import { showSnackbar } from '~/contexts/snackbar';
 import { useLongPress } from '~/hooks/useLongPress';
 import { formatJpy } from '~/utils/PromptDoc';
 
@@ -80,11 +81,11 @@ export interface TakeCardProps {
     /** ページ遷移なしでクイック素材加工モーダル (コマ切り出し＋背景除去 / SAM 3.1) を開く */
     onQuickMaterial?: (seconds: number) => void;
     /** いまの時刻のコマを切り出す (isChoosing なら置き場所を選んでから) */
-    onCaptureFrame: (seconds: number, isChoosing: boolean) => void;
+    onCaptureFrame: (seconds: number, isChoosing: boolean) => void | Promise<void>;
     onMemoChange: (takeId: string, memo: string) => void;
     onFinalize: (resolution: string) => void | Promise<void>;
     onApprove: () => void | Promise<void>;
-    onCancel: () => void;
+    onCancel: () => void | Promise<void>;
 }
 
 
@@ -318,9 +319,14 @@ export function TakeCard(props: TakeCardProps) {
             }} />
             {isPromptOpen.value === true && take.sentPrompt !== null && (
                 <div className={styles['sent-prompt']}>
+                    {take.isManual === false && (
+                        <p className="mb-1 text-xs text-app-light">
+                            {[take.modelLabel, take.engineLabel, take.resolution, take.ratio, isImage === false && take.duration > 0 ? `${take.duration}s` : '', isImage === false && take.hasAudio !== null && take.hasAudio !== undefined ? (take.hasAudio === true ? '音声あり' : '音声なし') : '', take.conversionLabel ?? ''].filter(Boolean).join(' · ')}
+                        </p>
+                    )}
                     <p className={`${styles['sent-prompt__text']} scrollbar-thin`}>{take.sentPrompt}</p>
-                    <Button size="sm" variant="flat" className="mt-1.5" startContent={<Icon icon="solar:history-linear" width="16" />} onPress={props.onRestorePrompt}>
-                        プロンプトと参照を v{take.version} に戻す
+                    <Button size="sm" variant="flat" color="primary" className="mt-1.5" startContent={<Icon icon="solar:history-linear" width="16" />} onPress={props.onRestorePrompt}>
+                        {take.version > 0 ? `プロンプト・参照・設定を v${take.version} から復元` : 'このプロンプト・設定をフォームに復元'}
                     </Button>
                 </div>
             )}
@@ -414,19 +420,24 @@ function CardHeader({ takes, kind, focusTake: take, countSuffix, isPromptOpen, o
     const isImage = kind === 'image';
     const lead = takes[0];
     const isCompleted = take.status === 'completed';
-    // 手で置いた動画は生成の設定を持たないので、そのことだけを出す
+    // 手で置いた動画は生成の設定を持たないので、そのことだけを出す (Runway 履歴がある場合は設定も並べる)
     const meta = take.isManual === true
         ? take.engineLabel
         : [
             take.engineLabel,
-            take.resolution,
-            take.ratio,
-            isImage === true ? `${Math.max(takes.length, lead.groupSize ?? 1)}枚` : `${take.duration}s`,
+            ...(take.resolution !== '' ? [take.resolution] : []),
+            ...(take.ratio !== '' ? [take.ratio] : []),
+            ...(isImage === true ? [`${Math.max(takes.length, lead.groupSize ?? 1)}枚`] : take.duration > 0 ? [`${take.duration}s`] : []),
+            ...(isImage === false && take.hasAudio !== null && take.hasAudio !== undefined ? [take.hasAudio === true ? '音声あり' : '音声なし'] : []),
             ...(take.quality !== null ? [`品質 ${IMAGE_QUALITY_LABELS[take.quality] ?? take.quality}`] : []),
+            ...(take.conversionLabel !== null && take.conversionLabel !== undefined && take.conversionLabel !== '' ? [take.conversionLabel] : []),
             ...(take.isDraft === true ? ['Draft'] : []),
             ...(take.draftOfNumber !== null ? [`Take${String(take.draftOfNumber).padStart(2, '0')} の本生成`] : []),
         ].join(' · ');
-    const firstLine = take.sentPrompt?.split('\n').find(line => line.trim() !== '') ?? '';
+    const promptLines = (take.sentPrompt ?? '').split('\n').map(line => line.trim()).filter(line => line !== '');
+    const firstLine = promptLines.find(line => /^【[^】]+】$/.test(line) === false && /^#{1,6}\s+/.test(line) === false)
+        ?? promptLines[0]
+        ?? '';
 
     return (
         <header className={styles['card-header']}>
@@ -435,7 +446,9 @@ function CardHeader({ takes, kind, focusTake: take, countSuffix, isPromptOpen, o
                 {/* 画像の組では、見出しの評価がどの1枚にかかるかを添える */}
                 {isImage === true && takes.length > 1 && <span className={styles['card-header__image']}>{formatTakeName(take).slice(-1)}</span>}
                 <span className={styles['card-header__model']}>{take.modelLabel !== '' ? take.modelLabel : take.engineLabel}</span>
-                <span className={styles['card-header__meta']}>{meta}</span>
+                <Tooltip content={meta} delay={350} closeDelay={0}>
+                    <span className={styles['card-header__meta']}>{meta}</span>
+                </Tooltip>
                 <div className={styles['card-header__actions']}>
                     {(isImage === true ? ['video'] as const : ['video', 'audio'] as const).map(axis => (
                         <RatingStars key={axis} take={take} axis={axis} label={isImage === true ? '評価' : axis === 'video' ? '映像' : '音声'} countSuffix={countSuffix} isDisabled={isCompleted === false} onRate={value => onRate(axis, value)} />
@@ -473,13 +486,13 @@ function CardHeader({ takes, kind, focusTake: take, countSuffix, isPromptOpen, o
                 {take.sentPrompt !== null ? (
                     <>
                         <button type="button" className={styles['card-header__prompt']} aria-expanded={isPromptOpen} onClick={onTogglePrompt}>
-                            <span className={styles['card-header__version']}>v{take.version}</span>
+                            {take.version > 0 && <span className={styles['card-header__version']}>v{take.version}</span>}
                             <span className="truncate">{firstLine}</span>
                             <Icon icon={isPromptOpen === true ? 'solar:alt-arrow-up-linear' : 'solar:alt-arrow-down-linear'} width="14" className="shrink-0" />
                         </button>
-                        <Tooltip content={`プロンプトと参照と設定を v${take.version} に戻します`}>
-                            <Button size="sm" variant="light" className={styles['card-header__restore']} startContent={<Icon icon="solar:history-linear" width="16" />} onPress={onRestorePrompt}>
-                                <span className={styles['card-header__restore-label']}>この版をフォームに戻す</span>
+                        <Tooltip content={take.version > 0 ? `プロンプト・参照・生成設定を v${take.version} からフォームへ復元します` : 'このテイクのプロンプトと設定をフォームへ復元します'}>
+                            <Button size="sm" variant="flat" color="primary" className={styles['card-header__restore']} startContent={<Icon icon="solar:history-linear" width="16" />} onPress={onRestorePrompt}>
+                                <span className={styles['card-header__restore-label']}>プロンプト・設定を復元</span>
                             </Button>
                         </Tooltip>
                     </>
@@ -557,27 +570,45 @@ function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approva
         return take.thumbnailUrl !== null ? <img src={take.thumbnailUrl} alt="" loading="lazy" decoding="async" className={styles['take-card__media']} /> : <div className={styles['take-card__media']} />;
     }
     if (mode === 'tile') {
-        return take.tile !== null ? (
-            <Tooltip content="コマを押すと、プレイヤーでその時刻を開きます" delay={600} closeDelay={0}>
-                <img
-                    src={take.tile.url}
-                    alt={`${formatTakeName(take)} のタイル画像`}
-                    decoding="async"
-                    draggable={false}
-                    className={`${styles['take-card__media']} ${styles['take-card__media--tile']}`}
-                    onClick={(event) => {
-                        // コマの位置と時刻の記録があればそれを使い、古いタイルは格子を割り出して近似する
-                        if (take.tile !== null && take.tile.frames !== null) {
-                            const seconds = tileSecondsAt(event.currentTarget, event.clientX, event.clientY, take.tile.frames);
-                            onModeChange('player', { seconds: seconds ?? 0 });
-                            return;
-                        }
-                        const fraction = tileFractionAt(event.currentTarget, event.clientX, event.clientY, toAspectRatio(take.ratio), take.resolution);
-                        onModeChange('player', { fraction: fraction ?? 0 });
-                    }}
-                />
-            </Tooltip>
-        ) : <StageMessage icon="svg-spinners:ring-resize" title="タイル画像を作っています" description="T でプレイヤーに切り替えると再生できます。" />;
+        if (take.tile !== null) {
+            return (
+                <Tooltip content="コマを押すと、プレイヤーでその時刻を開きます" delay={600} closeDelay={0}>
+                    <img
+                        src={take.tile.url}
+                        alt={`${formatTakeName(take)} のタイル画像`}
+                        decoding="async"
+                        draggable={false}
+                        className={`${styles['take-card__media']} ${styles['take-card__media--tile']}`}
+                        onClick={(event) => {
+                            // コマの位置と時刻の記録があればそれを使い、古いタイルは格子を割り出して近似する
+                            if (take.tile !== null && take.tile.frames !== null) {
+                                const seconds = tileSecondsAt(event.currentTarget, event.clientX, event.clientY, take.tile.frames);
+                                onModeChange('player', { seconds: seconds ?? 0 });
+                                return;
+                            }
+                            const fraction = tileFractionAt(event.currentTarget, event.clientX, event.clientY, toAspectRatio(take.ratio), take.resolution);
+                            onModeChange('player', { fraction: fraction ?? 0 });
+                        }}
+                    />
+                </Tooltip>
+            );
+        }
+        // 完了済みの過去テイクなどでタイル画像が無い場合は永久スピナーにせず、代表サムネイルから即プレイヤーへ切り替えられるようにする
+        if (take.status === 'completed' && take.thumbnailUrl !== null) {
+            return (
+                <Tooltip content="タイル画像がありません。クリックすると動画プレイヤーで再生します" delay={350} closeDelay={0}>
+                    <img
+                        src={take.thumbnailUrl}
+                        alt={`${formatTakeName(take)} のサムネイル (クリックで再生)`}
+                        decoding="async"
+                        draggable={false}
+                        className={`${styles['take-card__media']} ${styles['take-card__media--tile']}`}
+                        onClick={() => onModeChange('player', { seconds: 0 })}
+                    />
+                </Tooltip>
+            );
+        }
+        return <StageMessage icon="svg-spinners:ring-resize" title="タイル画像を作っています" description="T でプレイヤーに切り替えると再生できます。" />;
     }
     if (take.fileUrl === null) {
         return <StageMessage icon="solar:danger-triangle-linear" title="動画のファイルが見つかりません" />;
@@ -773,6 +804,7 @@ export function GenerationProgress({ take, now, isCompact = false }: { take: Tak
  */
 function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCompleted, onCaptureFrame, onOpenInMaterials, onQuickMaterial, onMemoChange, onFinalize, onModeChange }: TakeCardProps & { isCompleted: boolean }) {
     const finalizeResolution = useSignal(finalizeOptions[0]?.resolution ?? '');
+    const runningAction = useSignal<'capture' | 'choose' | null>(null);
     const isVideo = kind === 'video' && take.fileUrl !== null && isCompleted === true;
     // 選べる解像度が変わったら、選べるものへ戻す
     useEffect(() => {
@@ -783,33 +815,104 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
     const finalizeOption = finalizeOptions.find(option => option.resolution === finalizeResolution.value) ?? finalizeOptions[0] ?? null;
 
     /**
+     * このカードの動画要素を取得する
+     *
+     * @param target 押したボタン (省略時はドキュメント全体から探す)
+     * @returns 動画要素 (プレイヤーがなければ null)
+     */
+    const findVideo = (target?: EventTarget): HTMLVideoElement | null => {
+        if (target instanceof HTMLElement) {
+            const card = target.closest('article');
+            const found = card?.querySelector<HTMLVideoElement>(`video[data-take-video="${take.takeId}"]`) ?? null;
+            if (found !== null) {
+                return found;
+            }
+        }
+        return document.querySelector<HTMLVideoElement>(`video[data-take-video="${take.takeId}"]`);
+    };
+
+    /**
      * いま再生か一時停止しているコマの時刻を、このカードのプレイヤーから読む
      *
      * @param target 押したボタン
      * @returns 時刻 (秒)。プレイヤーがなければ null
      */
     const currentSeconds = (target: EventTarget): number | null => {
-        const card = (target as HTMLElement).closest('article');
-        const video = card?.querySelector<HTMLVideoElement>(`video[data-take-video="${take.takeId}"]`) ?? null;
+        const video = findVideo(target);
         return video !== null ? video.currentTime : null;
+    };
+
+    /**
+     * プレイヤーを相対秒数だけ早送り・巻き戻しする
+     *
+     * @param target 押したボタン
+     * @param deltaSec 移動する秒数 (-5 や +5)
+     */
+    const seekBy = (target: EventTarget, deltaSec: number) => {
+        const video = findVideo(target);
+        if (video === null || Number.isFinite(video.duration) === false) {
+            return;
+        }
+        video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + deltaSec));
+    };
+
+    /**
+     * コマ切り出しを loading 表示付きで実行する
+     *
+     * @param actionKey 読み込み中にする操作種別
+     * @param seconds 切り出す時刻 (秒)
+     * @param isChoosing 保存先モーダルを開くか
+     */
+    const runCapture = async (actionKey: 'capture' | 'choose', seconds: number, isChoosing: boolean) => {
+        if (runningAction.value !== null) {
+            return;
+        }
+        runningAction.value = actionKey;
+        try {
+            await onCaptureFrame(seconds, isChoosing);
+        } finally {
+            runningAction.value = null;
+        }
     };
 
     // 生成中・失敗のテイクには、メモだけを残す
     return (
         <div className={styles['card-footer']}>
-            {isVideo === true && (
+            {isVideo === true && mode === 'player' && (
                 <ButtonGroup size="sm" variant="flat" className="shrink-0">
-                    <Tooltip content={mode === 'player' ? '再生か一時停止しているコマを、元の解像度の画像として直前の置き場所に保存します' : 'プレイヤーに切り替えます。止めたコマをもう一度押して保存します'}>
+                    <Tooltip content="5秒巻き戻し">
                         <Button
-                            startContent={<Icon icon="solar:camera-square-linear" width="18" />}
+                            isIconOnly
+                            aria-label="5秒巻き戻し"
+                            onPress={event => seekBy(event.target, -5)}
+                        >
+                            <Icon icon="solar:rewind-5-seconds-back-linear" width="16" />
+                        </Button>
+                    </Tooltip>
+                    <Tooltip content="5秒早送り">
+                        <Button
+                            isIconOnly
+                            aria-label="5秒早送り"
+                            onPress={event => seekBy(event.target, 5)}
+                        >
+                            <Icon icon="solar:rewind-5-seconds-forward-linear" width="16" />
+                        </Button>
+                    </Tooltip>
+                </ButtonGroup>
+            )}
+            {isVideo === true && mode === 'player' && (
+                <ButtonGroup size="sm" variant="flat" className="shrink-0">
+                    <Tooltip content="再生か一時停止しているコマを、元の解像度の画像として直前の置き場所に保存します">
+                        <Button
+                            isLoading={runningAction.value === 'capture'}
+                            isDisabled={runningAction.value === 'choose'}
+                            startContent={runningAction.value !== 'capture' ? <Icon icon="solar:camera-square-linear" width="18" /> : undefined}
                             onPress={(event) => {
                                 const seconds = currentSeconds(event.target);
-                                // タイルの見え方では、まずプレイヤーにして止めるコマを選んでもらう
                                 if (seconds === null) {
-                                    onModeChange('player');
                                     return;
                                 }
-                                onCaptureFrame(seconds, false);
+                                void runCapture('capture', seconds, false);
                             }}
                         >
                             このコマを使う
@@ -817,23 +920,29 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                     </Tooltip>
                     <Dropdown placement="bottom-start">
                         <DropdownTrigger>
-                            <Button isIconOnly aria-label="置き場所を選んでこのコマを使う">
-                                <Icon icon="solar:alt-arrow-down-linear" width="14" />
+                            <Button
+                                isIconOnly
+                                isLoading={runningAction.value === 'choose'}
+                                isDisabled={runningAction.value === 'capture'}
+                                aria-label="置き場所を選んでこのコマを使う"
+                            >
+                                {runningAction.value !== 'choose' && <Icon icon="solar:alt-arrow-down-linear" width="14" />}
                             </Button>
                         </DropdownTrigger>
                         <DropdownMenu
                             aria-label="このコマの使い方"
                             onAction={(key) => {
-                                const video = document.querySelector<HTMLVideoElement>(`video[data-take-video="${take.takeId}"]`);
+                                const video = findVideo();
                                 if (key === 'quick-material' && onQuickMaterial !== undefined) {
                                     onQuickMaterial(video !== null ? video.currentTime : 0);
                                     return;
                                 }
                                 if (video === null) {
                                     onModeChange('player');
+                                    void showSnackbar('info', 'プレイヤーへ切り替えました。使いたいコマで止めて、もう一度選んでください。');
                                     return;
                                 }
-                                onCaptureFrame(video.currentTime, true);
+                                void runCapture('choose', video.currentTime, true);
                             }}
                         >
                             <DropdownItem key="choose" startContent={<Icon icon="solar:folder-open-linear" width="18" />}>置き場所を選んで保存</DropdownItem>
@@ -843,20 +952,6 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                         </DropdownMenu>
                     </Dropdown>
                 </ButtonGroup>
-            )}
-            {/* タイルとプレイヤーの切り替えは T のキーでもできるが、スマホではここからしか切り替えられない */}
-            {isVideo === true && take.tile !== null && (
-                <Tooltip content={mode === 'player' ? 'タイル画像に戻します (T)' : 'プレイヤーで再生します (T)'}>
-                    <Button
-                        size="sm"
-                        variant="light"
-                        isIconOnly
-                        aria-label={mode === 'player' ? 'タイル画像で見る' : 'プレイヤーで再生する'}
-                        onPress={() => onModeChange(mode === 'player' ? 'tile' : 'player')}
-                    >
-                        <Icon icon={mode === 'player' ? 'solar:widget-4-linear' : 'solar:play-circle-linear'} width="18" />
-                    </Button>
-                </Tooltip>
             )}
             {take.fileUrl !== null && (
                 <Tooltip content={onQuickMaterial !== undefined ? 'ページ遷移なしで背景除去・切り抜きを行います (モーダル内からフル素材ツールも開けます)' : '素材ツールで開きます (背景の除去・切り抜きなど)'}>
@@ -976,6 +1071,7 @@ function TakeMemo({ take, onMemoChange }: { take: TakeItem; onMemoChange: (takeI
  * 承認待ちと待ち行列のカードの下の操作 (取り消しと、見積もりを書いた2段階の投入)
  */
 function ApprovalFooter({ focusTake: take, approval, budget, onApprove, onCancel }: TakeCardProps & { approval: ApprovalItem }) {
+    const isCancelling = useSignal(false);
     // 上限の判定には、実績に加えて投入済みでまだ完了していない分の見積もりも含める
     const spentJpy = budget !== null ? budget.usedJpy + budget.committedJpy : 0;
     const isOverBudget = approval.estimateJpy > 0 && budget !== null && budget.limitJpy !== null && spentJpy + approval.estimateJpy > budget.limitJpy;
@@ -988,7 +1084,23 @@ function ApprovalFooter({ focusTake: take, approval, budget, onApprove, onCancel
                 </p>
             )}
             <div className="ml-auto flex shrink-0 items-center gap-1">
-                <Button size="sm" variant="light" startContent={<Icon icon="solar:close-circle-linear" width="18" />} onPress={onCancel}>
+                <Button
+                    size="sm"
+                    variant="light"
+                    isLoading={isCancelling.value}
+                    startContent={isCancelling.value === false ? <Icon icon="solar:close-circle-linear" width="18" /> : undefined}
+                    onPress={async () => {
+                        if (isCancelling.value === true) {
+                            return;
+                        }
+                        isCancelling.value = true;
+                        try {
+                            await onCancel();
+                        } finally {
+                            isCancelling.value = false;
+                        }
+                    }}
+                >
                     取り消す
                 </Button>
                 {take.status === 'reserved' && (

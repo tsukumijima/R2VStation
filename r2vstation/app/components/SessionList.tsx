@@ -2,6 +2,7 @@ import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownSection, Dropdown
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import dayjs from 'dayjs';
+import { Link } from 'react-router';
 
 import { ContextMenu } from '~/components/ContextMenu';
 import { useLongPress } from '~/hooks/useLongPress';
@@ -157,32 +158,34 @@ export function SessionList({
                         </DropdownMenu>
                     </Dropdown>
                 </div>
-                {/* 動画と画像のセッションを、それぞれ1回で作る (どちらも同じ幅で並べ、種類を文言で示す) */}
+                {/* 動画と画像のセッションを、それぞれ1回で作る (狭い左ペインでも文字が切れないコンパクト表記) */}
                 <div className="mt-1 flex gap-1">
                     <Tooltip content="新しい動画のセッションを作ります" placement="bottom">
                         <Button
+                            size="sm"
                             color="primary"
                             variant="flat"
                             className="min-w-0 flex-1 px-2"
                             isLoading={creatingKind.value === 'video'}
                             isDisabled={creatingKind.value === 'image'}
-                            startContent={creatingKind.value !== 'video' ? <Icon icon="solar:videocamera-add-linear" width="20" /> : undefined}
+                            startContent={creatingKind.value !== 'video' ? <Icon icon="solar:videocamera-add-linear" width="17" /> : undefined}
                             onPress={() => void handleCreate('video')}
                         >
-                            動画を作る
+                            動画を追加
                         </Button>
                     </Tooltip>
                     <Tooltip content="新しい画像のセッションを作ります" placement="bottom">
                         <Button
+                            size="sm"
                             color="primary"
                             variant="flat"
                             className="min-w-0 flex-1 px-2"
                             isLoading={creatingKind.value === 'image'}
                             isDisabled={creatingKind.value === 'video'}
-                            startContent={creatingKind.value !== 'image' ? <Icon icon="solar:gallery-add-linear" width="20" /> : undefined}
+                            startContent={creatingKind.value !== 'image' ? <Icon icon="solar:gallery-add-linear" width="17" /> : undefined}
                             onPress={() => void handleCreate('image')}
                         >
-                            画像を作る
+                            画像を追加
                         </Button>
                     </Tooltip>
                 </div>
@@ -195,6 +198,7 @@ export function SessionList({
                 {sessions.map(session => (
                     <SessionRow
                         key={session.sessionId}
+                        projectId={currentProjectId}
                         session={session}
                         isCurrent={session.sessionId === currentSessionId}
                         onSelect={() => onSelectSession(session.sessionId)}
@@ -211,16 +215,28 @@ export function SessionList({
                 onClose={() => {
                     menu.value = null;
                 }}
-                items={[{
-                    key: 'rename',
-                    label: '名前を変更',
-                    icon: 'solar:pen-linear',
-                    onAction: () => {
-                        const target = sessions.find(session => session.sessionId === menu.value?.sessionId) ?? null;
-                        renameDraft.value = target?.name ?? '';
-                        renameTarget.value = target;
+                items={menu.value === null ? [] : [
+                    {
+                        key: 'open-new-tab',
+                        label: '新しいタブで開く',
+                        icon: 'solar:square-top-down-linear',
+                        onAction: () => {
+                            if (menu.value !== null) {
+                                window.open(`/projects/${encodeURIComponent(currentProjectId)}/sessions/${encodeURIComponent(menu.value.sessionId)}`, '_blank', 'noopener');
+                            }
+                        },
                     },
-                }]}
+                    {
+                        key: 'rename',
+                        label: '名前を変更',
+                        icon: 'solar:pen-linear',
+                        onAction: () => {
+                            const target = sessions.find(session => session.sessionId === menu.value?.sessionId) ?? null;
+                            renameDraft.value = target?.name ?? '';
+                            renameTarget.value = target;
+                        },
+                    },
+                ]}
             />
 
             <Modal isOpen={renameTarget.value !== null} onOpenChange={(isOpen) => {
@@ -272,33 +288,13 @@ export function SessionList({
                     </ModalFooter>
                 </ModalContent>
             </Modal>
-
-            <div className={styles['session-list__footer']}>
-                {onOpenVCon !== undefined && (
-                    <Button
-                        variant="light"
-                        className={`${styles['session-list__nav']} justify-start`}
-                        startContent={<Icon icon="solar:clapperboard-edit-linear" width="20" />}
-                        onPress={onOpenVCon}
-                    >
-                        この作品の Vコンテ
-                    </Button>
-                )}
-                <Button
-                    variant="light"
-                    className={`${styles['session-list__nav']} justify-start`}
-                    startContent={<Icon icon="solar:magic-stick-3-linear" width="20" />}
-                    onPress={onOpenMaterials}
-                >
-                    この作品の素材ツール
-                </Button>
-            </div>
         </div>
     );
 }
 
 
 interface SessionRowProps {
+    projectId: string;
     session: SessionItem;
     isCurrent: boolean;
     onSelect: () => void;
@@ -307,17 +303,16 @@ interface SessionRowProps {
 
 
 /**
- * セッションの一覧の1行 (押すと開き、右クリック・長押し・三点で操作のメニュー)
+ * セッションの一覧の1行 (リンクとして開き、中クリック等で新規タブ展開可。右クリック・長押し・三点で操作のメニュー)
  */
-function SessionRow({ session, isCurrent, onSelect, onOpenMenu }: SessionRowProps) {
+function SessionRow({ projectId, session, isCurrent, onOpenMenu }: SessionRowProps) {
     const longPressHandlers = useLongPress(onOpenMenu);
     return (
         <li className={styles['session-list__row']}>
-            <button
-                type="button"
+            <Link
+                to={`/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(session.sessionId)}`}
                 className={[styles['session-list__item'], isCurrent === true ? styles['session-list__item--current'] : ''].join(' ')}
                 aria-current={isCurrent === true ? 'page' : undefined}
-                onClick={onSelect}
                 onContextMenu={(event) => {
                     event.preventDefault();
                     onOpenMenu({ x: event.clientX, y: event.clientY });
@@ -343,7 +338,7 @@ function SessionRow({ session, isCurrent, onSelect, onOpenMenu }: SessionRowProp
                         </Tooltip>
                     )}
                 </span>
-            </button>
+            </Link>
             <button
                 type="button"
                 className={styles['session-list__menu']}

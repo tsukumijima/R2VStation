@@ -1,9 +1,11 @@
-import { Tooltip } from '@heroui/react';
+import { Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { useNavigate } from 'react-router';
+import { Link } from 'react-router';
 
+import { ContextMenu } from '~/components/ContextMenu';
+import { ListPaneResizeHandle } from '~/components/ListPaneResizeHandle';
 import { Canvas2DEditor } from '~/components/vcon/Canvas2DEditor';
 import { CharacterSettingsModal } from '~/components/vcon/CharacterSettingsModal';
 import { LinkedSessionDrawer } from '~/components/vcon/LinkedSessionDrawer';
@@ -11,7 +13,11 @@ import { MaterialQuickModal } from '~/components/vcon/MaterialQuickModal';
 import { PrevisCameraStrip } from '~/components/vcon/PrevisCameraStrip';
 import { PrevisFinderOverlay } from '~/components/vcon/PrevisFinderOverlay';
 import { StoryboardPane } from '~/components/vcon/StoryboardPane';
+import { VConProjectSettingsModal, resolveAspectPresetId } from '~/components/vcon/VConProjectSettingsModal';
 import { VConTimeline } from '~/components/vcon/VConTimeline';
+import { VerticalResizeHandle } from '~/components/VerticalResizeHandle';
+import { UNDO_SNACKBAR_TIMEOUT_SEC } from '~/constants';
+import { showSnackbar } from '~/contexts/snackbar';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
 import { defaultPrevisCameraState } from '~/previs/camera-rig';
 import {
@@ -20,16 +26,58 @@ import {
     serializedToPrevisCamera,
 } from '~/previs/interpolation';
 import { PrevisEngine } from '~/previs/previs-engine';
+import {
+    deleteCachedCutThumbnail,
+    getCachedCutThumbSignature,
+    getCachedCutThumbnails,
+    setCachedCutThumbnail,
+} from '~/stores/vconThumbCache';
 
 import styles from './VConStudio.module.scss';
 
+import type { ContextMenuItem, ContextMenuPosition } from '~/components/ContextMenu';
 import type { CanvasImageOption } from '~/components/vcon/Canvas2DEditor';
 import type { DrawerSessionSummary, GeneralVideoOption } from '~/components/vcon/LinkedSessionDrawer';
 import type { PrevisGuidesState, PrevisReferenceOverlayState } from '~/components/vcon/PrevisFinderOverlay';
+import type { VConAspectPreset } from '~/components/vcon/VConProjectSettingsModal';
 import type { AudioFileOption, VConAudioTrackItem, VConCutItem } from '~/components/vcon/VConTimeline';
 import type { PrevisCameraState } from '~/previs/camera-rig';
 import type { FrameEasing, Layer2D, SerializedObjectPose, VConFrameData } from '~/previs/interpolation';
 import type { FinderFrameRect, PrevisReadout, PrevisWorldData, ResolvedCharacterConfig } from '~/previs/previs-engine';
+
+/** ワールド参照ごとの軽量リビジョン番号 (毎レンダーの JSON.stringify による CPU 浪費を防ぐ) */
+const worldInstanceIds = new WeakMap<PrevisWorldData, number>();
+let nextWorldInstanceId = 1;
+
+/**
+ * ワールド参照から軽量な識別キーを返す
+ *
+ * @param world ワールド定義
+ * @returns 軽量な識別文字列
+ */
+function worldRevisionKey(world: PrevisWorldData | null): string {
+    if (world === null) return 'default';
+    let id = worldInstanceIds.get(world);
+    if (id === undefined) {
+        id = nextWorldInstanceId++;
+        worldInstanceIds.set(world, id);
+    }
+    return `${world.id}#${id}`;
+}
+
+/** 各ペインの既定サイズ (px) */
+const DEFAULT_STORYBOARD_WIDTH_PX = 316;
+const DEFAULT_DRAWER_WIDTH_PX = 340;
+const DEFAULT_TIMELINE_HEIGHT_PX = 248;
+
+/** スマホ向けカット一覧で使う自然な日本語の種別ラベル */
+const MOBILE_MODE_LABELS: Record<VConCutItem['mode'], string> = {
+    blank: '黒',
+    text: '字コンテ',
+    '2d': '2D',
+    '3d': '3D',
+    video: '動画',
+};
 
 /** VCon.json のクライアント表現 */
 export interface VConDocument {
@@ -55,11 +103,18 @@ interface VConStudioProps {
     availableImages: CanvasImageOption[];
     availableAudios: AudioFileOption[];
     generalVideos: GeneralVideoOption[];
+    initialLayout?: {
+        storyboardWidthPx?: number;
+        drawerWidthPx?: number;
+        timelineHeightPx?: number;
+    };
+    onCommitLayout?: (patch: Record<string, number>) => void;
     onSaveVCon: (next: VConDocument) => Promise<boolean>;
     onLinkSession: (cutId: string, sessionId: string) => Promise<void>;
     onUnlinkSession: (cutId: string, sessionId: string) => Promise<void>;
     onSaveCharacter: (config: ResolvedCharacterConfig, scope: 'library' | 'project') => Promise<void>;
     onCaptureSnapshot: (blob: Blob, cutTitle: string) => Promise<void>;
+    onExportAllVideo?: (payload: { cutIds: string[]; blobs: { cutId: string; durationSec: number; blob: Blob }[] }) => Promise<void>;
     onExportMulticutToSession: (payload: { cutIds: string[]; blobs: { cutId: string; durationSec: number; blob: Blob }[] }) => Promise<void>;
     onExportYmmp: () => Promise<void>;
     onRunQuickMaterial: (payload: {
@@ -194,18 +249,20 @@ export function VConStudio({
     availableImages,
     availableAudios,
     generalVideos,
+    initialLayout,
+    onCommitLayout,
     onSaveVCon,
     onLinkSession,
     onUnlinkSession,
     onSaveCharacter,
     onCaptureSnapshot,
+    onExportAllVideo,
     onExportMulticutToSession,
     onExportYmmp,
     onRunQuickMaterial,
     onNotify,
 }: VConStudioProps) {
     const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
-    const navigate = useNavigate();
 
     // ローカルの正本ドキュメントと Undo / Redo スタック
     const vcon = useSignal<VConDocument>(initialVCon);
@@ -240,17 +297,30 @@ export function VConStudio({
     const selectedFrameId = useSignal<string | null>(initialCut?.frames[0]?.id ?? null);
     const isStoryboardOpen = useSignal(true);
     const isSessionDrawerOpen = useSignal(typeof window === 'undefined' ? true : window.innerWidth >= 1440);
+    const storyboardWidth = useSignal(initialLayout?.storyboardWidthPx ?? DEFAULT_STORYBOARD_WIDTH_PX);
+    const drawerWidth = useSignal(initialLayout?.drawerWidthPx ?? DEFAULT_DRAWER_WIDTH_PX);
+    const timelineHeight = useSignal(initialLayout?.timelineHeightPx ?? DEFAULT_TIMELINE_HEIGHT_PX);
+    const isResizingPane = useSignal(false);
     const isOverlayTextVisible = useSignal(true);
     const isCharModalOpen = useSignal(false);
+    const isProjectSettingsOpen = useSignal(false);
     const quickMaterialTarget = useSignal<{ filePath: string; sec: number } | null>(null);
+    const stageMenu = useSignal<ContextMenuPosition | null>(null);
     const isExporting = useSignal(false);
-    const cutThumbnails = useSignal<Record<string, string>>({});
+    const isExportingVideo = useSignal(false);
+    const isExportingYmmp = useSignal(false);
+    const cutThumbnails = useSignal<Record<string, string>>(getCachedCutThumbnails(initialVCon.cuts.map((c) => c.id)));
     const worldReadyTick = useSignal(0);
 
-    // 編集モード状態 (確定するまで vcon へ書き戻さず破棄可能)
+    // プロジェクト設定のアスペクト比 (出力解像度は書き出し時に決め、ここでは縦横比の基準のみ扱う)
+    const projectAspectPresetId = resolveAspectPresetId(vcon.value.resolution);
+    const projectAspect = vcon.value.resolution.width / Math.max(vcon.value.resolution.height, 1);
+
+    // 編集モード状態 (確定するまで vcon へ書き戻さず破棄可能。3D 編集ではカット内キーフレームを行き来してまとめて確定できる)
     const editMode = useSignal<'none' | '3d' | '2d'>('none');
     const draftCamera = useSignal<PrevisCameraState>(defaultPrevisCameraState());
     const draftObjects = useSignal<Record<string, SerializedObjectPose>>({});
+    const draft3DFrames = useSignal<VConFrameData[]>([]);
     const draftLayers2D = useSignal<Layer2D[]>([]);
     const draftCanvasBg = useSignal<'black' | 'white'>('black');
     const guides = useSignal<PrevisGuidesState>({
@@ -285,8 +355,6 @@ export function VConStudio({
     onSaveVConRef.current = onSaveVCon;
     const audioElementsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
     const lastWorldKeyRef = useRef<string>('');
-    const cutThumbUrlsRef = useRef<Record<string, string>>({});
-    const cutThumbSigRef = useRef<Record<string, string>>({});
     const cutThumbJobIdRef = useRef(0);
 
     /**
@@ -462,12 +530,18 @@ export function VConStudio({
         };
     }, [readout, editMode, draftCamera, selectedObjectId, draftObjects]);
 
+    // キャラ定義の軽量シグネチャ (オブジェクト数が少ないのでメモ化で1回だけ作る)
+    const charSig = useMemo(
+        () => characters.map((c) => `${c.name}:${c.heightCm}:${c.headRatio}:${c.color}`).join('|'),
+        [characters],
+    );
+
     // キャラ定義・ワールド読み込みの同期
     useEffect(() => {
         const engine = engineRef.current;
         if (engine === null) return;
         engine.setCharacters(characters);
-        const worldKey = `${activeWorld?.id ?? 'default'}:${JSON.stringify(characters)}:${JSON.stringify(activeWorld)}`;
+        const worldKey = `${worldRevisionKey(activeWorld)}:${charSig}`;
         if (lastWorldKeyRef.current === worldKey) return;
         lastWorldKeyRef.current = worldKey;
         const baseUrl = resolveWorldBaseUrl(activeWorld);
@@ -482,9 +556,9 @@ export function VConStudio({
             }
             worldReadyTick.value = worldReadyTick.peek() + 1;
         });
-    }, [characters, activeWorld, resolveWorldBaseUrl, editMode, draftCamera, draftObjects, worldReadyTick]);
+    }, [characters, charSig, activeWorld, resolveWorldBaseUrl, editMode, draftCamera, draftObjects, worldReadyTick]);
 
-    // 3D カットの先頭フレームを軽量 PNG キャプチャし、絵コンテペインのサムネイルへ反映する
+    // 3D カットの先頭フレームを超軽量 JPEG キャプチャ (MSAA なし・フレーム分散) し、絵コンテペインのサムネイルへ反映する
     useEffect(() => {
         const engine = engineRef.current;
         if (engine === null || worldReadyTick.value === 0) return;
@@ -493,28 +567,26 @@ export function VConStudio({
         const cuts3d = vcon.value.cuts.filter((c) => c.mode === '3d');
         const active3dIds = new Set(cuts3d.map((c) => c.id));
 
-        // 削除された、または 3D 以外へ変わったカットのサムネイル URL を解放する
-        let removedAny = false;
-        const nextMap = { ...cutThumbUrlsRef.current };
-        for (const id of Object.keys(nextMap)) {
+        // 削除された、または 3D 以外へ変わったカットのサムネイルを解放する
+        const nextMap: Record<string, string> = { ...getCachedCutThumbnails(cuts3d.map((c) => c.id)) };
+        let changedAny = Object.keys(nextMap).length !== Object.keys(cutThumbnails.peek()).length;
+        for (const id of Object.keys(cutThumbnails.peek())) {
             if (active3dIds.has(id) === false) {
-                URL.revokeObjectURL(nextMap[id]);
-                delete nextMap[id];
-                delete cutThumbSigRef.current[id];
-                removedAny = true;
+                deleteCachedCutThumbnail(id);
+                changedAny = true;
             }
         }
-        if (removedAny === true) {
-            cutThumbUrlsRef.current = nextMap;
+        if (changedAny === true) {
             cutThumbnails.value = nextMap;
         }
 
-        const charSig = JSON.stringify(characters);
         const pending: { cut: VConCutItem; world: PrevisWorldData | null; sig: string }[] = [];
         for (const cut of cuts3d) {
             const cutWorld = worlds.find((w) => w.id === cut.worldId) ?? worlds[0] ?? null;
-            const sig = `${cutWorld?.id ?? 'default'}:${JSON.stringify(cutWorld)}:${charSig}:${JSON.stringify(cut.frames[0] ?? null)}`;
-            if (cutThumbSigRef.current[cut.id] !== sig) {
+            const firstFrame = cut.frames[0];
+            const camSig = firstFrame?.camera ? `${firstFrame.camera.position.join(',')}:${firstFrame.camera.target.join(',')}:${firstFrame.camera.fovMm}` : 'default';
+            const sig = `${worldRevisionKey(cutWorld)}:${charSig}:${firstFrame?.id ?? 'none'}:${camSig}`;
+            if (getCachedCutThumbSignature(cut.id) !== sig) {
                 pending.push({ cut, world: cutWorld, sig });
             }
         }
@@ -525,41 +597,44 @@ export function VConStudio({
         let didSwitchWorld = false;
 
         const runCapture = async () => {
-            for (const item of pending) {
-                if (cutThumbJobIdRef.current !== jobId || editMode.peek() !== 'none' || isPlaying.peek() === true) {
-                    break;
-                }
-                const targetWorldId = item.world?.id ?? null;
-                if (loadedWorldId !== targetWorldId) {
-                    await engine.loadWorld(item.world, resolveWorldBaseUrl(item.world));
-                    loadedWorldId = targetWorldId;
-                    didSwitchWorld = true;
-                }
-                if (cutThumbJobIdRef.current !== jobId) break;
-                const defaultPoses = buildWorldDefaultPoses(item.world);
-                const firstState = evaluateCutFramesAtTime(item.cut.frames, 0, defaultPoses);
-                engine.applyFrameState(firstState.camera, firstState.objects);
-                try {
-                    const blob = await engine.captureShotBlob(320, 180);
+            try {
+                for (const item of pending) {
+                    // UI の操作・描画をブロックしないよう1枚ごとに次フレームへ譲る
+                    await new Promise<void>((resolve) => { window.requestAnimationFrame(() => resolve()); });
+                    if (cutThumbJobIdRef.current !== jobId || editMode.peek() !== 'none' || isPlaying.peek() === true) {
+                        break;
+                    }
+                    const targetWorldId = item.world?.id ?? null;
+                    if (loadedWorldId !== targetWorldId) {
+                        await engine.loadWorld(item.world, resolveWorldBaseUrl(item.world));
+                        loadedWorldId = targetWorldId;
+                        didSwitchWorld = true;
+                    }
                     if (cutThumbJobIdRef.current !== jobId) break;
-                    const url = URL.createObjectURL(blob);
-                    const prevUrl = cutThumbUrlsRef.current[item.cut.id];
-                    if (prevUrl) URL.revokeObjectURL(prevUrl);
-                    cutThumbUrlsRef.current = { ...cutThumbUrlsRef.current, [item.cut.id]: url };
-                    cutThumbSigRef.current[item.cut.id] = item.sig;
-                    cutThumbnails.value = { ...cutThumbUrlsRef.current };
-                } catch {
-                    // キャプチャ失敗時は次回更新で再試行できるようシグネチャを記録しない
+                    const defaultPoses = buildWorldDefaultPoses(item.world);
+                    const firstState = evaluateCutFramesAtTime(item.cut.frames, 0, defaultPoses);
+                    engine.applyFrameState(firstState.camera, firstState.objects);
+                    try {
+                        const blob = await engine.captureThumbnailBlob(320, 180);
+                        if (cutThumbJobIdRef.current !== jobId) break;
+                        const url = URL.createObjectURL(blob);
+                        setCachedCutThumbnail(item.cut.id, item.sig, url);
+                        cutThumbnails.value = getCachedCutThumbnails(cuts3d.map((c) => c.id));
+                    } catch {
+                        // キャプチャ失敗時は次回更新で再試行できるようシグネチャを記録しない
+                    }
                 }
-            }
-
-            // 撮影が終わったら現在選択中・再生位置のワールドとフレーム状態へ即座に復元する
-            if (cutThumbJobIdRef.current === jobId && editMode.peek() === 'none') {
+            } finally {
+                // 撮影完了時はもちろん、再生・編集への割り込み中断時でも別ワールドや別フレームが残らないよう必ず復元する
                 const currentWorld = activeWorldRef.current;
                 if (didSwitchWorld === true && loadedWorldId !== (currentWorld?.id ?? null)) {
                     await engine.loadWorld(currentWorld, resolveWorldBaseUrl(currentWorld));
                 }
-                engine.applyFrameState(evaluatedStateRef.current.camera, evaluatedStateRef.current.objects);
+                if (editMode.peek() === '3d') {
+                    engine.applyFrameState(draftCamera.peek(), draftObjects.peek());
+                } else {
+                    engine.applyFrameState(evaluatedStateRef.current.camera, evaluatedStateRef.current.objects);
+                }
             }
         };
 
@@ -567,15 +642,7 @@ export function VConStudio({
         return () => {
             cutThumbJobIdRef.current += 1;
         };
-    }, [vcon.value.cuts, worlds, characters, editMode.value, isPlaying.value, worldReadyTick.value, resolveWorldBaseUrl, editMode, isPlaying, cutThumbnails]);
-
-    // アンマウント時に生成済み 3D サムネイルの Object URL をすべて解放する
-    useEffect(() => () => {
-        for (const url of Object.values(cutThumbUrlsRef.current)) {
-            URL.revokeObjectURL(url);
-        }
-        cutThumbUrlsRef.current = {};
-    }, []);
+    }, [vcon.value.cuts, worlds, charSig, editMode.value, isPlaying.value, worldReadyTick.value, resolveWorldBaseUrl, editMode, isPlaying, cutThumbnails, draftCamera, draftObjects]);
 
     // 確定モード中はタイムラインの評価結果を 3D エンジンへ反映する
     useEffect(() => {
@@ -585,7 +652,7 @@ export function VConStudio({
         engine.applyFrameState(evaluatedState.camera, evaluatedState.objects);
     }, [evaluatedState, editMode.value]);
 
-    // ステージの ResizeObserver と撮影枠の更新
+    // ステージの ResizeObserver と撮影枠の更新 (確定モードは作品アスペクト比の枠ピッタリで描画し画角を編集モードと一致させる)
     useEffect(() => {
         const container = stageContainerRef.current;
         const engine = engineRef.current;
@@ -593,16 +660,20 @@ export function VConStudio({
         const syncSize = () => {
             const rect = container.getBoundingClientRect();
             const isEditing3D = editMode.peek() === '3d';
-            const aspect = isEditing3D === true ? draftCamera.peek().aspect : evaluatedState.camera.aspect;
+            const aspect = isEditing3D === true ? draftCamera.peek().aspect : projectAspect;
             const frame = computeFinderRect(rect.width, rect.height, aspect || 16 / 9, isEditing3D);
             finderRect.value = frame;
-            engine.resize(rect.width, rect.height, frame);
+            if (isEditing3D === true) {
+                engine.resize(rect.width, rect.height, frame);
+            } else {
+                engine.resize(frame.width, frame.height, { x: 0, y: 0, width: frame.width, height: frame.height });
+            }
         };
         syncSize();
         const observer = new ResizeObserver(syncSize);
         observer.observe(container);
         return () => observer.disconnect();
-    }, [editMode, editMode.value, draftCamera, draftCamera.value.aspect, evaluatedState.camera.aspect, finderRect]);
+    }, [editMode, editMode.value, draftCamera, draftCamera.value.aspect, projectAspect, finderRect]);
 
     // 動画モードカットの <video> 同期 (指定された outSec を越えた部分は最終フレームで停止して保持する)
     useEffect(() => {
@@ -740,17 +811,28 @@ export function VConStudio({
     }, [redoStack, undoStack, vcon, persistVConNow, onNotify]);
 
     /**
-     * 3D または 2D の全画面編集モードへ入る
+     * 3D または 2D の全画面編集モードへ入る (カット ID 省略時は現在選択中のカット)
+     *
+     * @param explicitCutId 明示指定のカット ID
      */
-    const enterEditMode = () => {
-        if (selectedCut === null || isDesktop === false) return;
+    const enterEditMode = (explicitCutId?: string) => {
+        const targetCut = explicitCutId !== undefined
+            ? vcon.peek().cuts.find((c) => c.id === explicitCutId) ?? null
+            : selectedCut;
+        if (targetCut === null || isDesktop === false) return;
+        selectedCutId.value = targetCut.id;
         isPlaying.value = false;
-        const targetFrame = selectedCut.frames.find((f) => f.id === selectedFrameId.value) ?? selectedCut.frames[0];
+        const targetFrame = targetCut.frames.find((f) => f.id === selectedFrameId.value) ?? targetCut.frames[0];
         if (!targetFrame) return;
-        editingTargetRef.current = { cutId: selectedCut.id, frameId: targetFrame.id };
+        editingTargetRef.current = { cutId: targetCut.id, frameId: targetFrame.id };
         selectedFrameId.value = targetFrame.id;
-        if (selectedCut.mode === '3d') {
-            const cam = serializedToPrevisCamera(targetFrame.camera);
+        if (targetCut.mode === '3d') {
+            draft3DFrames.value = targetCut.frames.map((frame) => ({
+                ...frame,
+                camera: frame.camera ? { ...frame.camera, position: [...frame.camera.position], target: [...frame.camera.target] } : undefined,
+                objects: frame.objects ? { ...frame.objects } : undefined,
+            }));
+            const cam = { ...serializedToPrevisCamera(targetFrame.camera), aspect: projectAspect };
             const objs = { ...worldDefaultPoses, ...(targetFrame.objects ?? {}) };
             draftCamera.value = cam;
             draftObjects.value = objs;
@@ -760,7 +842,7 @@ export function VConStudio({
                 engine.setEditMode(true);
                 engine.applyFrameState(cam, objs);
             }
-        } else if (selectedCut.mode === '2d') {
+        } else if (targetCut.mode === '2d') {
             draftLayers2D.value = [...(targetFrame.layers2d ?? [])];
             draftCanvasBg.value = targetFrame.canvasBg ?? 'black';
             editMode.value = '2d';
@@ -768,11 +850,87 @@ export function VConStudio({
     };
 
     /**
+     * 3D 編集モードのまま、現在編集中のカメラと配置をドラフト配列へ退避する
+     *
+     * @returns 最新化済みのドラフトフレーム配列
+     */
+    const snapshotCurrent3DDraftFrame = (): VConFrameData[] => {
+        const opened = editingTargetRef.current;
+        const currentList = draft3DFrames.peek();
+        if (opened === null) return currentList;
+        const engine = engineRef.current;
+        const latestObjects = engine ? engine.captureObjectPoses() : draftObjects.peek();
+        const serializedCam = previsCameraToSerialized(draftCamera.peek());
+        const nextList = currentList.map((frame) => (
+            frame.id === opened.frameId
+                ? { ...frame, camera: serializedCam, objects: latestObjects }
+                : frame
+        ));
+        draft3DFrames.value = nextList;
+        return nextList;
+    };
+
+    /**
+     * 3D 編集モードを抜けずに別のキーフレームへ切り替える (確定前はすべて破棄可能)
+     *
+     * @param nextFrameId 切り替え先のキーフレーム ID
+     */
+    const switchEditing3DFrame = (nextFrameId: string) => {
+        const opened = editingTargetRef.current;
+        if (editMode.peek() !== '3d' || opened === null || opened.frameId === nextFrameId) return;
+        const updatedList = snapshotCurrent3DDraftFrame();
+        const nextFrame = updatedList.find((frame) => frame.id === nextFrameId);
+        if (nextFrame === undefined) return;
+        editingTargetRef.current = { cutId: opened.cutId, frameId: nextFrame.id };
+        selectedFrameId.value = nextFrame.id;
+        const cam = { ...serializedToPrevisCamera(nextFrame.camera), aspect: projectAspect };
+        const objs = { ...worldDefaultPoses, ...(nextFrame.objects ?? {}) };
+        draftCamera.value = cam;
+        draftObjects.value = objs;
+        engineRef.current?.applyFrameState(cam, objs);
+    };
+
+    /**
+     * 3D 編集モードのまま新しいキーフレームをドラフトへ追加して編集対象にする
+     */
+    const addEditing3DFrame = () => {
+        const opened = editingTargetRef.current;
+        if (editMode.peek() !== '3d' || opened === null) return;
+        const targetCut = vcon.peek().cuts.find((c) => c.id === opened.cutId);
+        if (targetCut === undefined) return;
+        const updatedList = snapshotCurrent3DDraftFrame();
+        // 既存キーと重ならない時刻 (末尾付近または最大区間の真ん中) を自動で選ぶ
+        const sorted = [...updatedList].sort((a, b) => a.offsetSec - b.offsetSec);
+        let candidateOffset = Math.max(0.25, Math.round(targetCut.durationSec * 0.5 * 24) / 24);
+        if (sorted.some((frame) => Math.abs(frame.offsetSec - candidateOffset) < 0.12)) {
+            const nearEnd = Math.max(0.25, Math.round(Math.max(0.25, targetCut.durationSec - 0.25) * 24) / 24);
+            candidateOffset = sorted.some((frame) => Math.abs(frame.offsetSec - nearEnd) < 0.12)
+                ? Math.round((sorted[sorted.length - 1].offsetSec + targetCut.durationSec) * 0.5 * 24) / 24
+                : nearEnd;
+        }
+        const engine = engineRef.current;
+        const latestObjects = engine ? engine.captureObjectPoses() : draftObjects.peek();
+        const newFrame: VConFrameData = {
+            id: `frm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            offsetSec: Math.min(Math.max(0.1, candidateOffset), Math.max(0.1, targetCut.durationSec)),
+            easing: 'ease-in-out',
+            camera: previsCameraToSerialized(draftCamera.peek()),
+            objects: latestObjects,
+            layers2d: [],
+            canvasBg: 'black',
+        };
+        const nextList = [...updatedList, newFrame].sort((a, b) => a.offsetSec - b.offsetSec);
+        draft3DFrames.value = nextList;
+        editingTargetRef.current = { cutId: opened.cutId, frameId: newFrame.id };
+        selectedFrameId.value = newFrame.id;
+        onNotify(`${newFrame.offsetSec.toFixed(2)}s のキーフレームを編集ドラフトへ追加しました。`);
+    };
+
+    /**
      * 編集モードの変更を編集開始時のキーフレームへ確定反映する
      */
     const commitEditMode = () => {
         const opened = editingTargetRef.current;
-        editingTargetRef.current = null;
         const currentDoc = vcon.peek();
         const targetCut = (opened ? currentDoc.cuts.find((c) => c.id === opened.cutId) : null) ?? selectedCut;
         const targetFrame = targetCut
@@ -781,35 +939,28 @@ export function VConStudio({
                 ?? targetCut.frames[0]
                 ?? null)
             : null;
-        if (targetCut === null || targetFrame === null) {
+        if (targetCut === null || (editMode.value !== '3d' && targetFrame === null)) {
+            editingTargetRef.current = null;
+            draft3DFrames.value = [];
             engineRef.current?.setEditMode(false);
             editMode.value = 'none';
             onNotify('対象のキーフレームが見つからなくなったため確定を取りやめました。');
             return;
         }
         const targetCutId = targetCut.id;
-        const targetFrameId = targetFrame.id;
         if (editMode.value === '3d') {
-            const engine = engineRef.current;
-            const latestObjects = engine ? engine.captureObjectPoses() : draftObjects.peek();
-            const serializedCam = previsCameraToSerialized(draftCamera.peek());
+            const finalizedFrames = snapshotCurrent3DDraftFrame();
+            editingTargetRef.current = null;
+            draft3DFrames.value = [];
             commitVConChange((prev) => ({
                 ...prev,
-                cuts: prev.cuts.map((cut) => {
-                    if (cut.id !== targetCutId) return cut;
-                    return {
-                        ...cut,
-                        frames: cut.frames.map((frame) => (
-                            frame.id === targetFrameId
-                                ? { ...frame, camera: serializedCam, objects: latestObjects }
-                                : frame
-                        )),
-                    };
-                }),
+                cuts: prev.cuts.map((cut) => (cut.id === targetCutId ? { ...cut, frames: finalizedFrames } : cut)),
             }));
-            engine?.setEditMode(false);
+            engineRef.current?.setEditMode(false);
             onNotify('3D 構図をキーフレームへ確定保存しました。');
-        } else if (editMode.value === '2d') {
+        } else if (editMode.value === '2d' && targetFrame !== null) {
+            editingTargetRef.current = null;
+            const targetFrameId = targetFrame.id;
             const nextLayers = [...draftLayers2D.peek()];
             const nextBg = draftCanvasBg.peek();
             commitVConChange((prev) => ({
@@ -832,20 +983,57 @@ export function VConStudio({
     };
 
     /**
-     * 編集モードの変更を破棄して元の状態へ戻す
+     * 編集モードの変更を破棄して元の状態へ戻す (直前の編集内容を退避し、スナックバーから編集へ戻せるようにする)
      */
     const discardEditMode = () => {
+        const prevMode = editMode.peek();
+        const prevTarget = editingTargetRef.current;
+        const prev3DFrames = prevMode === '3d' ? snapshotCurrent3DDraftFrame() : [];
+        const prevCamera = { ...draftCamera.peek(), position: [...draftCamera.peek().position] as [number, number, number] };
+        const prevObjects = { ...draftObjects.peek() };
+        const prevLayers2D = [...draftLayers2D.peek()];
+        const prevCanvasBg = draftCanvasBg.peek();
+
         editingTargetRef.current = null;
+        draft3DFrames.value = [];
         engineRef.current?.setEditMode(false);
         editMode.value = 'none';
-        onNotify('編集中の変更を破棄しました。');
+
+        void showSnackbar('info', '編集中の変更を破棄しました。', {
+            timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+            actions: prevMode !== 'none' && prevTarget !== null ? [{
+                label: '編集へ戻る',
+                icon: 'material-symbols:undo',
+                onPress: () => {
+                    selectedCutId.value = prevTarget.cutId;
+                    selectedFrameId.value = prevTarget.frameId;
+                    editingTargetRef.current = prevTarget;
+                    if (prevMode === '3d') {
+                        draft3DFrames.value = prev3DFrames;
+                        draftCamera.value = prevCamera;
+                        draftObjects.value = prevObjects;
+                        editMode.value = '3d';
+                        const engine = engineRef.current;
+                        if (engine !== null) {
+                            engine.setEditMode(true);
+                            engine.applyFrameState(prevCamera, prevObjects);
+                        }
+                    } else if (prevMode === '2d') {
+                        draftLayers2D.value = prevLayers2D;
+                        draftCanvasBg.value = prevCanvasBg;
+                        editMode.value = '2d';
+                    }
+                },
+            }] : undefined,
+        });
     };
 
     // グローバルキーボードショートカット
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
             const target = event.target;
-            if (target instanceof Element && target.closest('input, textarea, select')) return;
+            // 入力欄・モーダル・メニュー操作中はスタジオ側のショートカットを奪わない
+            if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]')) return;
 
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
                 event.preventDefault();
@@ -855,8 +1043,9 @@ export function VConStudio({
             }
             if (editMode.peek() !== 'none') {
                 if (event.key === 'Escape') {
+                    // 3D/2D 編集中の誤打鍵で作業が消えないよう、Escape 単体では破棄せず操作先を案内する
                     event.preventDefault();
-                    discardEditMode();
+                    onNotify('編集中です。変更を破棄するには下の「破棄」ボタンを押してください。');
                 } else if (editMode.peek() === '3d' && event.key.toLowerCase() === 'w') {
                     transformMode.value = 'translate';
                     engineRef.current?.setTransformMode('translate');
@@ -867,6 +1056,8 @@ export function VConStudio({
                 return;
             }
             if (event.code === 'Space') {
+                // ボタンやリンクにフォーカスがあるときはキーボード操作を優先する
+                if (target instanceof Element && target.closest('button, a, [role="button"]')) return;
                 event.preventDefault();
                 isPlaying.value = !isPlaying.peek();
             } else if (event.code === 'Home') {
@@ -878,6 +1069,12 @@ export function VConStudio({
             } else if (event.code === 'ArrowLeft') {
                 event.preventDefault();
                 currentSec.value = Math.max(0, Math.round((currentSec.peek() - 1 / 24) * 24) / 24);
+            } else if (event.code === 'KeyJ') {
+                event.preventDefault();
+                currentSec.value = Math.max(0, Math.round((currentSec.peek() - 5) * 24) / 24);
+            } else if (event.code === 'KeyL') {
+                event.preventDefault();
+                currentSec.value = Math.min(cutTimeline.totalSec, Math.round((currentSec.peek() + 5) * 24) / 24);
             }
         };
         window.addEventListener('keydown', onKeyDown);
@@ -909,24 +1106,24 @@ export function VConStudio({
     };
 
     /**
-     * 選択カット範囲をプリビズ動画として書き出し新規生成セッションへ送る
+     * 指定カット一覧に含まれる 3D カットの描画フレームを撮影して返す (完了後に必ず元のワールドと姿勢へ戻す)
      *
-     * 3D カットはカットごとのワールドとキーフレーム補間を評価して撮影し、サーバーの MP4 書き出し本体へ渡す。
+     * @param ids 書き出し対象のカット ID 一覧
+     * @returns 3D カットごとの描画画像と表示秒数
      */
-    const handleSendRangeToSession = async () => {
-        const ids = rangeCutIds.peek();
-        if (ids.length === 0) return;
-        isExporting.value = true;
+    const capture3DCutBlobs = async (ids: string[]): Promise<{ cutId: string; durationSec: number; blob: Blob }[]> => {
         const engine = engineRef.current;
+        if (engine === null) return [];
+        const { width, height } = vcon.peek().resolution;
+        const outW = Math.max(width, 320);
+        const outH = Math.max(height, 320);
         let loadedWorldId: string | null = activeWorldRef.current?.id ?? null;
         let didSwitchWorld = false;
+        const blobs: { cutId: string; durationSec: number; blob: Blob }[] = [];
         try {
-            // 未送信の編集内容があれば先に正本へ確定させてから書き出す
-            await flushPendingSave();
-            const blobs: { cutId: string; durationSec: number; blob: Blob }[] = [];
             for (const id of ids) {
                 const cut = vcon.peek().cuts.find((c) => c.id === id);
-                if (!cut || cut.mode !== '3d' || engine === null) continue;
+                if (!cut || cut.mode !== '3d') continue;
                 const cutWorld = worlds.find((w) => w.id === cut.worldId) ?? worlds[0] ?? null;
                 const targetWorldId = cutWorld?.id ?? null;
                 if (loadedWorldId !== targetWorldId) {
@@ -939,7 +1136,7 @@ export function VConStudio({
                 if (hasCameraOrObjectMotion === false) {
                     const state = evaluateCutFramesAtTime(cut.frames, 0, defaultPoses);
                     engine.applyFrameState(state.camera, state.objects);
-                    const blob = await engine.captureShotBlob(1280, 720);
+                    const blob = await engine.captureShotBlob(outW, outH);
                     blobs.push({ cutId: cut.id, durationSec: cut.durationSec, blob });
                 } else {
                     // 複数キーフレームを持つ 3D カットは最大 6fps (上限 24 枚) で補間サンプリングし、カメラワークを MP4 へ焼き込む
@@ -949,19 +1146,51 @@ export function VConStudio({
                         const sampleTime = Math.min(cut.durationSec, (step + 0.5) * stepSec);
                         const state = evaluateCutFramesAtTime(cut.frames, sampleTime, defaultPoses);
                         engine.applyFrameState(state.camera, state.objects);
-                        const blob = await engine.captureShotBlob(1280, 720);
+                        const blob = await engine.captureShotBlob(outW, outH);
                         blobs.push({ cutId: cut.id, durationSec: stepSec, blob });
                     }
                 }
             }
-            await onExportMulticutToSession({ cutIds: ids, blobs });
+            return blobs;
         } finally {
             const currentWorld = activeWorldRef.current;
-            if (engine !== null && didSwitchWorld === true && loadedWorldId !== (currentWorld?.id ?? null)) {
+            if (didSwitchWorld === true && loadedWorldId !== (currentWorld?.id ?? null)) {
                 await engine.loadWorld(currentWorld, resolveWorldBaseUrl(currentWorld));
             }
-            engine?.applyFrameState(evaluatedStateRef.current.camera, evaluatedStateRef.current.objects);
+            engine.applyFrameState(evaluatedStateRef.current.camera, evaluatedStateRef.current.objects);
+        }
+    };
+
+    /**
+     * 選択カット範囲をプリビズ動画として書き出し新規生成セッションへ送る
+     */
+    const handleSendRangeToSession = async () => {
+        const ids = rangeCutIds.peek();
+        if (ids.length === 0 || isExporting.value === true) return;
+        isExporting.value = true;
+        try {
+            // 未送信の編集内容があれば先に正本へ確定させてから書き出す
+            await flushPendingSave();
+            const blobs = await capture3DCutBlobs(ids);
+            await onExportMulticutToSession({ cutIds: ids, blobs });
+        } finally {
             isExporting.value = false;
+        }
+    };
+
+    /**
+     * Vコンテ全体を1本のプリビズ MP4 動画として書き出す
+     */
+    const handleRunExportAllVideo = async () => {
+        const allIds = vcon.peek().cuts.map((c) => c.id);
+        if (allIds.length === 0 || onExportAllVideo === undefined || isExportingVideo.value === true) return;
+        isExportingVideo.value = true;
+        try {
+            await flushPendingSave();
+            const blobs = await capture3DCutBlobs(allIds);
+            await onExportAllVideo({ cutIds: allIds, blobs });
+        } finally {
+            isExportingVideo.value = false;
         }
     };
 
@@ -977,33 +1206,190 @@ export function VConStudio({
     // 現在の仮セリフ
     const activeDialogueText = activeCut?.dialogues[0]?.text ?? '';
 
+    /**
+     * カットを指定 ID 順へ並び替える (絵コンテ・タイムライン共通)
+     *
+     * @param cutIds 新しい順番のカット ID 配列
+     */
+    const handleReorderCuts = useCallback((cutIds: string[]) => {
+        commitVConChange((prev) => {
+            const byId = new Map(prev.cuts.map((c) => [c.id, c]));
+            const ordered = cutIds.map((id) => byId.get(id)).filter((c): c is VConCutItem => c !== undefined);
+            if (ordered.length !== prev.cuts.length) return prev;
+            return { ...prev, cuts: ordered };
+        });
+    }, [commitVConChange]);
+
+    /**
+     * 指定カットを直後に複製する
+     *
+     * @param cutId 複製元のカット ID
+     */
+    const handleDuplicateCut = useCallback((cutId: string) => {
+        commitVConChange((prev) => {
+            const idx = prev.cuts.findIndex((c) => c.id === cutId);
+            if (idx === -1) return prev;
+            const orig = prev.cuts[idx];
+            const dup: VConCutItem = {
+                ...orig,
+                id: `cut_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                title: `${orig.title} (複製)`,
+                frames: orig.frames.map((f) => ({ ...f, id: `frm_${Math.random().toString(36).slice(2, 8)}` })),
+            };
+            const copy = [...prev.cuts];
+            copy.splice(idx + 1, 0, dup);
+            return { ...prev, cuts: copy };
+        });
+    }, [commitVConChange]);
+
+    /**
+     * 指定カットを削除する (最後の1件は残し、スナックバーから元に戻せるようにする)
+     *
+     * @param cutId 削除するカット ID
+     */
+    const handleDeleteCut = useCallback((cutId: string) => {
+        const currentCuts = vcon.peek().cuts;
+        if (currentCuts.length <= 1) return;
+        const target = currentCuts.find((c) => c.id === cutId);
+        const targetIndex = currentCuts.findIndex((c) => c.id === cutId);
+        const targetLabel = target ? `C${String(targetIndex + 1).padStart(2, '0')} ${target.title || '無題カット'}` : 'カット';
+        commitVConChange((prev) => {
+            if (prev.cuts.length <= 1) return prev;
+            return { ...prev, cuts: prev.cuts.filter((c) => c.id !== cutId) };
+        });
+        void showSnackbar('info', `「${targetLabel}」を削除しました。`, {
+            timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+            actions: [{
+                label: '元に戻す',
+                icon: 'material-symbols:undo',
+                onPress: handleUndo,
+            }],
+        });
+    }, [vcon, commitVConChange, handleUndo]);
+
+    /**
+     * プロジェクトのアスペクト比を変更し、3D カメラと 2D キャンバスへ即時反映する (FPS は常に 24fps 固定)
+     *
+     * @param preset 選んだアスペクト比プリセット
+     */
+    const handleSelectProjectAspect = useCallback((preset: VConAspectPreset) => {
+        commitVConChange((prev) => ({
+            ...prev,
+            fps: 24,
+            resolution: { width: preset.width, height: preset.height },
+            cuts: prev.cuts.map((cut) => ({
+                ...cut,
+                frames: cut.frames.map((frame) => (
+                    frame.camera !== undefined ? { ...frame, camera: { ...frame.camera, aspect: preset.ratio } } : frame
+                )),
+            })),
+        }));
+        onNotify(`プロジェクトのアスペクト比を ${preset.id} (24fps) に変更しました。`);
+    }, [commitVConChange, onNotify]);
+
+    /**
+     * .ymmp 土台を loading 状態付きで書き出す
+     */
+    const handleRunExportYmmp = useCallback(async () => {
+        if (isExportingYmmp.value === true) return;
+        isExportingYmmp.value = true;
+        try {
+            await flushPendingSave();
+            await onExportYmmp();
+        } finally {
+            isExportingYmmp.value = false;
+        }
+    }, [flushPendingSave, onExportYmmp, isExportingYmmp]);
+
+    /**
+     * 確定プレビュー中の 3D スナップを 03_Previs/Exports へ保存する
+     */
+    const handleCaptureCurrentStageSnapshot = useCallback(async () => {
+        const engine = engineRef.current;
+        if (engine === null || isExporting.value === true) return;
+        isExporting.value = true;
+        try {
+            const { width, height } = vcon.peek().resolution;
+            const blob = await engine.captureShotBlob(width, height);
+            await onCaptureSnapshot(blob, activeCut?.title ?? 'Previs');
+        } finally {
+            isExporting.value = false;
+        }
+    }, [vcon, activeCut?.title, onCaptureSnapshot, isExporting]);
+
+    // ステージ右クリックメニュー項目
+    const stageMenuItems: ContextMenuItem[] = [
+        ...(isDesktop === true && (selectedCut?.mode === '3d' || selectedCut?.mode === '2d') ? [{
+            key: 'edit-stage',
+            label: selectedCut.mode === '3d' ? '3D 編集モードを開く' : '2D 配置を編集',
+            icon: selectedCut.mode === '3d' ? 'material-symbols:view-in-ar' : 'solar:gallery-edit-linear',
+            onAction: () => enterEditMode(),
+        }] : []),
+        ...(activeCut?.mode === '3d' ? [{
+            key: 'capture-snap',
+            label: '現在の構図スナップを保存',
+            icon: 'solar:camera-square-linear',
+            isDisabled: isExporting.value === true,
+            onAction: () => { void handleCaptureCurrentStageSnapshot(); },
+        }] : []),
+        ...(activeCut?.mode === 'video' && activeCut.videoSource !== undefined ? [{
+            key: 'quick-mat',
+            label: 'このコマを切り出し・加工',
+            icon: 'solar:magic-stick-3-linear',
+            onAction: () => {
+                quickMaterialTarget.value = {
+                    filePath: activeCut.videoSource!.filePath,
+                    sec: activeCut.videoSource!.inSec + activeLocalSec,
+                };
+            },
+        }] : []),
+        {
+            key: 'toggle-overlay',
+            label: isOverlayTextVisible.value === true ? 'シーン説明・仮セリフを非表示' : 'シーン説明・仮セリフを表示',
+            icon: 'material-symbols:subtitles-outline',
+            onAction: () => { isOverlayTextVisible.value = !isOverlayTextVisible.value; },
+        },
+        {
+            key: 'project-settings',
+            label: `プロジェクト設定 (${projectAspectPresetId} · 24fps)`,
+            icon: 'solar:settings-linear',
+            onAction: () => { isProjectSettingsOpen.value = true; },
+        },
+    ];
+
     return (
         <div className={styles['vcon-studio']}>
-            {/* トップバー */}
+            {/* トップバー (OOUI 準拠: 左にペイン開閉・作品名・アスペクト設定、右に Undo/Redo・管理メニュー・右ペイン開閉) */}
             <header className={styles['vcon-studio__header']}>
                 <div className={styles['vcon-studio__head-left']}>
-                    {isDesktop === true && isStoryboardOpen.value === false && (
-                        <Tooltip content="絵コンテペインを開く">
+                    {isDesktop === true && (
+                        <Tooltip content={isStoryboardOpen.value === true ? '絵コンテペインを畳む' : '絵コンテペインを開く'}>
                             <button
                                 type="button"
-                                className={styles['vcon-studio__icon-btn']}
-                                aria-label="絵コンテペインを開く"
-                                onClick={() => { isStoryboardOpen.value = true; }}
+                                className={[styles['vcon-studio__icon-btn'], isStoryboardOpen.value === true ? styles['vcon-studio__icon-btn--on'] : ''].join(' ')}
+                                aria-label={isStoryboardOpen.value === true ? '絵コンテペインを畳む' : '絵コンテペインを開く'}
+                                aria-pressed={isStoryboardOpen.value}
+                                onClick={() => { isStoryboardOpen.value = !isStoryboardOpen.value; }}
                             >
-                                <Icon icon="material-symbols:left-panel-open" width={18} />
+                                <Icon icon={isStoryboardOpen.value === true ? 'material-symbols:left-panel-close' : 'material-symbols:left-panel-open'} width={18} />
                             </button>
                         </Tooltip>
                     )}
-                    <button
-                        type="button"
-                        className={styles['vcon-studio__project-btn']}
-                        onClick={() => navigate('/')}
-                    >
+                    <Link to="/" className={styles['vcon-studio__project-btn']}>
                         <Icon icon="solar:folder-with-files-linear" width={18} />
                         <span>{projectName}</span>
                         <Icon icon="material-symbols:swap-horiz" width={16} />
-                    </button>
-                    <span className={styles['vcon-studio__badge']}>Vコンテ・プリビズ</span>
+                    </Link>
+                    <Tooltip content="アスペクト比 (16:9 / 3:4 / 9:16) などのプロジェクト設定を開く">
+                        <button
+                            type="button"
+                            className={styles['vcon-studio__aspect-btn']}
+                            onClick={() => { isProjectSettingsOpen.value = true; }}
+                        >
+                            <Icon icon="solar:monitor-smartphone-linear" width={14} />
+                            <span>{projectAspectPresetId} · 24fps</span>
+                        </button>
+                    </Tooltip>
                 </div>
 
                 <div className={styles['vcon-studio__head-actions']}>
@@ -1031,43 +1417,84 @@ export function VConStudio({
                                     <Icon icon="material-symbols:redo" width={18} />
                                 </button>
                             </Tooltip>
-                            <button
-                                type="button"
-                                className={styles['vcon-studio__btn']}
-                                onClick={() => { isCharModalOpen.value = true; }}
-                            >
-                                <Icon icon="solar:user-id-linear" width={16} />
-                                <span>キャラ設定</span>
-                            </button>
-                            <button
-                                type="button"
-                                className={[styles['vcon-studio__btn'], isOverlayTextVisible.value === true ? styles['vcon-studio__btn--on'] : ''].join(' ')}
-                                onClick={() => { isOverlayTextVisible.value = !isOverlayTextVisible.value; }}
-                            >
-                                <Icon icon="material-symbols:subtitles-outline" width={16} />
-                                <span>説明/セリフ</span>
-                            </button>
-                            <Tooltip content="全カットと BGM の設定から 01_Project/ へ .ymmp 土台を書き出す">
-                                <button
-                                    type="button"
-                                    className={styles['vcon-studio__btn']}
-                                    disabled={isExporting.value === true}
-                                    onClick={() => {
-                                        void flushPendingSave().then(() => onExportYmmp());
+                            <Dropdown placement="bottom-end">
+                                <DropdownTrigger>
+                                    <button
+                                        type="button"
+                                        className={styles['vcon-studio__btn']}
+                                        disabled={isExportingYmmp.value === true || isExportingVideo.value === true}
+                                    >
+                                        <Icon
+                                            icon={isExportingYmmp.value === true || isExportingVideo.value === true ? 'svg-spinners:ring-resize' : 'solar:export-linear'}
+                                            width={16}
+                                        />
+                                        <span>{isExportingYmmp.value === true || isExportingVideo.value === true ? '書き出し中...' : '書き出し'}</span>
+                                        <Icon icon="solar:alt-arrow-down-linear" width={12} />
+                                    </button>
+                                </DropdownTrigger>
+                                <DropdownMenu
+                                    aria-label="Vコンテの書き出し"
+                                    onAction={(key) => {
+                                        if (key === 'mp4') {
+                                            void handleRunExportAllVideo();
+                                        } else if (key === 'ymmp') {
+                                            void handleRunExportYmmp();
+                                        }
                                     }}
                                 >
-                                    <Icon icon="solar:export-linear" width={16} />
-                                    <span>.ymmp 書き出し</span>
-                                </button>
-                            </Tooltip>
-                            <Tooltip content="紐づけセッションドロワーを開閉">
+                                    <DropdownItem
+                                        key="mp4"
+                                        isDisabled={onExportAllVideo === undefined || vcon.value.cuts.length === 0 || isExportingVideo.value === true}
+                                        description="全カット＋BGM を1本のプリビズ動画として 03_Previs/Exports/ へ保存"
+                                        startContent={<Icon icon="solar:videocamera-record-linear" width={17} />}
+                                    >
+                                        Vコンテ全体 MP4 を書き出し
+                                    </DropdownItem>
+                                    <DropdownItem
+                                        key="ymmp"
+                                        isDisabled={isExportingYmmp.value === true}
+                                        description="01_Project/ へ YMM4 プロジェクト土台を書き出す"
+                                        startContent={<Icon icon="solar:file-send-linear" width={17} />}
+                                    >
+                                        YMM4 土台 (.ymmp) を書き出し
+                                    </DropdownItem>
+                                </DropdownMenu>
+                            </Dropdown>
+                            <Dropdown placement="bottom-end">
+                                <DropdownTrigger>
+                                    <button type="button" className={styles['vcon-studio__btn']}>
+                                        <Icon icon="solar:settings-linear" width={16} />
+                                        <span>設定</span>
+                                        <Icon icon="solar:alt-arrow-down-linear" width={12} />
+                                    </button>
+                                </DropdownTrigger>
+                                <DropdownMenu
+                                    aria-label="Vコンテの設定"
+                                    onAction={(key) => {
+                                        if (key === 'project-settings') {
+                                            isProjectSettingsOpen.value = true;
+                                        } else if (key === 'characters') {
+                                            isCharModalOpen.value = true;
+                                        }
+                                    }}
+                                >
+                                    <DropdownItem key="project-settings" description="アスペクト比 (16:9 / 3:4 / 9:16) · 24fps 固定" startContent={<Icon icon="solar:monitor-smartphone-linear" width={17} />}>
+                                        プロジェクト設定
+                                    </DropdownItem>
+                                    <DropdownItem key="characters" description="積み木棒人間の身長・頭身・識別色" startContent={<Icon icon="solar:user-id-linear" width={17} />}>
+                                        キャラクター設定
+                                    </DropdownItem>
+                                </DropdownMenu>
+                            </Dropdown>
+                            <Tooltip content={isSessionDrawerOpen.value === true ? '動画当て込みペインを閉じる' : '動画当て込みペインを開く'}>
                                 <button
                                     type="button"
                                     className={[styles['vcon-studio__btn'], isSessionDrawerOpen.value === true ? styles['vcon-studio__btn--on'] : ''].join(' ')}
+                                    aria-pressed={isSessionDrawerOpen.value}
                                     onClick={() => { isSessionDrawerOpen.value = !isSessionDrawerOpen.value; }}
                                 >
-                                    <Icon icon="solar:clapperboard-play-linear" width={16} />
-                                    <span>セッション</span>
+                                    <Icon icon={isSessionDrawerOpen.value === true ? 'material-symbols:right-panel-close' : 'material-symbols:right-panel-open'} width={16} />
+                                    <span>動画当て込み</span>
                                 </button>
                             </Tooltip>
                         </>
@@ -1076,71 +1503,79 @@ export function VConStudio({
             </header>
 
             <div className={styles['vcon-studio__body']}>
-                {/* 左ペイン: 折り畳み可能な絵コンテペイン (PC) */}
-                {isDesktop === true && isStoryboardOpen.value === true && (
-                    <StoryboardPane
-                        projectFolderPath={projectFolderPath}
-                        cuts={vcon.value.cuts}
-                        worlds={worlds}
-                        cutThumbnails={cutThumbnails.value}
-                        selectedCutId={selectedCutId.value}
-                        rangeCutIds={rangeCutIds.value}
-                        onSelectCut={(cutId, isRange) => {
-                            handleSelectCut(cutId, isRange);
-                            const found = cutTimeline.list.find((e) => e.cut.id === cutId);
-                            if (found) currentSec.value = found.startSec;
-                        }}
-                        onUpdateCut={(cutId, patch) => {
-                            commitVConChange((prev) => ({
-                                ...prev,
-                                cuts: prev.cuts.map((c) => (c.id === cutId ? { ...c, ...patch } : c)),
-                            }));
-                        }}
-                        onMoveCut={(cutId, dir) => {
-                            commitVConChange((prev) => {
-                                const idx = prev.cuts.findIndex((c) => c.id === cutId);
-                                const nextIdx = idx + dir;
-                                if (idx === -1 || nextIdx < 0 || nextIdx >= prev.cuts.length) return prev;
-                                const copy = [...prev.cuts];
-                                const [moved] = copy.splice(idx, 1);
-                                copy.splice(nextIdx, 0, moved);
-                                return { ...prev, cuts: copy };
-                            });
-                        }}
-                        onDuplicateCut={(cutId) => {
-                            commitVConChange((prev) => {
-                                const idx = prev.cuts.findIndex((c) => c.id === cutId);
-                                if (idx === -1) return prev;
-                                const orig = prev.cuts[idx];
-                                const dup: VConCutItem = {
-                                    ...orig,
-                                    id: `cut_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-                                    title: `${orig.title} (複製)`,
-                                    frames: orig.frames.map((f) => ({ ...f, id: `frm_${Math.random().toString(36).slice(2, 8)}` })),
-                                };
-                                const copy = [...prev.cuts];
-                                copy.splice(idx + 1, 0, dup);
-                                return { ...prev, cuts: copy };
-                            });
-                        }}
-                        onDeleteCut={(cutId) => {
-                            commitVConChange((prev) => {
-                                if (prev.cuts.length <= 1) return prev;
-                                return { ...prev, cuts: prev.cuts.filter((c) => c.id !== cutId) };
-                            });
-                        }}
-                        onAddCut={(mode) => {
-                            const created = createDefaultCut(mode, vcon.peek().cuts.length + 1);
-                            commitVConChange((prev) => ({ ...prev, cuts: [...prev.cuts, created] }));
-                            selectedCutId.value = created.id;
-                            rangeCutIds.value = [created.id];
-                            selectedFrameId.value = created.frames[0].id;
-                        }}
-                        onCollapse={() => { isStoryboardOpen.value = false; }}
-                    />
+                {/* 左ペイン: スライド開閉＋ドラッグリサイズ対応の絵コンテペイン (PC) */}
+                {isDesktop === true && (
+                    <div
+                        className={[
+                            styles['vcon-studio__side-pane'],
+                            styles['vcon-studio__side-pane--left'],
+                            isStoryboardOpen.value === false ? styles['vcon-studio__side-pane--collapsed'] : '',
+                            isResizingPane.value === true ? styles['vcon-studio__side-pane--resizing'] : '',
+                        ].join(' ')}
+                        style={{ width: isStoryboardOpen.value === true ? storyboardWidth.value : 0 }}
+                        aria-hidden={isStoryboardOpen.value === false ? true : undefined}
+                    >
+                        <div className={styles['vcon-studio__side-inner']} style={{ width: storyboardWidth.value }}>
+                            <StoryboardPane
+                                projectFolderPath={projectFolderPath}
+                                cuts={vcon.value.cuts}
+                                worlds={worlds}
+                                cutThumbnails={cutThumbnails.value}
+                                selectedCutId={selectedCutId.value}
+                                rangeCutIds={rangeCutIds.value}
+                                onSelectCut={(cutId, isRange) => {
+                                    handleSelectCut(cutId, isRange);
+                                    const found = cutTimeline.list.find((e) => e.cut.id === cutId);
+                                    if (found) currentSec.value = found.startSec;
+                                }}
+                                onUpdateCut={(cutId, patch) => {
+                                    commitVConChange((prev) => ({
+                                        ...prev,
+                                        cuts: prev.cuts.map((c) => (c.id === cutId ? { ...c, ...patch } : c)),
+                                    }));
+                                }}
+                                onReorderCuts={handleReorderCuts}
+                                onMoveCut={(cutId, dir) => {
+                                    commitVConChange((prev) => {
+                                        const idx = prev.cuts.findIndex((c) => c.id === cutId);
+                                        const nextIdx = idx + dir;
+                                        if (idx === -1 || nextIdx < 0 || nextIdx >= prev.cuts.length) return prev;
+                                        const copy = [...prev.cuts];
+                                        const [moved] = copy.splice(idx, 1);
+                                        copy.splice(nextIdx, 0, moved);
+                                        return { ...prev, cuts: copy };
+                                    });
+                                }}
+                                onDuplicateCut={handleDuplicateCut}
+                                onDeleteCut={handleDeleteCut}
+                                onAddCut={(mode) => {
+                                    const created = createDefaultCut(mode, vcon.peek().cuts.length + 1);
+                                    commitVConChange((prev) => ({ ...prev, cuts: [...prev.cuts, created] }));
+                                    selectedCutId.value = created.id;
+                                    rangeCutIds.value = [created.id];
+                                    selectedFrameId.value = created.frames[0].id;
+                                }}
+                                onEnterEditMode={(cutId) => enterEditMode(cutId)}
+                                onCollapse={() => { isStoryboardOpen.value = false; }}
+                            />
+                        </div>
+                        {isStoryboardOpen.value === true && (
+                            <ListPaneResizeHandle
+                                edge="right"
+                                widthPx={storyboardWidth.value}
+                                minWidthPx={220}
+                                maxWidthPx={520}
+                                restMinWidthPx={480}
+                                ariaLabel="絵コンテペインの幅を調整"
+                                onDraggingChange={(dragging) => { isResizingPane.value = dragging; }}
+                                onWidthChange={(widthPx) => { storyboardWidth.value = widthPx; }}
+                                onWidthCommit={(widthPx) => onCommitLayout?.({ 'vcon-storyboard': widthPx })}
+                            />
+                        )}
+                    </div>
                 )}
 
-                {/* 中央: 上ステージ + 下タイムライン */}
+                {/* 中央: 上ステージ + 上下リサイズハンドル + 下タイムライン */}
                 <main className={styles['vcon-studio__center']}>
                     <div
                         ref={stageContainerRef}
@@ -1148,14 +1583,23 @@ export function VConStudio({
                             styles['vcon-studio__stage'],
                             editMode.value !== 'none' ? styles['vcon-studio__stage--fullscreen'] : '',
                         ].join(' ')}
+                        onContextMenu={(e) => {
+                            if (editMode.value !== 'none') return;
+                            e.preventDefault();
+                            stageMenu.value = { x: e.clientX, y: e.clientY };
+                        }}
                     >
-                        {/* 3D Canvas (3D モード時は表示、それ以外は隠して WebGL コンテキストを保つ) */}
+                        {/* 3D Canvas (確定モードは作品アスペクト比の枠ピッタリで描画し編集モードの画角と一致させる) */}
                         <canvas
                             ref={canvasRef}
                             className={[
                                 styles['vcon-studio__canvas'],
                                 activeCut?.mode === '3d' ? '' : styles['vcon-studio__canvas--hidden'],
+                                editMode.value === 'none' && activeCut?.mode === '3d' ? styles['vcon-studio__canvas--framed'] : '',
                             ].join(' ')}
+                            style={editMode.value === 'none' && activeCut?.mode === '3d'
+                                ? { width: `${finderRect.value.width}px`, height: `${finderRect.value.height}px` }
+                                : undefined}
                         />
 
                         {/* 3D ファインダーオーバーレイ */}
@@ -1259,7 +1703,7 @@ export function VConStudio({
                             </div>
                         )}
 
-                        {/* 確定モード時: 上部シーン説明・下部仮セリフオーバーレイ + 編集/素材クイックボタン */}
+                        {/* 確定モード時: 上部シーン説明・下部仮セリフオーバーレイ + 右上ステージ操作 + 右下編集/素材ボタン */}
                         {editMode.value === 'none' && (
                             <>
                                 {isOverlayTextVisible.value === true && activeCut !== null && activeCut.sceneDescription.trim() !== '' && (
@@ -1273,12 +1717,42 @@ export function VConStudio({
                                     </div>
                                 )}
 
+                                <div className={styles['vcon-studio__stage-tools']}>
+                                    <Tooltip content={isOverlayTextVisible.value === true ? 'シーン説明・仮セリフを非表示' : 'シーン説明・仮セリフを表示'}>
+                                        <button
+                                            type="button"
+                                            className={[
+                                                styles['vcon-studio__stage-icon-btn'],
+                                                isOverlayTextVisible.value === true ? styles['vcon-studio__stage-icon-btn--on'] : '',
+                                            ].join(' ')}
+                                            aria-label={isOverlayTextVisible.value === true ? 'シーン説明・仮セリフを非表示' : 'シーン説明・仮セリフを表示'}
+                                            aria-pressed={isOverlayTextVisible.value}
+                                            onClick={() => { isOverlayTextVisible.value = !isOverlayTextVisible.value; }}
+                                        >
+                                            <Icon icon="material-symbols:subtitles-outline" width={17} />
+                                        </button>
+                                    </Tooltip>
+                                    {activeCut?.mode === '3d' && (
+                                        <Tooltip content="現在の 3D 構図スナップを 03_Previs/Exports へ保存">
+                                            <button
+                                                type="button"
+                                                className={styles['vcon-studio__stage-icon-btn']}
+                                                disabled={isExporting.value === true}
+                                                aria-label="現在の 3D 構図スナップを保存"
+                                                onClick={() => { void handleCaptureCurrentStageSnapshot(); }}
+                                            >
+                                                <Icon icon={isExporting.value === true ? 'svg-spinners:ring-resize' : 'solar:camera-square-linear'} width={17} />
+                                            </button>
+                                        </Tooltip>
+                                    )}
+                                </div>
+
                                 <div className={styles['vcon-studio__stage-hud']}>
                                     {isDesktop === true && (selectedCut?.mode === '3d' || selectedCut?.mode === '2d') && (
                                         <button
                                             type="button"
                                             className={[styles['vcon-studio__btn'], styles['vcon-studio__btn--primary']].join(' ')}
-                                            onClick={enterEditMode}
+                                            onClick={() => enterEditMode()}
                                         >
                                             <Icon icon={selectedCut.mode === '3d' ? 'material-symbols:view-in-ar' : 'solar:gallery-edit-linear'} width={16} />
                                             <span>{selectedCut.mode === '3d' ? '3D 編集モードを開く' : '2D 配置を編集'}</span>
@@ -1307,10 +1781,41 @@ export function VConStudio({
                         {editMode.value === '3d' && (
                             <>
                                 <div className={styles['vcon-studio__edit-banner']}>
-                                    <Icon icon="material-symbols:view-in-ar" width={17} />
-                                    <span>
-                                        3D 編集モード — 左ドラッグ:移動 / 右ドラッグ:見回し / Ctrl+左:回転 / ホイール:寄り / Alt+ホイール:焦点距離 / クリック:選択＆AF / W:移動ギズモ / E:回転ギズモ
-                                    </span>
+                                    <div className={styles['vcon-studio__edit-hint']}>
+                                        <Icon icon="material-symbols:view-in-ar" width={17} />
+                                        <span>
+                                            3D 編集 — 左:移動 / 右:見回し / Ctrl+左:回転 / ホイール:寄り / W:移動 / E:回転
+                                        </span>
+                                    </div>
+                                    <div className={styles['vcon-studio__edit-frames']} role="group" aria-label="キーフレーム切替">
+                                        {draft3DFrames.value.map((frame, frameIndex) => {
+                                            const isCurrentFrame = selectedFrameId.value === frame.id;
+                                            return (
+                                                <button
+                                                    key={frame.id}
+                                                    type="button"
+                                                    className={[
+                                                        styles['vcon-studio__frame-chip'],
+                                                        isCurrentFrame === true ? styles['vcon-studio__frame-chip--on'] : '',
+                                                    ].join(' ')}
+                                                    onClick={() => switchEditing3DFrame(frame.id)}
+                                                >
+                                                    <Icon icon="material-symbols:diamond-outline" width={13} />
+                                                    <span>{frameIndex === 0 ? '開始' : `${frame.offsetSec.toFixed(2)}s`}</span>
+                                                </button>
+                                            );
+                                        })}
+                                        <Tooltip content="現在の構図を元にキーフレームを追加">
+                                            <button
+                                                type="button"
+                                                className={styles['vcon-studio__frame-add']}
+                                                onClick={addEditing3DFrame}
+                                            >
+                                                <Icon icon="material-symbols:add" width={14} />
+                                                <span>キー追加</span>
+                                            </button>
+                                        </Tooltip>
+                                    </div>
                                 </div>
                                 <PrevisCameraStrip
                                     camera={draftCamera.value}
@@ -1362,7 +1867,8 @@ export function VConStudio({
                                         const engine = engineRef.current;
                                         if (engine === null) return;
                                         isExporting.value = true;
-                                        void engine.captureShotBlob(1280, 720)
+                                        const { width, height } = vcon.peek().resolution;
+                                        void engine.captureShotBlob(Math.max(width, 320), Math.max(height, 320))
                                             .then((blob) => onCaptureSnapshot(blob, selectedCut?.title ?? 'Previs'))
                                             .finally(() => { isExporting.value = false; });
                                     }}
@@ -1373,256 +1879,273 @@ export function VConStudio({
                         )}
                     </div>
 
-                    {/* 下段: PC はフル2層タイムライン、スマホは軽量通し再生＆カット確認リスト */}
+                    {/* 下段: PC は上下ドラッグリサイズ付き2層タイムライン、スマホは軽量通し再生＆カット確認リスト */}
                     {isDesktop === true ? (
-                        <VConTimeline
-                            cuts={vcon.value.cuts}
-                            audioTracks={vcon.value.audioTracks}
-                            availableAudios={availableAudios}
-                            bpm={vcon.value.bpm}
-                            bpmOffsetSec={vcon.value.bpmOffsetSec}
-                            currentSec={currentSec.value}
-                            isPlaying={isPlaying.value}
-                            selectedCutId={selectedCutId.value}
-                            rangeCutIds={rangeCutIds.value}
-                            selectedFrameId={selectedFrameId.value}
-                            onSeek={(sec) => { currentSec.value = sec; }}
-                            onTogglePlay={() => { isPlaying.value = !isPlaying.peek(); }}
-                            onSelectCut={handleSelectCut}
-                            onSelectFrame={(cutId, frameId) => {
-                                selectedCutId.value = cutId;
-                                selectedFrameId.value = frameId;
-                                const cutEntry = cutTimeline.list.find((e) => e.cut.id === cutId);
-                                const frame = cutEntry?.cut.frames.find((f) => f.id === frameId);
-                                if (cutEntry && frame) {
-                                    currentSec.value = cutEntry.startSec + frame.offsetSec;
-                                }
-                            }}
-                            onResizeCut={(cutId, nextDurationSec, isRollEdit) => {
-                                commitVConChange((prev) => {
-                                    const idx = prev.cuts.findIndex((c) => c.id === cutId);
-                                    if (idx === -1) return prev;
-                                    const copy = [...prev.cuts];
-                                    const current = copy[idx];
-                                    const delta = nextDurationSec - current.durationSec;
-                                    if (isRollEdit === true && idx + 1 < copy.length) {
-                                        const nextCut = copy[idx + 1];
-                                        const nextNeighborDur = Math.max(0.25, nextCut.durationSec - delta);
-                                        const actualDelta = nextCut.durationSec - nextNeighborDur;
-                                        copy[idx] = { ...current, durationSec: Math.max(0.25, current.durationSec + actualDelta) };
-                                        copy[idx + 1] = { ...nextCut, durationSec: nextNeighborDur };
-                                    } else {
-                                        copy[idx] = { ...current, durationSec: nextDurationSec };
+                        <>
+                            <VerticalResizeHandle
+                                heightPx={timelineHeight.value}
+                                minHeightPx={180}
+                                maxHeightPx={480}
+                                edge="top"
+                                ariaLabel="タイムラインの高さを調整"
+                                onHeightChange={(heightPx) => { timelineHeight.value = heightPx; }}
+                                onHeightCommit={(heightPx) => onCommitLayout?.({ 'vcon-timeline-h': heightPx })}
+                            />
+                            <VConTimeline
+                                cuts={vcon.value.cuts}
+                                audioTracks={vcon.value.audioTracks}
+                                availableAudios={availableAudios}
+                                bpm={vcon.value.bpm}
+                                bpmOffsetSec={vcon.value.bpmOffsetSec}
+                                currentSec={currentSec.value}
+                                isPlaying={isPlaying.value}
+                                isExporting={isExporting.value}
+                                heightPx={timelineHeight.value}
+                                selectedCutId={selectedCutId.value}
+                                rangeCutIds={rangeCutIds.value}
+                                selectedFrameId={selectedFrameId.value}
+                                onSeek={(sec) => { currentSec.value = sec; }}
+                                onTogglePlay={() => { isPlaying.value = !isPlaying.peek(); }}
+                                onSelectCut={handleSelectCut}
+                                onSelectFrame={(cutId, frameId) => {
+                                    selectedCutId.value = cutId;
+                                    selectedFrameId.value = frameId;
+                                    const cutEntry = cutTimeline.list.find((e) => e.cut.id === cutId);
+                                    const frame = cutEntry?.cut.frames.find((f) => f.id === frameId);
+                                    if (cutEntry && frame) {
+                                        currentSec.value = cutEntry.startSec + frame.offsetSec;
                                     }
-                                    return { ...prev, cuts: copy };
-                                }, false);
-                            }}
-                            onAddFrameAtPlayhead={() => {
-                                if (activePlayback === null) return;
-                                const offset = Math.round(activePlayback.localSec * 24) / 24;
-                                if (offset < 0.08) {
-                                    onNotify('先頭フレームの直上には追加できません。少し後ろへ再生位置を動かしてください。');
-                                    return;
-                                }
-                                const evalNow = evaluateCutFramesAtTime(activePlayback.cut.frames, offset, worldDefaultPoses);
-                                const newFrame: VConFrameData = {
-                                    id: `frm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-                                    offsetSec: offset,
-                                    easing: 'ease-in-out',
-                                    camera: previsCameraToSerialized(evalNow.camera),
-                                    objects: evalNow.objects,
-                                    layers2d: [...evalNow.layers2d],
-                                    canvasBg: evalNow.canvasBg,
-                                };
-                                commitVConChange((prev) => ({
-                                    ...prev,
-                                    cuts: prev.cuts.map((c) => (
-                                        c.id === activePlayback.cut.id
-                                            ? { ...c, frames: [...c.frames, newFrame].sort((a, b) => a.offsetSec - b.offsetSec) }
-                                            : c
-                                    )),
-                                }));
-                                selectedFrameId.value = newFrame.id;
-                                onNotify(`${offset.toFixed(2)}s の位置にキーフレームを追加しました。`);
-                            }}
-                            onMoveFrame={(cutId, frameId, nextOffsetSec) => {
-                                commitVConChange((prev) => ({
-                                    ...prev,
-                                    cuts: prev.cuts.map((c) => (
-                                        c.id === cutId
-                                            ? {
-                                                ...c,
-                                                frames: c.frames
-                                                    .map((f) => (f.id === frameId ? { ...f, offsetSec: nextOffsetSec } : f))
-                                                    .sort((a, b) => a.offsetSec - b.offsetSec),
-                                            }
-                                            : c
-                                    )),
-                                }), false);
-                            }}
-                            onChangeFrameEasing={(cutId, frameId, easing: FrameEasing) => {
-                                commitVConChange((prev) => ({
-                                    ...prev,
-                                    cuts: prev.cuts.map((c) => (
-                                        c.id === cutId
-                                            ? { ...c, frames: c.frames.map((f) => (f.id === frameId ? { ...f, easing } : f)) }
-                                            : c
-                                    )),
-                                }));
-                            }}
-                            onDeleteFrame={(cutId, frameId) => {
-                                commitVConChange((prev) => ({
-                                    ...prev,
-                                    cuts: prev.cuts.map((c) => (
-                                        c.id === cutId
-                                            ? { ...c, frames: c.frames.filter((f) => f.id !== frameId || f.offsetSec <= 0.001) }
-                                            : c
-                                    )),
-                                }));
-                            }}
-                            onSplitCutAtPlayhead={() => {
-                                if (activePlayback === null) return;
-                                const orig = activePlayback.cut;
-                                const splitAt = Math.round(activePlayback.localSec * 24) / 24;
-                                if (splitAt < 0.25 || orig.durationSec - splitAt < 0.25) {
-                                    onNotify('分割するにはカットの端から 0.25 秒以上離してください。');
-                                    return;
-                                }
-                                const secondDuration = Math.round((orig.durationSec - splitAt) * 24) / 24;
-                                const cutWorld = worlds.find((w) => w.id === orig.worldId) ?? worlds[0] ?? null;
-                                const evalSplit = evaluateCutFramesAtTime(orig.frames, splitAt, buildWorldDefaultPoses(cutWorld));
-                                const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-
-                                // 前半のキーフレーム・動画ソース・セリフを分割点までに収め、途中の補間が止まらないよう分割点の終端キーも残す
-                                const priorFrames = orig.frames.filter((f) => f.offsetSec < splitAt - 1e-4);
-                                const hasTrailingKey = orig.frames.some((f) => f.offsetSec > splitAt + 1e-4);
-                                const firstEndFrame: VConFrameData = {
-                                    id: `frm_split_end_${suffix}`,
-                                    offsetSec: splitAt,
-                                    easing: 'linear',
-                                    camera: previsCameraToSerialized(evalSplit.camera),
-                                    objects: evalSplit.objects,
-                                    layers2d: evalSplit.layers2d.map((layer) => ({ ...layer })),
-                                    canvasBg: evalSplit.canvasBg,
-                                };
-                                const firstFrames = hasTrailingKey === true
-                                    ? [...(priorFrames.length > 0 ? priorFrames : [orig.frames[0]]), firstEndFrame]
-                                    : (priorFrames.length > 0 ? priorFrames : [orig.frames[0]]);
-                                const firstVideoSource = orig.videoSource
-                                    ? {
-                                        ...orig.videoSource,
-                                        outSec: Math.max(orig.videoSource.inSec + 0.05, Math.min(orig.videoSource.outSec, orig.videoSource.inSec + splitAt)),
-                                    }
-                                    : undefined;
-
-                                // 後半は分割点の状態を先頭キーフレームへ据え、残りのキーフレーム・動画・セリフ・説明を引き継ぐ
-                                const secondStartFrame: VConFrameData = {
-                                    id: `frm_split_${suffix}`,
-                                    offsetSec: 0,
-                                    easing: 'linear',
-                                    camera: previsCameraToSerialized(evalSplit.camera),
-                                    objects: evalSplit.objects,
-                                    layers2d: evalSplit.layers2d.map((layer) => ({ ...layer })),
-                                    canvasBg: evalSplit.canvasBg,
-                                };
-                                const trailingFrames: VConFrameData[] = orig.frames
-                                    .filter((f) => f.offsetSec > splitAt + 1e-4)
-                                    .map((f, idx) => ({
-                                        ...f,
-                                        id: `frm_s${idx}_${suffix}`,
-                                        offsetSec: Math.round((f.offsetSec - splitAt) * 24) / 24,
-                                    }));
-                                const secondVideoSource = orig.videoSource
-                                    ? {
-                                        ...orig.videoSource,
-                                        inSec: Math.min(
-                                            Math.max(orig.videoSource.inSec, orig.videoSource.outSec - 0.05),
-                                            orig.videoSource.inSec + splitAt,
-                                        ),
-                                    }
-                                    : undefined;
-                                const secondDialogues = orig.dialogues
-                                    .filter((d) => d.offsetSec + d.durationSec > splitAt)
-                                    .map((d, idx) => {
-                                        const nextOffset = Math.max(0, d.offsetSec - splitAt);
-                                        const nextDur = Math.max(0.1, Math.min(secondDuration - nextOffset, d.offsetSec + d.durationSec - Math.max(d.offsetSec, splitAt)));
-                                        return { ...d, id: `dlg_s${idx}_${suffix}`, offsetSec: nextOffset, durationSec: nextDur };
+                                }}
+                                onResizeCut={(cutId, nextDurationSec, isRollEdit) => {
+                                    commitVConChange((prev) => {
+                                        const idx = prev.cuts.findIndex((c) => c.id === cutId);
+                                        if (idx === -1) return prev;
+                                        const copy = [...prev.cuts];
+                                        const current = copy[idx];
+                                        const delta = nextDurationSec - current.durationSec;
+                                        if (isRollEdit === true && idx + 1 < copy.length) {
+                                            const nextCut = copy[idx + 1];
+                                            const nextNeighborDur = Math.max(0.25, nextCut.durationSec - delta);
+                                            const actualDelta = nextCut.durationSec - nextNeighborDur;
+                                            copy[idx] = { ...current, durationSec: Math.max(0.25, current.durationSec + actualDelta) };
+                                            copy[idx + 1] = { ...nextCut, durationSec: nextNeighborDur };
+                                        } else {
+                                            copy[idx] = { ...current, durationSec: nextDurationSec };
+                                        }
+                                        return { ...prev, cuts: copy };
                                     });
-
-                                const second: VConCutItem = {
-                                    ...orig,
-                                    id: `cut_${suffix}`,
-                                    title: `${orig.title} (後半)`,
-                                    durationSec: secondDuration,
-                                    frames: [secondStartFrame, ...trailingFrames],
-                                    videoSource: secondVideoSource,
-                                    dialogues: secondDialogues,
-                                    linkedSessionIds: [...orig.linkedSessionIds],
-                                };
-
-                                commitVConChange((prev) => {
-                                    const idx = prev.cuts.findIndex((c) => c.id === orig.id);
-                                    if (idx === -1) return prev;
-                                    const copy = [...prev.cuts];
-                                    copy[idx] = {
-                                        ...copy[idx],
-                                        durationSec: splitAt,
-                                        frames: firstFrames.length > 0 ? firstFrames : [orig.frames[0]],
-                                        videoSource: firstVideoSource,
+                                }}
+                                onReorderCuts={handleReorderCuts}
+                                onDuplicateCut={handleDuplicateCut}
+                                onDeleteCut={handleDeleteCut}
+                                onEnterEditMode={(cutId) => enterEditMode(cutId)}
+                                onAddFrameAtPlayhead={() => {
+                                    if (activePlayback === null) return;
+                                    const offset = Math.round(activePlayback.localSec * 24) / 24;
+                                    if (offset < 0.08) {
+                                        onNotify('先頭フレームの直上には追加できません。少し後ろへ再生位置を動かしてください。');
+                                        return;
+                                    }
+                                    const evalNow = evaluateCutFramesAtTime(activePlayback.cut.frames, offset, worldDefaultPoses);
+                                    const newFrame: VConFrameData = {
+                                        id: `frm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                                        offsetSec: offset,
+                                        easing: 'ease-in-out',
+                                        camera: previsCameraToSerialized(evalNow.camera),
+                                        objects: evalNow.objects,
+                                        layers2d: [...evalNow.layers2d],
+                                        canvasBg: evalNow.canvasBg,
                                     };
-                                    copy.splice(idx + 1, 0, second);
-                                    return { ...prev, cuts: copy };
-                                });
-                                onNotify('再生位置でカットを2つに分割し、後半へ状態を引き継ぎました。');
-                            }}
-                            onTrimCutToPlayhead={() => {
-                                if (activePlayback === null) return;
-                                const nextDur = Math.max(0.25, Math.round(activePlayback.localSec * 24) / 24);
-                                commitVConChange((prev) => ({
-                                    ...prev,
-                                    cuts: prev.cuts.map((c) => (c.id === activePlayback.cut.id ? { ...c, durationSec: nextDur } : c)),
-                                }));
-                                onNotify(`カット尺を ${nextDur.toFixed(2)}s へ切り詰めました。`);
-                            }}
-                            onAddCut={(mode) => {
-                                const created = createDefaultCut(mode, vcon.peek().cuts.length + 1);
-                                commitVConChange((prev) => ({ ...prev, cuts: [...prev.cuts, created] }));
-                                selectedCutId.value = created.id;
-                                rangeCutIds.value = [created.id];
-                            }}
-                            onAddAudioTrack={(audio) => {
-                                const item: VConAudioTrackItem = {
-                                    id: `aud_${Date.now().toString(36)}`,
-                                    filePath: audio.filePath,
-                                    label: audio.label,
-                                    startSec: 0,
-                                    inSec: 0,
-                                    outSec: audio.durationSec ?? Math.max(cutTimeline.totalSec, 30),
-                                    volume: 100,
-                                    fadeInSec: 0,
-                                    fadeOutSec: 1,
-                                    muted: false,
-                                };
-                                commitVConChange((prev) => ({ ...prev, audioTracks: [...prev.audioTracks, item] }));
-                                onNotify(`BGM「${audio.label}」を追加しました。`);
-                            }}
-                            onUpdateAudioTrack={(id, patch) => {
-                                commitVConChange((prev) => ({
-                                    ...prev,
-                                    audioTracks: prev.audioTracks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
-                                }), false);
-                            }}
-                            onDeleteAudioTrack={(id) => {
-                                commitVConChange((prev) => ({
-                                    ...prev,
-                                    audioTracks: prev.audioTracks.filter((t) => t.id !== id),
-                                }));
-                            }}
-                            onUpdateBpm={(nextBpm, nextOffset) => {
-                                commitVConChange((prev) => ({ ...prev, bpm: nextBpm, bpmOffsetSec: nextOffset }));
-                            }}
-                            onSendRangeToSession={() => { void handleSendRangeToSession(); }}
-                        />
+                                    commitVConChange((prev) => ({
+                                        ...prev,
+                                        cuts: prev.cuts.map((c) => (
+                                            c.id === activePlayback.cut.id
+                                                ? { ...c, frames: [...c.frames, newFrame].sort((a, b) => a.offsetSec - b.offsetSec) }
+                                                : c
+                                        )),
+                                    }));
+                                    selectedFrameId.value = newFrame.id;
+                                    onNotify(`${offset.toFixed(2)}s の位置にキーフレームを追加しました。`);
+                                }}
+                                onMoveFrame={(cutId, frameId, nextOffsetSec) => {
+                                    commitVConChange((prev) => ({
+                                        ...prev,
+                                        cuts: prev.cuts.map((c) => (
+                                            c.id === cutId
+                                                ? {
+                                                    ...c,
+                                                    frames: c.frames
+                                                        .map((f) => (f.id === frameId ? { ...f, offsetSec: nextOffsetSec } : f))
+                                                        .sort((a, b) => a.offsetSec - b.offsetSec),
+                                                }
+                                                : c
+                                        )),
+                                    }));
+                                }}
+                                onChangeFrameEasing={(cutId, frameId, easing: FrameEasing) => {
+                                    commitVConChange((prev) => ({
+                                        ...prev,
+                                        cuts: prev.cuts.map((c) => (
+                                            c.id === cutId
+                                                ? { ...c, frames: c.frames.map((f) => (f.id === frameId ? { ...f, easing } : f)) }
+                                                : c
+                                        )),
+                                    }));
+                                }}
+                                onDeleteFrame={(cutId, frameId) => {
+                                    commitVConChange((prev) => ({
+                                        ...prev,
+                                        cuts: prev.cuts.map((c) => (
+                                            c.id === cutId
+                                                ? { ...c, frames: c.frames.filter((f) => f.id !== frameId || f.offsetSec <= 0.001) }
+                                                : c
+                                        )),
+                                    }));
+                                }}
+                                onSplitCutAtPlayhead={() => {
+                                    if (activePlayback === null) return;
+                                    const orig = activePlayback.cut;
+                                    const splitAt = Math.round(activePlayback.localSec * 24) / 24;
+                                    if (splitAt < 0.25 || orig.durationSec - splitAt < 0.25) {
+                                        onNotify('分割するにはカットの端から 0.25 秒以上離してください。');
+                                        return;
+                                    }
+                                    const secondDuration = Math.round((orig.durationSec - splitAt) * 24) / 24;
+                                    const cutWorld = worlds.find((w) => w.id === orig.worldId) ?? worlds[0] ?? null;
+                                    const evalSplit = evaluateCutFramesAtTime(orig.frames, splitAt, buildWorldDefaultPoses(cutWorld));
+                                    const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+                                    // 前半のキーフレーム・動画ソース・セリフを分割点までに収め、途中の補間が止まらないよう分割点の終端キーも残す
+                                    const priorFrames = orig.frames.filter((f) => f.offsetSec < splitAt - 1e-4);
+                                    const hasTrailingKey = orig.frames.some((f) => f.offsetSec > splitAt + 1e-4);
+                                    const firstEndFrame: VConFrameData = {
+                                        id: `frm_split_end_${suffix}`,
+                                        offsetSec: splitAt,
+                                        easing: 'linear',
+                                        camera: previsCameraToSerialized(evalSplit.camera),
+                                        objects: evalSplit.objects,
+                                        layers2d: evalSplit.layers2d.map((layer) => ({ ...layer })),
+                                        canvasBg: evalSplit.canvasBg,
+                                    };
+                                    const firstFrames = hasTrailingKey === true
+                                        ? [...(priorFrames.length > 0 ? priorFrames : [orig.frames[0]]), firstEndFrame]
+                                        : (priorFrames.length > 0 ? priorFrames : [orig.frames[0]]);
+                                    const firstVideoSource = orig.videoSource
+                                        ? {
+                                            ...orig.videoSource,
+                                            outSec: Math.max(orig.videoSource.inSec + 0.05, Math.min(orig.videoSource.outSec, orig.videoSource.inSec + splitAt)),
+                                        }
+                                        : undefined;
+
+                                    // 後半は分割点の状態を先頭キーフレームへ据え、残りのキーフレーム・動画・セリフ・説明を引き継ぐ
+                                    const secondStartFrame: VConFrameData = {
+                                        id: `frm_split_${suffix}`,
+                                        offsetSec: 0,
+                                        easing: 'linear',
+                                        camera: previsCameraToSerialized(evalSplit.camera),
+                                        objects: evalSplit.objects,
+                                        layers2d: evalSplit.layers2d.map((layer) => ({ ...layer })),
+                                        canvasBg: evalSplit.canvasBg,
+                                    };
+                                    const trailingFrames: VConFrameData[] = orig.frames
+                                        .filter((f) => f.offsetSec > splitAt + 1e-4)
+                                        .map((f, idx) => ({
+                                            ...f,
+                                            id: `frm_s${idx}_${suffix}`,
+                                            offsetSec: Math.round((f.offsetSec - splitAt) * 24) / 24,
+                                        }));
+                                    const secondVideoSource = orig.videoSource
+                                        ? {
+                                            ...orig.videoSource,
+                                            inSec: Math.min(
+                                                Math.max(orig.videoSource.inSec, orig.videoSource.outSec - 0.05),
+                                                orig.videoSource.inSec + splitAt,
+                                            ),
+                                        }
+                                        : undefined;
+                                    const secondDialogues = orig.dialogues
+                                        .filter((d) => d.offsetSec + d.durationSec > splitAt)
+                                        .map((d, idx) => {
+                                            const nextOffset = Math.max(0, d.offsetSec - splitAt);
+                                            const nextDur = Math.max(0.1, Math.min(secondDuration - nextOffset, d.offsetSec + d.durationSec - Math.max(d.offsetSec, splitAt)));
+                                            return { ...d, id: `dlg_s${idx}_${suffix}`, offsetSec: nextOffset, durationSec: nextDur };
+                                        });
+
+                                    const second: VConCutItem = {
+                                        ...orig,
+                                        id: `cut_${suffix}`,
+                                        title: `${orig.title} (後半)`,
+                                        durationSec: secondDuration,
+                                        frames: [secondStartFrame, ...trailingFrames],
+                                        videoSource: secondVideoSource,
+                                        dialogues: secondDialogues,
+                                        linkedSessionIds: [...orig.linkedSessionIds],
+                                    };
+
+                                    commitVConChange((prev) => {
+                                        const idx = prev.cuts.findIndex((c) => c.id === orig.id);
+                                        if (idx === -1) return prev;
+                                        const copy = [...prev.cuts];
+                                        copy[idx] = {
+                                            ...copy[idx],
+                                            durationSec: splitAt,
+                                            frames: firstFrames.length > 0 ? firstFrames : [orig.frames[0]],
+                                            videoSource: firstVideoSource,
+                                        };
+                                        copy.splice(idx + 1, 0, second);
+                                        return { ...prev, cuts: copy };
+                                    });
+                                    onNotify('再生位置でカットを2つに分割し、後半へ状態を引き継ぎました。');
+                                }}
+                                onTrimCutToPlayhead={() => {
+                                    if (activePlayback === null) return;
+                                    const nextDur = Math.max(0.25, Math.round(activePlayback.localSec * 24) / 24);
+                                    commitVConChange((prev) => ({
+                                        ...prev,
+                                        cuts: prev.cuts.map((c) => (c.id === activePlayback.cut.id ? { ...c, durationSec: nextDur } : c)),
+                                    }));
+                                    onNotify(`カット尺を ${nextDur.toFixed(2)}s へ切り詰めました。`);
+                                }}
+                                onAddCut={(mode) => {
+                                    const created = createDefaultCut(mode, vcon.peek().cuts.length + 1);
+                                    commitVConChange((prev) => ({ ...prev, cuts: [...prev.cuts, created] }));
+                                    selectedCutId.value = created.id;
+                                    rangeCutIds.value = [created.id];
+                                }}
+                                onAddAudioTrack={(audio) => {
+                                    const item: VConAudioTrackItem = {
+                                        id: `aud_${Date.now().toString(36)}`,
+                                        filePath: audio.filePath,
+                                        label: audio.label,
+                                        startSec: 0,
+                                        inSec: 0,
+                                        outSec: audio.durationSec ?? Math.max(cutTimeline.totalSec, 30),
+                                        volume: 100,
+                                        fadeInSec: 0,
+                                        fadeOutSec: 1,
+                                        muted: false,
+                                    };
+                                    commitVConChange((prev) => ({ ...prev, audioTracks: [...prev.audioTracks, item] }));
+                                    onNotify(`BGM「${audio.label}」を追加しました。`);
+                                }}
+                                onUpdateAudioTrack={(id, patch) => {
+                                    commitVConChange((prev) => ({
+                                        ...prev,
+                                        audioTracks: prev.audioTracks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+                                    }));
+                                }}
+                                onDeleteAudioTrack={(id) => {
+                                    commitVConChange((prev) => ({
+                                        ...prev,
+                                        audioTracks: prev.audioTracks.filter((t) => t.id !== id),
+                                    }));
+                                }}
+                                onUpdateBpm={(nextBpm, nextOffset) => {
+                                    commitVConChange((prev) => ({ ...prev, bpm: nextBpm, bpmOffsetSec: nextOffset }));
+                                }}
+                                onSendRangeToSession={() => { void handleSendRangeToSession(); }}
+                            />
+                        </>
                     ) : (
                         /* スマホ用の閲覧・通し再生・カット確認ビュー */
                         <div className={styles['vcon-studio__mobile-bar']}>
@@ -1652,7 +2175,7 @@ export function VConStudio({
                                         }}
                                     >
                                         <strong>C{String(index + 1).padStart(2, '0')} {cut.title}</strong>
-                                        <span>{cut.durationSec.toFixed(1)}s · {cut.mode}</span>
+                                        <span>{cut.durationSec.toFixed(1)}s · {MOBILE_MODE_LABELS[cut.mode]}</span>
                                     </button>
                                 ))}
                             </div>
@@ -1660,71 +2183,111 @@ export function VConStudio({
                     )}
                 </main>
 
-                {/* 右ペイン: 開閉式の紐づけセッションドロワー (PC) */}
-                {isDesktop === true && isSessionDrawerOpen.value === true && (
-                    <LinkedSessionDrawer
-                        projectId={projectId}
-                        selectedCut={selectedCut}
-                        sessions={sessions}
-                        generalVideos={generalVideos}
-                        onClose={() => { isSessionDrawerOpen.value = false; }}
-                        onLinkSession={(cutId, sessionId) => {
-                            vcon.value = {
-                                ...vcon.peek(),
-                                cuts: vcon.peek().cuts.map((c) => (
-                                    c.id === cutId
-                                        ? { ...c, linkedSessionIds: [...new Set([...c.linkedSessionIds, sessionId])] }
-                                        : c
-                                )),
-                            };
-                            void flushPendingSave().then(() => onLinkSession(cutId, sessionId));
-                        }}
-                        onUnlinkSession={(cutId, sessionId) => {
-                            vcon.value = {
-                                ...vcon.peek(),
-                                cuts: vcon.peek().cuts.map((c) => (
-                                    c.id === cutId
-                                        ? { ...c, linkedSessionIds: c.linkedSessionIds.filter((id) => id !== sessionId) }
-                                        : c
-                                )),
-                            };
-                            void flushPendingSave().then(() => onUnlinkSession(cutId, sessionId));
-                        }}
-                        onAssignVideoToCut={(cutId, source, takeRef) => {
-                            commitVConChange((prev) => ({
-                                ...prev,
-                                cuts: prev.cuts.map((c) => (
-                                    c.id === cutId
-                                        ? {
-                                            ...c,
-                                            mode: 'video',
-                                            videoSource: source,
-                                            selectedTakeRef: takeRef,
-                                            linkedSessionIds: takeRef
-                                                ? [...new Set([...c.linkedSessionIds, takeRef.sessionId])]
-                                                : c.linkedSessionIds,
-                                        }
-                                        : c
-                                )),
-                            }));
-                            onNotify(`動画をカットへ当て込みました (${source.inSec.toFixed(1)}s〜${source.outSec.toFixed(1)}s)。`);
-                        }}
-                        onOpenQuickMaterial={(filePath, sec) => {
-                            quickMaterialTarget.value = { filePath, sec };
-                        }}
-                    />
+                {/* 右ペイン: スライド開閉＋ドラッグリサイズ対応の紐づけセッションドロワー (PC) */}
+                {isDesktop === true && (
+                    <div
+                        className={[
+                            styles['vcon-studio__side-pane'],
+                            styles['vcon-studio__side-pane--right'],
+                            isSessionDrawerOpen.value === false ? styles['vcon-studio__side-pane--collapsed'] : '',
+                            isResizingPane.value === true ? styles['vcon-studio__side-pane--resizing'] : '',
+                        ].join(' ')}
+                        style={{ width: isSessionDrawerOpen.value === true ? drawerWidth.value : 0 }}
+                        aria-hidden={isSessionDrawerOpen.value === false ? true : undefined}
+                    >
+                        {isSessionDrawerOpen.value === true && (
+                            <ListPaneResizeHandle
+                                edge="left"
+                                widthPx={drawerWidth.value}
+                                minWidthPx={240}
+                                maxWidthPx={560}
+                                restMinWidthPx={480}
+                                ariaLabel="セッションペインの幅を調整"
+                                onDraggingChange={(dragging) => { isResizingPane.value = dragging; }}
+                                onWidthChange={(widthPx) => { drawerWidth.value = widthPx; }}
+                                onWidthCommit={(widthPx) => onCommitLayout?.({ 'vcon-drawer': widthPx })}
+                            />
+                        )}
+                        <div className={styles['vcon-studio__side-inner']} style={{ width: drawerWidth.value }}>
+                            <LinkedSessionDrawer
+                                projectId={projectId}
+                                selectedCut={selectedCut}
+                                sessions={sessions}
+                                generalVideos={generalVideos}
+                                onClose={() => { isSessionDrawerOpen.value = false; }}
+                                onLinkSession={async (cutId, sessionId) => {
+                                    vcon.value = {
+                                        ...vcon.peek(),
+                                        cuts: vcon.peek().cuts.map((c) => (
+                                            c.id === cutId
+                                                ? { ...c, linkedSessionIds: [...new Set([...c.linkedSessionIds, sessionId])] }
+                                                : c
+                                        )),
+                                    };
+                                    await flushPendingSave();
+                                    await onLinkSession(cutId, sessionId);
+                                }}
+                                onUnlinkSession={async (cutId, sessionId) => {
+                                    vcon.value = {
+                                        ...vcon.peek(),
+                                        cuts: vcon.peek().cuts.map((c) => (
+                                            c.id === cutId
+                                                ? { ...c, linkedSessionIds: c.linkedSessionIds.filter((id) => id !== sessionId) }
+                                                : c
+                                        )),
+                                    };
+                                    await flushPendingSave();
+                                    await onUnlinkSession(cutId, sessionId);
+                                }}
+                                onAssignVideoToCut={(cutId, source, takeRef) => {
+                                    commitVConChange((prev) => ({
+                                        ...prev,
+                                        cuts: prev.cuts.map((c) => (
+                                            c.id === cutId
+                                                ? {
+                                                    ...c,
+                                                    mode: 'video',
+                                                    videoSource: source,
+                                                    selectedTakeRef: takeRef,
+                                                    linkedSessionIds: takeRef
+                                                        ? [...new Set([...c.linkedSessionIds, takeRef.sessionId])]
+                                                        : c.linkedSessionIds,
+                                                }
+                                                : c
+                                        )),
+                                    }));
+                                    onNotify(`動画をカットへ当て込みました (${source.inSec.toFixed(1)}s〜${source.outSec.toFixed(1)}s)。`);
+                                }}
+                                onOpenQuickMaterial={(filePath, sec) => {
+                                    quickMaterialTarget.value = { filePath, sec };
+                                }}
+                            />
+                        </div>
+                    </div>
                 )}
             </div>
+
+            <ContextMenu
+                position={stageMenu.value}
+                ariaLabel="ステージの操作"
+                items={stageMenuItems}
+                onClose={() => { stageMenu.value = null; }}
+            />
+
+            <VConProjectSettingsModal
+                isOpen={isProjectSettingsOpen.value}
+                resolution={vcon.value.resolution}
+                onSelectAspect={handleSelectProjectAspect}
+                onClose={() => { isProjectSettingsOpen.value = false; }}
+            />
 
             <CharacterSettingsModal
                 isOpen={isCharModalOpen.value}
                 characters={characters}
                 onClose={() => { isCharModalOpen.value = false; }}
-                onSaveCharacter={(config, scope) => {
-                    void onSaveCharacter(config, scope).then(() => {
-                        isCharModalOpen.value = false;
-                        onNotify(`キャラクター「${config.name}」の設定を保存しました。`);
-                    });
+                onSaveCharacter={async (config, scope) => {
+                    await onSaveCharacter(config, scope);
+                    isCharModalOpen.value = false;
                 }}
             />
 

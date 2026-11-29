@@ -197,6 +197,7 @@ export function toReferenceItem(reference: DraftReference, catalog: readonly Ref
     const isMissing = currentPath === null;
     // 音声は縮小画像を作れないので、アイコンで出す。見つからない参照は縮小画像を取りに行かない
     const thumbnailUrl = reference.kind === 'audio' || currentPath === null ? null : mediaUrl('thumbnails', currentPath);
+    const previewUrl = currentPath === null ? null : mediaUrl('files', currentPath);
     return {
         refId: reference.refId,
         kind: reference.kind,
@@ -204,7 +205,7 @@ export function toReferenceItem(reference: DraftReference, catalog: readonly Ref
         path: currentPath ?? reference.path,
         name: basename(currentPath ?? reference.path),
         thumbnailUrl,
-        previewUrl: thumbnailUrl,
+        previewUrl,
         durationSec: found?.duration ?? null,
         description: found?.description ?? '',
         includeAudio: reference.includeAudio,
@@ -227,7 +228,7 @@ export function toCatalogItem(reference: ReferenceView): ReferenceItem {
         path: reference.path,
         name: reference.name,
         thumbnailUrl,
-        previewUrl: thumbnailUrl,
+        previewUrl: mediaUrl('files', reference.path),
         durationSec: reference.duration ?? null,
         description: reference.description,
     };
@@ -294,22 +295,30 @@ export function toSessionItem(session: SessionView): SessionItem {
  * @returns 部品の形
  */
 export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilities: readonly CapabilityEntry[], expectedSeconds: number | null = null): TakeItem {
-    // 手で置いた動画のテイクはエンジン設定を持たないので、設定の項目は空にして「手動で追加」と出す
+    // 手で置いた動画でも Runway 履歴から取り込んだ runwaySource があれば、当時のモデル・解像度・尺を表示する
     const engine = take.engine as TakeView['engine'] | undefined;
+    const runwaySource = take.runwaySource;
     // いまの能力の表にない組み合わせ (以前のモデルなど) は、識別子をそのまま出す
     const entry = engine !== undefined ? findCapabilityEntry(capabilities, engine) : undefined;
+    const runwayEngineLabel = runwaySource?.mode === 'runway-unlimited'
+        ? 'Runway Unlimited'
+        : runwaySource?.mode === 'runway-credits'
+            ? 'Runway クレジット'
+            : 'Runway 履歴';
     return {
         takeId: take.id,
         number: take.number,
         version: take.version,
         status: take.status === 'deleted' ? 'failed' : take.status,
-        modelLabel: engine !== undefined ? entry?.modelLabel ?? engine.model : '',
-        engineLabel: engine !== undefined ? entry?.engineLabel ?? engine.engineId : '手動で追加',
-        resolution: engine?.resolution ?? '',
-        ratio: engine?.ratio ?? '',
-        duration: engine?.duration ?? 0,
+        modelLabel: engine !== undefined ? entry?.modelLabel ?? engine.model : runwaySource?.model ?? '',
+        engineLabel: engine !== undefined ? entry?.engineLabel ?? engine.engineId : runwaySource !== undefined ? runwayEngineLabel : '手動で追加',
+        resolution: engine?.resolution ?? runwaySource?.resolution ?? '',
+        ratio: engine?.ratio ?? runwaySource?.ratio ?? '',
+        duration: engine?.duration ?? runwaySource?.duration ?? 0,
+        hasAudio: engine !== undefined ? engine.generateAudio : runwaySource !== undefined ? runwaySource.hasAudio : null,
+        conversionLabel: runwaySource?.conversion ?? null,
         isDraft: engine?.draft ?? false,
-        isManual: engine === undefined,
+        isManual: engine === undefined && runwaySource === undefined,
         isSubmissionUnknown: isSubmissionUnknown(take),
         isRejected: take.isRejected,
         fileUrl: take.path !== undefined ? mediaUrl('files', take.path) : null,

@@ -7,6 +7,7 @@ import { UNDO_SNACKBAR_TIMEOUT_SEC } from '~/constants';
 import { showSnackbar } from '~/contexts/snackbar';
 import { useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
+import { useSaveUIState } from '~/hooks/useUIState';
 
 import type { CanvasImageOption } from '~/components/vcon/Canvas2DEditor';
 import type { DrawerSessionSummary, GeneralVideoOption } from '~/components/vcon/LinkedSessionDrawer';
@@ -42,6 +43,7 @@ export function VConScreen() {
     const [searchParams] = useSearchParams();
     const vconPath = `/projects/${data.project.id}/vcon`;
     const actionOperation = useOperation(vconPath);
+    const saveUIState = useSaveUIState();
     useRevalidateOnChanges();
 
     const projectId = data.project.id;
@@ -303,6 +305,39 @@ export function VConScreen() {
         });
     }, [projectId, actionOperation, navigate]);
 
+    // Vコンテ全体を1本のプリビズ MP4 として 03_Previs/Exports へ書き出す (確認・共有用)
+    const handleExportAllVideo = useCallback(async (payload: {
+        cutIds: string[];
+        blobs: { cutId: string; durationSec: number; blob: Blob }[];
+    }) => {
+        const form = new FormData();
+        form.set('intent', 'exportRange');
+        form.set('projectID', projectId);
+        form.set('cutIds', JSON.stringify(payload.cutIds));
+        form.set('includeAudio', 'true');
+        if (payload.blobs.length > 0) {
+            form.set('renderedMeta', JSON.stringify(payload.blobs.map(({ cutId, durationSec }) => ({ cutId, durationSec }))));
+            payload.blobs.forEach((entry, index) => {
+                form.append('renderedFrames', new File([entry.blob], `rendered_${String(index).padStart(4, '0')}.png`, { type: 'image/png' }));
+            });
+        }
+        const exportRes = await fetch('/api/vcon/export', { method: 'POST', body: form });
+        const exportJson = await exportRes.json() as { ok: boolean; error?: string; result?: { path: string } };
+        if (exportJson.ok === false || exportJson.result === undefined) {
+            void showSnackbar('error', exportJson.error ?? 'Vコンテ動画の書き出しに失敗しました。');
+            return;
+        }
+        const exportedPath = exportJson.result.path;
+        void showSnackbar('success', `Vコンテ全体の動画を ${exportedPath} に書き出しました。`, {
+            timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+            actions: [{
+                label: '素材で確認',
+                icon: 'solar:play-circle-linear',
+                onPress: () => navigate(`/projects/${projectId}/materials?path=${encodeURIComponent(exportedPath)}`),
+            }],
+        });
+    }, [projectId, navigate]);
+
     // 確定済み Vコンテを YMM4 プロジェクト (.ymmp) として 01_Project へ書き出す
     const handleExportYmmp = useCallback(async () => {
         const result = await actionOperation.run<{ path: string; cutCount: number; audioCount: number }>({
@@ -444,11 +479,18 @@ export function VConScreen() {
             availableImages={availableImages}
             availableAudios={availableAudios}
             generalVideos={generalVideos}
+            initialLayout={{
+                storyboardWidthPx: data.uiState.columnWidths['vcon-storyboard'],
+                drawerWidthPx: data.uiState.columnWidths['vcon-drawer'],
+                timelineHeightPx: data.uiState.columnWidths['vcon-timeline-h'],
+            }}
+            onCommitLayout={(patch) => saveUIState({ columnWidths: patch })}
             onSaveVCon={handleSaveVCon}
             onLinkSession={handleLinkSession}
             onUnlinkSession={handleUnlinkSession}
             onSaveCharacter={handleSaveCharacter}
             onCaptureSnapshot={handleCaptureSnapshot}
+            onExportAllVideo={handleExportAllVideo}
             onExportMulticutToSession={handleExportMulticutToSession}
             onExportYmmp={handleExportYmmp}
             onRunQuickMaterial={handleRunQuickMaterial}

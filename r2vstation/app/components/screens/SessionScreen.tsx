@@ -1,4 +1,4 @@
-import { Button, Tooltip } from '@heroui/react';
+import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Modal, ModalBody, ModalContent, ModalHeader, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
@@ -28,6 +28,7 @@ import { TakePanel } from '~/components/TakePanel';
 import { UploadModal } from '~/components/UploadModal';
 import { AutoPolicyPanel, defaultSessionAutoPolicy } from '~/components/vcon/AutoPolicyPanel';
 import { MaterialQuickModal } from '~/components/vcon/MaterialQuickModal';
+import { VerticalResizeHandle } from '~/components/VerticalResizeHandle';
 import { UNDO_SNACKBAR_TIMEOUT_SEC } from '~/constants';
 import { showSnackbar } from '~/contexts/snackbar';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
@@ -112,10 +113,14 @@ export function SessionScreen() {
         adoptStoredUploadDestination(storedUploadDestination);
     }, [storedUploadDestination]);
 
-    // フォームの幅も UI ステートに残し、次回の起動でも同じ幅で開く
+    // セッション一覧とフォームの幅、参照欄の高さを UI ステートに残し、次回の起動でも同じ配置で開く
     const shellLayout = {
+        sessionPaneWidthPx: data.uiState.columnWidths['session-list'],
+        onSessionWidthCommit: (widthPx: number) => saveUIState({ columnWidths: { 'session-list': widthPx } }),
         formPaneWidthPx: data.uiState.columnWidths.editor,
         onFormWidthCommit: (widthPx: number) => saveUIState({ columnWidths: { editor: widthPx } }),
+        referenceHeightPx: data.uiState.columnWidths['session-ref-h'],
+        onReferenceHeightCommit: (heightPx: number) => saveUIState({ columnWidths: { 'session-ref-h': heightPx } }),
     };
 
     const projectId = data.project.id;
@@ -169,6 +174,16 @@ export function SessionScreen() {
             onOpenMaterials={() => navigate(`${projectPath}/materials`)}
         />
     );
+
+    // PC でセッション未選択の作品ホームを開いたとき、既存セッションがあれば直近または最新セッションへ自動遷移して空画面を挟まない
+    const autoTargetSessionId = data.session === undefined && isDesktop === true && sessions.length > 0
+        ? (sessions.find(item => item.id === data.uiState.lastSessionID)?.id ?? sessions[0].id)
+        : null;
+    useEffect(() => {
+        if (autoTargetSessionId !== null) {
+            navigate(`${projectPath}/sessions/${autoTargetSessionId}`, { replace: true });
+        }
+    }, [autoTargetSessionId, navigate, projectPath]);
 
     // セッションを選んでいない作品のホーム (セッションの一覧は畳まずに出す)
     if (data.session === undefined) {
@@ -305,8 +320,15 @@ function ProjectHome({ missingFolders, hasSessions, onCreateSession, onCreateMis
 interface SessionWorkspaceProps {
     data: SessionScreenData & { session: SessionView };
     sessionPane: ReactNode;
-    /** フォームの幅 (UI ステートの値と、変えたときの保存) */
-    shellLayout: { formPaneWidthPx?: number; onFormWidthCommit: (widthPx: number) => void };
+    /** ペインの幅と高さ (UI ステートの値と、変えたときの保存) */
+    shellLayout: {
+        sessionPaneWidthPx?: number;
+        onSessionWidthCommit: (widthPx: number) => void;
+        formPaneWidthPx?: number;
+        onFormWidthCommit: (widthPx: number) => void;
+        referenceHeightPx?: number;
+        onReferenceHeightCommit: (heightPx: number) => void;
+    };
     /** アップロードで選んだ保存先を UI ステートに覚える */
     onRememberUpload: (destination: UploadDestination) => void;
 }
@@ -350,7 +372,14 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     const editorHandleRef = useRef<PromptEditorHandle | null>(null);
 
     const draft = useSignal<Composition>(session.draft);
+    const referenceHeight = useSignal<number>(shellLayout.referenceHeightPx ?? 174);
     const autoPolicy = useSignal<SessionAutoPolicy>(session.autoPolicy ?? defaultSessionAutoPolicy());
+
+    useEffect(() => {
+        if (shellLayout.referenceHeightPx !== undefined) {
+            referenceHeight.value = shellLayout.referenceHeightPx;
+        }
+    }, [shellLayout.referenceHeightPx, referenceHeight]);
     const isAutoPolicyOpen = useSignal(false);
     const quickMaterialTarget = useSignal<{ takeId: string; filePath: string; initialSec: number } | null>(null);
     const uploadFiles = useSignal<File[]>([]);
@@ -722,6 +751,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             references={references}
             limits={model.referenceLimits}
             layout={isDesktop === true ? 'grid' : 'row'}
+            heightPx={isDesktop === true ? referenceHeight.value : undefined}
             onReorder={(refIds) => {
                 const byId = new Map(draft.value.references.map(reference => [reference.refId, reference]));
                 updateDraft({ ...draft.value, references: refIds.map(refId => byId.get(refId)).filter((reference): reference is DraftReference => reference !== undefined) });
@@ -823,9 +853,191 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
 
     const activeAutoProviderCount = Object.values(autoPolicy.value.providers).filter(provider => provider.enabled === true).length;
 
+    /**
+     * 指定した版の番号から、プロンプト・参照・生成設定をフォームへ復元する
+     *
+     * @param versionNumber 復元する版の番号
+     */
+    const restoreVersion = (versionNumber: number) => {
+        const version = session.versions.find(item => item.version === versionNumber);
+        if (version === undefined) {
+            void showSnackbar('error', `版 v${versionNumber} の記録が見つかりません。`);
+            return;
+        }
+        const previous = draft.value;
+        const restored = restoreVersionComposition(version, data.blocks);
+        updateDraft(restored.composition, 0);
+        // 定型文ブロックが当時と同じ中身で戻ったかどうかを、そのまま伝える
+        const blockNote = restored.inlinedNames.length > 0
+            ? `定型文 (${restored.inlinedNames.join('・')}) は元が変わっているので、当時の中身を普通の文として入れました。`
+            : restored.usesBlocks === true && restored.hasSnapshots === false
+                ? '定型文ブロックは当時の中身の記録がないため、いまの中身で戻っています。'
+                : '';
+        void showSnackbar('success', `プロンプト・参照・生成設定を v${version.version} から復元しました。${blockNote}`, {
+            timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+            action: { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: () => updateDraft(previous, 0) },
+        });
+    };
+
+    /**
+     * テイクからプロンプト・参照・生成設定をフォームへ復元する (版がない Runway 履歴も全文と可能な設定を復元する)
+     *
+     * @param takeId 復元元のテイク ID
+     */
+    const restoreFromTake = (takeId: string) => {
+        const take = sessionTakes.find(item => item.id === takeId);
+        if (take === undefined) {
+            void showSnackbar('error', '対象のテイクが見つかりません。');
+            return;
+        }
+        if (take.version > 0 && session.versions.some(item => item.version === take.version) === true) {
+            restoreVersion(take.version);
+            return;
+        }
+        if (take.sentPrompt === undefined) {
+            void showSnackbar('error', 'このテイクを送ったときのプロンプト記録がありません。');
+            return;
+        }
+        const previous = draft.value;
+        const nextEngine = structuredClone(previous.engine);
+        if (take.runwaySource !== undefined) {
+            const rs = take.runwaySource;
+            if (rs.mode !== undefined && engines.some(engine => engine.engineId === rs.mode) === true) {
+                nextEngine.engineId = rs.mode;
+            }
+            if (rs.resolution !== '') {
+                nextEngine.resolution = rs.resolution;
+            }
+            if (rs.ratio !== '') {
+                nextEngine.ratio = rs.ratio;
+            }
+            if (rs.duration > 0) {
+                nextEngine.duration = rs.duration;
+            }
+            nextEngine.generateAudio = rs.hasAudio;
+        }
+        const paragraphs = take.sentPrompt.split('\n').map(line => (line === '' ? [] : [{ type: 'text' as const, text: line }]));
+        const nextDraft: Composition = {
+            engine: nextEngine,
+            references: take.sentReferences !== undefined && take.sentReferences.length > 0 ? structuredClone(take.sentReferences) : previous.references,
+            prompt: { segments: [{ type: 'text', paragraphs }] },
+        };
+        updateDraft(nextDraft, 0);
+        void showSnackbar('success', `${takeName(take.number)} のプロンプトと設定をフォームへ復元しました。`, {
+            timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+            action: { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: () => updateDraft(previous, 0) },
+        });
+    };
+
+    // セッション内で復元可能な版一覧 (新しい順) と最新の復元元テイク
+    const restorableVersions = [...session.versions].sort((left, right) => right.version - left.version);
+    const latestPromptTake = [...sessionTakes].reverse().find(item => item.status !== 'deleted' && item.sentPrompt !== undefined) ?? null;
+    const latestVersion = restorableVersions[0] ?? null;
+
+    /**
+     * プロンプト全文から、見出し行 (【...】・# 見出し・空行) を除いた実質的な冒頭プレビューを抽出する
+     *
+     * @param fullText プロンプト全文
+     * @returns 見分けやすい64文字以内の要約
+     */
+    const summarizePromptBody = (fullText: string): string => {
+        const lines = fullText
+            .split('\n')
+            .map(line => line.trim())
+            .filter(line => line !== '');
+        const bodyLine = lines.find(line => /^【[^】]+】$/.test(line) === false && /^#{1,6}\s+/.test(line) === false && /^[-=]{3,}$/.test(line) === false)
+            ?? lines[0]
+            ?? '(空のプロンプト)';
+        const cleaned = bodyLine.replace(/^【[^】]+】\s*/, '').trim() || bodyLine;
+        return cleaned.length > 64 ? `${cleaned.slice(0, 63)}…` : cleaned;
+    };
+
+    /**
+     * 指定バージョンに紐づくテイク番号の範囲表記 (例: Take01〜08) を作る
+     *
+     * @param versionNumber バージョン番号
+     * @returns テイク範囲ラベル (該当なしなら空文字)
+     */
+    const formatVersionTakeRange = (versionNumber: number): string => {
+        const nums = sessionTakes
+            .filter(item => item.status !== 'deleted' && item.version === versionNumber)
+            .map(item => item.number)
+            .sort((a, b) => a - b);
+        if (nums.length === 0) return '';
+        if (nums.length === 1) return takeName(nums[0]);
+        return `${takeName(nums[0])}〜${String(nums[nums.length - 1]).padStart(2, '0')}`;
+    };
+
+    const restoreTrigger = (latestVersion !== null || latestPromptTake !== null) ? (
+        <ButtonGroup size="sm" variant="flat" color="primary" className="shrink-0">
+            <Tooltip content="このセッションで最後に使ったプロンプト・参照・生成設定をフォームへ復元します">
+                <Button
+                    startContent={<Icon icon="solar:restart-linear" width="15" />}
+                    onPress={() => {
+                        if (latestVersion !== null) {
+                            restoreVersion(latestVersion.version);
+                        } else if (latestPromptTake !== null) {
+                            restoreFromTake(latestPromptTake.id);
+                        }
+                    }}
+                >
+                    {latestVersion !== null ? `設定を復元 (v${latestVersion.version})` : `設定を復元 (${takeName(latestPromptTake!.number)})`}
+                </Button>
+            </Tooltip>
+            {restorableVersions.length > 1 && (
+                <Dropdown placement="top-start">
+                    <DropdownTrigger>
+                        <Button isIconOnly aria-label="別の版を選んで復元">
+                            <Icon icon="solar:alt-arrow-down-linear" width="14" />
+                        </Button>
+                    </DropdownTrigger>
+                    <DropdownMenu
+                        aria-label="復元する版を選ぶ"
+                        className="max-h-72 max-w-md overflow-y-auto"
+                        onAction={(key) => restoreVersion(Number(key))}
+                    >
+                        {restorableVersions.map((ver) => {
+                            const takeRange = formatVersionTakeRange(ver.version);
+                            const expandedText = expandPromptDoc(ver.composition.prompt as PromptDoc, references, blocks);
+                            const previewText = summarizePromptBody(expandedText);
+                            const refCount = ver.composition.references.length;
+                            return (
+                                <DropdownItem
+                                    key={String(ver.version)}
+                                    description={previewText}
+                                    startContent={<Icon icon="solar:history-linear" width="15" />}
+                                >
+                                    {[
+                                        `v${ver.version}`,
+                                        ...(takeRange !== '' ? [takeRange] : []),
+                                        ver.composition.engine.model,
+                                        ...(refCount > 0 ? [`参照 ${refCount}件`] : []),
+                                    ].join(' · ')}
+                                </DropdownItem>
+                            );
+                        })}
+                    </DropdownMenu>
+                </Dropdown>
+            )}
+        </ButtonGroup>
+    ) : undefined;
+
     const formContent = (
         <>
             {referencePanel}
+            {isDesktop === true && (
+                <VerticalResizeHandle
+                    heightPx={referenceHeight.value}
+                    minHeightPx={84}
+                    maxHeightPx={380}
+                    edge="bottom"
+                    ariaLabel="参照欄の高さを調整"
+                    onHeightChange={(heightPx) => {
+                        referenceHeight.value = heightPx;
+                    }}
+                    onHeightCommit={shellLayout.onReferenceHeightCommit}
+                />
+            )}
             <PromptEditor
                 value={draft.value.prompt as PromptDoc}
                 onChange={prompt => updateDraft({ ...draft.value, prompt: prompt as Composition['prompt'] }, PROMPT_SAVE_DEBOUNCE_MS)}
@@ -833,6 +1045,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 blocks={blocks}
                 maxChars={model.promptMaxChars}
                 editorHandleRef={editorHandleRef}
+                footerActions={restoreTrigger}
                 onCreateBlock={async (block) => {
                     const result = await blockOperation.run<{ id: string }>({ intent: 'createBlock', name: block.name, content: block.content }, sessionPath);
                     if (reportFailure(result) === false) {
@@ -855,14 +1068,14 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                             styles['auto-policy-bar__summary'],
                             autoPolicy.value.enabled === true ? styles['auto-policy-bar__summary--enabled'] : '',
                         ].join(' ')}
-                        aria-expanded={isAutoPolicyOpen.value}
+                        aria-haspopup="dialog"
                         onClick={() => {
-                            isAutoPolicyOpen.value = !isAutoPolicyOpen.value;
+                            isAutoPolicyOpen.value = true;
                         }}
                     >
                         <Icon icon="solar:cpu-bolt-linear" width="16" />
                         <span>LLM 自律生成ポリシー</span>
-                        <Icon icon={isAutoPolicyOpen.value === true ? 'solar:alt-arrow-up-linear' : 'solar:alt-arrow-down-linear'} width="14" />
+                        <Icon icon="solar:settings-linear" width="14" />
                     </button>
                     <button
                         type="button"
@@ -883,15 +1096,6 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                         <span>{autoPolicy.value.enabled === true ? `有効 (${activeAutoProviderCount}件)` : '停止中'}</span>
                     </button>
                 </div>
-                {isAutoPolicyOpen.value === true && (
-                    <div className={styles['auto-policy-bar__body']}>
-                        <AutoPolicyPanel
-                            policy={autoPolicy.value}
-                            hideHeader
-                            onChange={(next) => void saveAutoPolicy(next)}
-                        />
-                    </div>
-                )}
             </div>
             <GenerateBar {...generateBarProps} />
         </>
@@ -963,7 +1167,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                             intent: 'captureFrame',
                             takeID: target.takeId,
                             seconds: payload.timeSec,
-                            destination: { scope: 'project', projectID: project.id, kind: destination.kind },
+                            destination: { projectID: project.id, kind: destination.kind },
                         });
                         if (reportFailure(frameResult) === false) return false;
                         void showSnackbar('success', `${frameResult.result.name} を 02_Reference/${destination.kind} に保存しました。`, {
@@ -980,7 +1184,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                                 intent: 'captureFrame',
                                 takeID: target.takeId,
                                 seconds: payload.timeSec,
-                                destination: { scope: 'project', projectID: project.id, kind: payload.destinationKind },
+                                destination: { projectID: project.id, kind: payload.destinationKind },
                             });
                             if (reportFailure(frameResult) === false) return false;
                             imagePath = frameResult.result.path;
@@ -1016,12 +1220,62 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     return true;
                 }}
             />
+            <Modal
+                isOpen={isAutoPolicyOpen.value}
+                onOpenChange={(isOpen) => {
+                    isAutoPolicyOpen.value = isOpen;
+                }}
+                size="2xl"
+                backdrop="blur"
+            >
+                <ModalContent>
+                    <ModalHeader className="flex items-center gap-2">
+                        <Icon icon="solar:cpu-bolt-linear" width="20" className="text-primary" />
+                        <span>LLM 自律生成ポリシー</span>
+                    </ModalHeader>
+                    <ModalBody className="pb-5">
+                        <p className="text-xs leading-[1.6] text-app-light">
+                            AI エージェントが自律的に生成・リテイクを実行する際の上限回数や金額枠を設定します。変更すると自動で保存されます。
+                        </p>
+                        <AutoPolicyPanel
+                            policy={autoPolicy.value}
+                            onChange={(next) => void saveAutoPolicy(next)}
+                        />
+                    </ModalBody>
+                </ModalContent>
+            </Modal>
         </>
     );
+
+    /**
+     * 選んだ動画テイクをこのセッションが紐づく Vコンテのカットへ直接当て込む
+     *
+     * @param takeId 当て込むテイク ID
+     */
+    const assignTakeToVCon = async (takeId: string) => {
+        const result = await takeOperation.run<{ updatedCutIds: string[]; firstCutId: string }>({
+            intent: 'assignTakeToVConCuts',
+            takeID: takeId,
+        });
+        if (reportFailure(result) === false) {
+            return;
+        }
+        const count = result.result.updatedCutIds.length;
+        const firstCutId = result.result.firstCutId;
+        void showSnackbar('success', `${takeNames([takeId])} を Vコンテの ${count} カットへ当て込みました。`, {
+            timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+            action: {
+                label: 'Vコンテで確認',
+                icon: 'solar:clapperboard-edit-linear',
+                onPress: () => navigate(`${projectPath}/vcon?cut=${encodeURIComponent(firstCutId)}`),
+            },
+        });
+    };
 
     // ***** 結果の流れ *****
 
     const isCollapsed = resolveSessionPaneCollapsed(isSessionPaneCollapsed.value, windowWidth);
+    const hasLinkedCuts = session.linkedCutIds !== undefined && session.linkedCutIds.length > 0;
     const toolbarLeading = isDesktop === true ? (
         <div className={styles['session-heading']}>
             <Tooltip content={isCollapsed === true ? 'セッションの一覧を開く' : 'セッションの一覧を畳む'}>
@@ -1044,7 +1298,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     <span className={styles['session-heading__name']}>{session.name}</span>
                 </Tooltip>
             )}
-            {session.linkedCutIds !== undefined && session.linkedCutIds.length > 0 && (
+            {hasLinkedCuts === true && (
                 <Tooltip content="このセッションが紐づく Vコンテ画面へ戻ります">
                     <Button
                         size="sm"
@@ -1054,7 +1308,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                         startContent={<Icon icon="solar:clapperboard-edit-linear" width="15" />}
                         onPress={() => navigate(`${projectPath}/vcon?cut=${encodeURIComponent(session.linkedCutIds?.[0] ?? '')}`)}
                     >
-                        Vコンテ ({session.linkedCutIds.length}カット)
+                        Vコンテ ({session.linkedCutIds!.length}カット)
                     </Button>
                 </Tooltip>
             )}
@@ -1086,9 +1340,17 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     // 画像は評価が1つだけなので、映像と音声を言い分けない
                     const axisName = session.kind === 'image' ? '' : axis === 'video' ? '映像' : '音声';
                     const label = value === null ? `${axisName}の評価を外しました` : `${axisName === '' ? '評価' : axisName}を「${['', '部分的に使える', '使える', '本命'][value]}」にしました`;
+                    const actions = [
+                        ...(value === 3 && session.kind === 'video' && hasLinkedCuts === true && takeIds.length === 1 ? [{
+                            label: 'カットへ当て込む',
+                            icon: 'solar:clapperboard-edit-linear',
+                            onPress: () => void assignTakeToVCon(takeIds[0]),
+                        }] : []),
+                        { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: undoTakeOperation },
+                    ];
                     void showSnackbar('success', `${takeNames(takeIds)} の${label}。`, {
                         timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
-                        action: { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: undoTakeOperation },
+                        actions,
                     });
                 } else {
                     takeOverrides.value = new Map();
@@ -1134,27 +1396,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 revealRequest.value = { takeId: result.result.id, key: (revealRequest.value?.key ?? 0) + 1 };
                 void showSnackbar('success', `${source !== undefined ? takeName(source.number) : '下書き'} を ${finalizeQuote.composition.engine.resolution} で本生成します。${queuedMessage(result.result, finalizeQuote.cost.estimatedJpy)}`);
             }}
-            onRestorePrompt={(takeId) => {
-                const take = sessionTakes.find(item => item.id === takeId);
-                const version = session.versions.find(item => item.version === take?.version);
-                if (version === undefined) {
-                    void showSnackbar('error', 'このテイクを送ったときの版の記録が見つかりません。');
-                    return;
-                }
-                const previous = draft.value;
-                const restored = restoreVersionComposition(version, data.blocks);
-                updateDraft(restored.composition, 0);
-                // 定型文ブロックが当時と同じ中身で戻ったかどうかを、そのまま伝える
-                const blockNote = restored.inlinedNames.length > 0
-                    ? `定型文 (${restored.inlinedNames.join('・')}) は元が変わっているので、当時の中身を普通の文として入れました。`
-                    : restored.usesBlocks === true && restored.hasSnapshots === false
-                        ? '定型文ブロックは当時の中身の記録がないため、いまの中身で戻っています。'
-                        : '';
-                void showSnackbar('success', `プロンプトと参照と設定を v${version.version} に戻しました。${blockNote}`, {
-                    timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
-                    action: { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: () => updateDraft(previous, 0) },
-                });
-            }}
+            onRestorePrompt={restoreFromTake}
+            onAssignToVCon={session.kind === 'video' && hasLinkedCuts === true ? assignTakeToVCon : undefined}
             onOpenInMaterials={(takeId) => {
                 const take = sessionTakes.find(item => item.id === takeId);
                 navigate(`${projectPath}/materials${take?.path !== undefined ? `?path=${encodeURIComponent(take.path)}` : ''}`);
@@ -1169,8 +1412,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             }}
             onCaptureFrame={(takeId, seconds, isChoosing) => {
                 if (isChoosing === false) {
-                    void captureFrame(takeId, seconds, lastUploadDestination.value);
-                    return;
+                    return captureFrame(takeId, seconds, lastUploadDestination.value);
                 }
                 const take = sessionTakes.find(item => item.id === takeId);
                 // 置き場所の面には、保存する名前の見込みを出す (同じ名前があればサーバーが -02 から付け直す)

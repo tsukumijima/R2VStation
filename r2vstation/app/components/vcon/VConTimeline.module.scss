@@ -3,20 +3,20 @@
     position: relative;
     flex-direction: column;
     flex-shrink: 0;
-    height: 224px;
+    min-height: 180px;
     border-top: 1px solid rgb(var(--color-border));
     background: rgb(var(--background-dark));
     user-select: none;
 
     &__toolbar {
         display: flex;
-        flex-wrap: nowrap;
+        flex-shrink: 0;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 6px;
+        gap: 6px 8px;
         min-height: 36px;
-        padding: 4px 8px;
-        overflow-x: auto;
+        padding: 4px 10px;
         border-bottom: 1px solid rgb(var(--color-border));
         background: rgb(var(--background-normal));
     }
@@ -29,7 +29,7 @@
     }
 
     &__timecode {
-        padding: 0 4px;
+        padding: 0 6px;
         color: rgb(var(--text-normal));
         font-size: 12px;
         font-weight: 700;
@@ -40,17 +40,18 @@
     &__btn {
         display: inline-flex;
         align-items: center;
-        gap: 3px;
+        gap: 4px;
         height: 26px;
-        padding: 0 6px;
+        padding: 0 8px;
         border: 1px solid rgb(var(--color-border-light));
         border-radius: 6px;
         background: rgb(var(--background-light) / 0.55);
         color: rgb(var(--text-normal));
-        font-size: 11px;
+        font-size: 11.5px;
         font-weight: 700;
         white-space: nowrap;
         cursor: pointer;
+        transition: background-color 0.15s ease, border-color 0.15s ease;
 
         &:hover {
             background: rgb(var(--background-light-hover));
@@ -71,51 +72,32 @@
             background: rgb(var(--color-primary) / 0.22);
             color: rgb(var(--color-primary-light));
         }
+    }
 
-        &--accent {
-            border-color: rgb(var(--color-highlight) / 0.7);
-            background: rgb(var(--color-highlight) / 0.16);
-            color: rgb(var(--color-highlight));
-        }
+    &__send-btn {
+        height: 26px;
+        min-height: 26px;
+        padding: 0 10px;
+        font-size: 11.5px;
+        font-weight: 700;
     }
 
     &__icon-btn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 28px;
-        height: 28px;
-        border: 1px solid rgb(var(--color-border-light));
-        border-radius: 7px;
-        background: rgb(var(--background-light) / 0.45);
+        width: 26px;
+        height: 26px;
+        border: 1px solid rgb(var(--color-border));
+        border-radius: 6px;
+        background: rgb(var(--background-light) / 0.35);
         color: rgb(var(--text-light));
         cursor: pointer;
+        transition: background-color 0.15s ease, color 0.15s ease;
 
         &:hover {
             background: rgb(var(--background-light-hover));
             color: rgb(var(--text-normal));
-        }
-    }
-
-    &__select {
-        height: 28px;
-        padding: 0 8px;
-        border: 1px solid rgb(var(--color-border-light));
-        border-radius: 7px;
-        background: rgb(var(--background-dark));
-        color: rgb(var(--text-normal));
-        font-size: 12px;
-    }
-
-    &__zoom {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        color: rgb(var(--text-light));
-
-        input {
-            width: 44px;
-            cursor: pointer;
         }
     }
 
@@ -131,6 +113,14 @@
         background: rgb(26 30 36 / 0.96);
         box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
         font-size: 12.5px;
+        animation: r2v-dialog-in 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    &__popover-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
     }
 
     &__audio-list {
@@ -171,7 +161,9 @@
     &__scroll {
         position: relative;
         flex: 1 1 auto;
-        overflow: auto;
+        min-height: 0;
+        overflow-x: auto;
+        overflow-y: auto;
     }
 
     &__canvas {
@@ -193,13 +185,18 @@
         }
     }
 
+    // ルーラーはプレイヘッドの移動操作なので grab / grabbing カーソルを使う
     &__ruler {
         position: relative;
         z-index: 3;
         height: 22px;
         border-bottom: 1px solid rgb(var(--color-border));
         background: rgb(26 30 34);
-        cursor: ew-resize;
+        cursor: grab;
+
+        &:active {
+            cursor: grabbing;
+        }
     }
 
     &__sec-mark {
@@ -211,6 +208,7 @@
         color: rgb(var(--text-placeholder));
         font-size: 10.5px;
         line-height: 22px;
+        font-variant-numeric: tabular-nums;
     }
 
     &__lane-tag {
@@ -230,22 +228,47 @@
     &__audio-lane {
         position: relative;
         z-index: 2;
-        height: 52px;
+        height: 46px;
         padding-top: 2px;
         border-bottom: 1px solid rgb(var(--color-border));
         background: rgb(28 33 39 / 0.7);
     }
 
+    &__audio-empty {
+        display: inline-flex;
+        position: sticky;
+        left: 96px;
+        align-items: center;
+        gap: 5px;
+        height: 24px;
+        margin-top: 1px;
+        padding: 0 10px;
+        border: 1px dashed rgb(var(--color-border-light) / 0.7);
+        border-radius: 5px;
+        background: rgb(var(--background-normal) / 0.55);
+        color: rgb(var(--text-placeholder));
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+
+        &:hover {
+            border-color: rgb(var(--color-primary));
+            background: rgb(var(--color-primary) / 0.14);
+            color: rgb(var(--color-primary-light));
+        }
+    }
+
     &__audio-item {
         display: flex;
         position: absolute;
-        top: 20px;
+        top: 17px;
         align-items: center;
         justify-content: space-between;
-        height: 28px;
+        height: 24px;
         padding: 0 8px;
         border: 1px solid rgb(var(--color-primary) / 0.55);
-        border-radius: 6px;
+        border-radius: 5px;
         background: linear-gradient(180deg, rgb(32 82 118 / 0.72), rgb(24 58 84 / 0.85));
         overflow: hidden;
         cursor: grab;
@@ -272,7 +295,7 @@
         z-index: 4;
         top: 0;
         width: 10px;
-        height: 12px;
+        height: 11px;
         border-radius: 0 0 4px 4px;
         background: rgb(var(--color-primary-light));
         cursor: ew-resize;
@@ -288,45 +311,26 @@
         z-index: 2;
         overflow: hidden;
         color: rgb(var(--text-normal));
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 700;
         text-overflow: ellipsis;
         white-space: nowrap;
     }
 
-    &__audio-actions {
-        display: flex;
-        position: relative;
-        z-index: 3;
-        gap: 3px;
-
-        button {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            width: 20px;
-            height: 20px;
-            border-radius: 4px;
-            background: rgb(0 0 0 / 0.35);
-            color: rgb(var(--text-normal));
-            cursor: pointer;
-        }
-    }
-
     &__cut-lane {
         position: relative;
         z-index: 2;
-        height: 108px;
-        padding-top: 4px;
+        height: 98px;
+        padding-top: 3px;
     }
 
     &__cut-flex {
         display: flex;
         position: absolute;
-        top: 22px;
+        top: 20px;
         left: 0;
         align-items: stretch;
-        height: 80px;
+        height: 74px;
     }
 
     &__cut {
@@ -341,8 +345,12 @@
         border-radius: 5px;
         background: rgb(var(--background-light));
         overflow: hidden;
-        cursor: pointer;
-        transition: background-color 0.12s ease;
+        cursor: grab;
+        transition: background-color 0.12s ease, opacity 0.12s ease;
+
+        &:active {
+            cursor: grabbing;
+        }
 
         &--blank {
             background: #16181c;
@@ -378,10 +386,29 @@
         &--range {
             box-shadow: inset 0 0 0 2px rgb(var(--color-highlight) / 0.8);
         }
+
+        &--dragging {
+            opacity: 0.45;
+        }
+    }
+
+    &__drop-line {
+        position: absolute;
+        z-index: 14;
+        top: 18px;
+        height: 78px;
+        width: 3px;
+        margin-left: -1.5px;
+        border-radius: 999px;
+        background: rgb(var(--color-highlight));
+        box-shadow: 0 0 10px rgb(var(--color-highlight) / 0.85);
+        pointer-events: none;
     }
 
     &__cut-head {
         display: flex;
+        position: relative;
+        z-index: 3;
         align-items: center;
         gap: 5px;
         font-size: 11px;
@@ -411,6 +438,8 @@
     }
 
     &__cut-desc {
+        position: relative;
+        z-index: 3;
         margin: 4px 0 0;
         overflow: hidden;
         color: rgb(var(--text-light));
@@ -420,22 +449,40 @@
         white-space: nowrap;
     }
 
+    // キーフレーム移動も伸縮ではないため grab / grabbing を使う。縦線は細くテキスト背面に抑え、下端ダイヤで視認性と掴みやすさを確保する
     &__wedge {
         position: absolute;
-        z-index: 6;
+        z-index: 2;
         top: 0;
         bottom: 0;
-        width: 5px;
+        width: 11px;
+        margin-left: -5px;
         padding: 0;
         border: 0;
-        background: rgb(var(--color-highlight) / 0.85);
-        cursor: ew-resize;
+        background: transparent;
+        cursor: grab;
+
+        &:active {
+            cursor: grabbing;
+        }
+
+        &::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            bottom: 8px;
+            left: 5px;
+            width: 1.5px;
+            background: rgb(var(--color-highlight) / 0.42);
+            pointer-events: none;
+        }
 
         &::after {
             content: '';
             position: absolute;
+            z-index: 6;
             bottom: 3px;
-            left: -3px;
+            left: 0;
             width: 11px;
             height: 11px;
             border: 1.5px solid #16181c;
@@ -444,8 +491,11 @@
         }
 
         &--start {
-            background: rgb(var(--color-primary-light) / 0.65);
             cursor: pointer;
+
+            &::before {
+                background: rgb(var(--color-primary-light) / 0.35);
+            }
 
             &::after {
                 background: rgb(var(--color-primary-light));
@@ -453,15 +503,20 @@
         }
 
         &--active {
-            background: #fff;
+            z-index: 5;
+
+            &::before {
+                background: #fff;
+            }
 
             &::after {
                 background: #fff;
-                box-shadow: 0 0 6px rgb(var(--color-primary-light));
+                box-shadow: 0 0 0 2px rgb(var(--color-primary));
             }
         }
     }
 
+    // カット右端の尺伸縮ハンドルのみ ew-resize を使う
     &__resize {
         position: absolute;
         z-index: 7;
@@ -472,7 +527,7 @@
         cursor: ew-resize;
 
         &:hover {
-            background: rgb(var(--color-primary-light) / 0.4);
+            background: rgb(var(--color-primary-light) / 0.45);
         }
     }
 
@@ -482,18 +537,73 @@
         top: 0;
         bottom: 0;
         width: 2px;
-        background: #ff6b6b;
+        background: #ff5d6c;
         pointer-events: none;
+    }
 
-        &::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: -5px;
-            width: 12px;
-            height: 10px;
-            border-radius: 2px 2px 6px 6px;
-            background: #ff6b6b;
+    &__playhead-head {
+        position: absolute;
+        top: 0;
+        left: -6px;
+        width: 14px;
+        height: 14px;
+        border-radius: 3px 3px 50% 50%;
+        background: #ff5d6c;
+        pointer-events: auto;
+        cursor: grab;
+
+        &:active {
+            cursor: grabbing;
+        }
+    }
+
+    &__footer {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        height: 28px;
+        padding: 0 10px;
+        border-top: 1px solid rgb(var(--color-border));
+        background: rgb(var(--background-normal));
+    }
+
+    &__footer-info {
+        min-width: 0;
+        overflow: hidden;
+        color: rgb(var(--text-placeholder));
+        font-size: 11px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__zoom {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: 4px;
+        color: rgb(var(--text-light));
+
+        input {
+            width: 88px;
+            cursor: pointer;
+        }
+    }
+
+    &__zoom-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 22px;
+        height: 22px;
+        border-radius: 5px;
+        color: rgb(var(--text-light));
+        cursor: pointer;
+
+        &:hover {
+            background: rgb(var(--background-light));
+            color: rgb(var(--text-normal));
         }
     }
 }

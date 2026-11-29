@@ -5,7 +5,7 @@ import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 
 import { CameraRig } from '~/previs/camera-rig';
 import { DepthOfField } from '~/previs/depth-of-field';
-import { buildMannequinGroup, disposeObjectTree } from '~/previs/mannequin';
+import { buildMannequinGroup, disposeObjectTree, MANNEQUIN_HEAD_PIVOT_NAME } from '~/previs/mannequin';
 
 import type { PrevisCameraState } from '~/previs/camera-rig';
 import type { SerializedObjectPose } from '~/previs/interpolation';
@@ -114,7 +114,12 @@ export class PrevisEngine {
     private readonly objectMap = new Map<string, THREE.Object3D>();
     private readonly characterSpecs = new Map<string, ResolvedCharacterConfig>();
     private readonly glbCache = new Map<string, THREE.Group>();
+    // applyFrameState で物が動いたかを比べるための作業用の値 (スクラブ中にフレームごとの生成を避ける)
+    private readonly previousPosition = new THREE.Vector3();
+    private readonly previousRotation = new THREE.Euler();
+    private readonly previousScale = new THREE.Vector3();
 
+    // 予約中のアニメーションフレームの ID (予約していなければ 0)
     private rafId = 0;
     private lastTime = 0;
     private width = 640;
@@ -123,9 +128,14 @@ export class PrevisEngine {
     private isEditMode = false;
     private isFaceFocus = true;
     private isFocusAuto = true;
+    private needsRender = true;
     private selectedObjectId: string | null = null;
     private activeWorld: PrevisWorldData | null = null;
     private assetBaseUrl = '';
+    private thumbTarget: THREE.WebGLRenderTarget | null = null;
+    private thumbOutputTarget: THREE.WebGLRenderTarget | null = null;
+    private thumbCanvas: HTMLCanvasElement | null = null;
+    private thumbPixels: Uint8Array | null = null;
 
     /** カメラ状態が変化したときに呼ばれる */
     onCameraChange: (state: PrevisCameraState, readout: PrevisReadout) => void = () => {};
@@ -141,11 +151,14 @@ export class PrevisEngine {
         this.renderer = new THREE.WebGLRenderer({
             canvas,
             antialias: true,
-            preserveDrawingBuffer: true,
+            preserveDrawingBuffer: false,
             powerPreference: 'high-performance',
         });
-        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        // 高 DPI での過剰なピクセル数を抑えて滑らかな操作感を保つ
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
         this.renderer.shadowMap.enabled = true;
+        this.renderer.shadowMap.autoUpdate = false;
+        this.renderer.shadowMap.needsUpdate = true;
         this.renderer.shadowMap.type = THREE.PCFShadowMap;
         this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
@@ -193,7 +206,7 @@ export class PrevisEngine {
         };
         this.sceneTarget = new THREE.WebGLRenderTarget(2, 2, {
             ...hdrOptions,
-            samples: 4,
+            samples: 2,
             depthTexture: new THREE.DepthTexture(2, 2, THREE.FloatType),
         });
         this.dofTarget = new THREE.WebGLRenderTarget(2, 2, hdrOptions);
@@ -220,11 +233,14 @@ export class PrevisEngine {
         this.transformControls.addEventListener('dragging-changed', (event) => {
             const isDragging = Boolean((event as unknown as { value: boolean }).value);
             this.rig.isEnabled = this.isEditMode && !isDragging;
+            this.requestRender();
         });
         this.transformControls.addEventListener('objectChange', () => {
             if (this.selectedObjectId === null) return;
             const target = this.objectMap.get(this.selectedObjectId);
             if (!target) return;
+            this.markShadowDirty();
+            this.requestRender();
             this.onObjectTransform(this.selectedObjectId, this.extractObjectPose(target));
         });
 
@@ -252,10 +268,34 @@ export class PrevisEngine {
         };
 
         this.rig.onChange = () => {
+            this.requestRender();
             this.notifyCameraChange();
         };
 
         this.startLoop();
+    }
+
+    /**
+     * 次のアニメーションフレームで1回だけ再描画するよう要求する (静止時の GPU 負荷を 0 に抑える)
+     */
+    requestRender(): void {
+        this.needsRender = true;
+        this.scheduleFrame();
+    }
+
+    /**
+     * 次のアニメーションフレームを予約する (予約済みなら何もしない)
+     */
+    private scheduleFrame(): void {
+        if (this.isDisposed === true || this.rafId !== 0) return;
+        this.rafId = requestAnimationFrame(this.step);
+    }
+
+    /**
+     * ワールドやオブジェクト配置が変わったときだけシャドウマップを再計算するようマークする
+     */
+    private markShadowDirty(): void {
+        this.renderer.shadowMap.needsUpdate = true;
     }
 
     /**
@@ -270,6 +310,7 @@ export class PrevisEngine {
         if (isEditing === false) {
             this.selectObject(null);
         }
+        this.requestRender();
     }
 
     /**
@@ -279,6 +320,7 @@ export class PrevisEngine {
      */
     setTransformMode(mode: 'translate' | 'rotate'): void {
         this.transformControls.setMode(mode);
+        this.requestRender();
     }
 
     /**
@@ -293,6 +335,7 @@ export class PrevisEngine {
         if (isAuto === true && isFace === true) {
             this.updateFaceAutoFocus();
         }
+        this.requestRender();
     }
 
     /**
@@ -313,6 +356,7 @@ export class PrevisEngine {
         this.dofTarget.setSize(renderW, renderH);
         this.dof.setSize(renderW, renderH);
         this.rig.setView(this.width, this.height, frame);
+        this.requestRender();
     }
 
     /**
@@ -328,6 +372,16 @@ export class PrevisEngine {
     }
 
     private loadToken = 0;
+
+    /**
+     * 非同期ワールド読み込みが破棄または別ロードにより中断されたかを判定する
+     *
+     * @param token 開始時のロードトークン
+     * @returns 中断されていれば true
+     */
+    private isLoadAborted(token: number): boolean {
+        return this.isDisposed === true || token !== this.loadToken;
+    }
 
     /**
      * ワールド定義を読み込み、3D シーンへ構築する
@@ -356,6 +410,8 @@ export class PrevisEngine {
             });
             this.worldRoot.add(placeholder);
             this.objectMap.set('char_default', placeholder);
+            this.markShadowDirty();
+            this.requestRender();
             return;
         }
 
@@ -369,10 +425,41 @@ export class PrevisEngine {
 
         const defaultColor = world.defaultOverrideColor || '#cfd4dc';
 
-        // プリミティブと .glb アセットを配置する (切替や破棄の後に完了した古い読み込みは破棄して混入を防ぐ)
+        // 複数 GLB を最大 8 並列でプリフェッチし、ワールド初回ロードの待ち時間を大幅に短縮する
+        const uniqueGlbUrls = [
+            ...new Set(
+                world.objects
+                    .filter((obj) => obj.kind === 'glb' && obj.assetPath)
+                    .map((obj) => `${this.assetBaseUrl}${encodeURI(obj.assetPath!.replace(/^\/+/, ''))}`)
+                    .filter((url) => this.glbCache.has(url) === false),
+            ),
+        ];
+        if (uniqueGlbUrls.length > 0) {
+            let cursor = 0;
+            const concurrency = Math.min(8, uniqueGlbUrls.length);
+            await Promise.all(Array.from({ length: concurrency }, async () => {
+                while (cursor < uniqueGlbUrls.length) {
+                    if (this.isLoadAborted(token) === true) return;
+                    const url = uniqueGlbUrls[cursor++];
+                    try {
+                        const gltf = await this.gltfLoader.loadAsync(url);
+                        if (this.isLoadAborted(token) === true) {
+                            disposeObjectTree(gltf.scene, true);
+                            return;
+                        }
+                        this.glbCache.set(url, gltf.scene);
+                    } catch (error) {
+                        console.warn('Failed to prefetch glb asset', url, error);
+                    }
+                }
+            }));
+        }
+        if (this.isLoadAborted(token) === true) return;
+
+        // プリミティブと .glb アセットを配置する (キャッシュ済みのため同期的に高速構築できる)
         for (const obj of world.objects) {
             const node = await this.createWorldObjectNode(obj, defaultColor, world.useFlatPrevisShading);
-            if (this.isDisposed === true || token !== this.loadToken) {
+            if (this.isLoadAborted(token) === true) {
                 disposeObjectTree(node, false);
                 return;
             }
@@ -388,7 +475,7 @@ export class PrevisEngine {
             this.objectMap.set(obj.id, node);
         }
 
-        if (this.isDisposed === true || token !== this.loadToken) return;
+        if (this.isLoadAborted(token) === true) return;
 
         // キャラクターの積み木棒人間を配置する
         for (const ch of world.characters) {
@@ -412,6 +499,8 @@ export class PrevisEngine {
         if (this.isFocusAuto === true && this.isFaceFocus === true) {
             this.updateFaceAutoFocus();
         }
+        this.markShadowDirty();
+        this.requestRender();
     }
 
     /**
@@ -424,9 +513,14 @@ export class PrevisEngine {
         this.rig.state = { ...cameraState, position: [...cameraState.position] };
         this.rig.apply();
 
+        // 影は光源と物の配置だけで決まるため、カメラだけが動いたフレームではシャドウマップを描き直さない
+        let hasObjectChanged = false;
         for (const [id, pose] of Object.entries(objectPoses)) {
             const node = this.objectMap.get(id);
             if (!node) continue;
+            this.previousPosition.copy(node.position);
+            this.previousRotation.copy(node.rotation);
+            this.previousScale.copy(node.scale);
             node.position.set(...pose.position);
             node.rotation.set(
                 pose.rotation[0] * THREE.MathUtils.DEG2RAD,
@@ -436,18 +530,34 @@ export class PrevisEngine {
             if (pose.scale) {
                 node.scale.set(...pose.scale);
             }
-            // キャラクターの姿勢または頭向きが変わっていれば棒人間を再構築する
+            if (!node.position.equals(this.previousPosition) || !node.rotation.equals(this.previousRotation) || !node.scale.equals(this.previousScale)) {
+                hasObjectChanged = true;
+            }
+            // キャラクターの姿勢が変わったときだけ棒人間を再構築し、頭の向きだけの変化は頭のピボットを回して済ませる
+            // (スクラブ中は頭の向きが毎フレーム補間されるため、そのたびにジオメトリを作り直すと引っかかる)
             if (node.userData.previsKind === 'character' && this.activeWorld !== null) {
                 const worldChar = this.activeWorld.characters.find((c) => c.id === id);
                 if (worldChar && (pose.pose !== undefined || pose.headYaw !== undefined || pose.headPitch !== undefined)) {
                     const nextPose = pose.pose ?? worldChar.pose;
                     const nextHeadYaw = pose.headYaw ?? worldChar.headYaw;
                     const nextHeadPitch = pose.headPitch ?? worldChar.headPitch;
+                    const headPivot = node.getObjectByName(MANNEQUIN_HEAD_PIVOT_NAME);
                     if (
+                        node.userData.appliedPose === nextPose
+                        && headPivot !== undefined
+                        && (node.userData.appliedHeadYaw !== nextHeadYaw || node.userData.appliedHeadPitch !== nextHeadPitch)
+                    ) {
+                        headPivot.rotation.y = nextHeadYaw * THREE.MathUtils.DEG2RAD;
+                        headPivot.rotation.x = nextHeadPitch * THREE.MathUtils.DEG2RAD;
+                        node.userData.appliedHeadYaw = nextHeadYaw;
+                        node.userData.appliedHeadPitch = nextHeadPitch;
+                        hasObjectChanged = true;
+                    } else if (
                         node.userData.appliedPose !== nextPose
                         || node.userData.appliedHeadYaw !== nextHeadYaw
                         || node.userData.appliedHeadPitch !== nextHeadPitch
                     ) {
+                        hasObjectChanged = true;
                         const spec = this.characterSpecs.get(worldChar.characterName);
                         const rebuilt = buildMannequinGroup({
                             id,
@@ -476,6 +586,10 @@ export class PrevisEngine {
                 }
             }
         }
+        if (hasObjectChanged === true) {
+            this.markShadowDirty();
+        }
+        this.requestRender();
     }
 
     /**
@@ -523,6 +637,77 @@ export class PrevisEngine {
         helper.visible = true;
         this.transformControls.enabled = true;
         this.onSelectObject(objectId);
+        this.requestRender();
+    }
+
+    /**
+     * 絵コンテ用の超軽量 JPEG サムネイルを生成する (使い回しの小 RenderTarget・MSAA 0・DoF 省略でメインスレッド停止を防ぐ)
+     *
+     * @param outWidth サムネイル幅 (px)
+     * @param outHeight サムネイル高さ (px)
+     * @returns JPEG 画像の Blob
+     */
+    async captureThumbnailBlob(outWidth = 320, outHeight = 180): Promise<Blob> {
+        const shotCamera = this.rig.createShotCamera();
+        const prevGrid = this.gridHelper.visible;
+        const helper = this.transformControls.getHelper();
+        const prevHelper = helper.visible;
+        this.gridHelper.visible = false;
+        helper.visible = false;
+
+        if (this.thumbTarget === null || this.thumbTarget.width !== outWidth || this.thumbTarget.height !== outHeight) {
+            this.thumbTarget?.dispose();
+            this.thumbOutputTarget?.dispose();
+            this.thumbTarget = new THREE.WebGLRenderTarget(outWidth, outHeight, {
+                type: THREE.HalfFloatType,
+                colorSpace: THREE.LinearSRGBColorSpace,
+            });
+            this.thumbOutputTarget = new THREE.WebGLRenderTarget(outWidth, outHeight, {
+                type: THREE.UnsignedByteType,
+                colorSpace: THREE.SRGBColorSpace,
+            });
+            this.thumbPixels = new Uint8Array(outWidth * outHeight * 4);
+            this.thumbCanvas = document.createElement('canvas');
+            this.thumbCanvas.width = outWidth;
+            this.thumbCanvas.height = outHeight;
+        }
+
+        try {
+            this.renderer.setRenderTarget(this.thumbTarget);
+            this.renderer.clear();
+            this.renderer.render(this.scene, shotCamera);
+
+            this.finalMaterial.uniforms.tColor.value = this.thumbTarget.texture;
+            this.finalMaterial.uniforms.uExposure.value = this.rig.state.exposureEv;
+            this.finalQuad.material = this.finalMaterial;
+            this.renderer.setRenderTarget(this.thumbOutputTarget);
+            this.finalQuad.render(this.renderer);
+
+            const pixels = this.thumbPixels!;
+            this.renderer.readRenderTargetPixels(this.thumbOutputTarget!, 0, 0, outWidth, outHeight, pixels);
+
+            const ctx = this.thumbCanvas!.getContext('2d');
+            if (!ctx) throw new Error('2D キャンバスの取得に失敗しました。');
+            const imageData = ctx.createImageData(outWidth, outHeight);
+            for (let y = 0; y < outHeight; y++) {
+                const srcRow = (outHeight - 1 - y) * outWidth * 4;
+                const dstRow = y * outWidth * 4;
+                imageData.data.set(pixels.subarray(srcRow, srcRow + outWidth * 4), dstRow);
+            }
+            ctx.putImageData(imageData, 0, 0);
+
+            return await new Promise<Blob>((resolve, reject) => {
+                this.thumbCanvas!.toBlob((result) => {
+                    if (result) resolve(result);
+                    else reject(new Error('サムネイルのエンコードに失敗しました。'));
+                }, 'image/jpeg', 0.82);
+            });
+        } finally {
+            this.renderer.setRenderTarget(null);
+            this.gridHelper.visible = prevGrid;
+            helper.visible = prevHelper;
+            this.requestRender();
+        }
     }
 
     /**
@@ -647,6 +832,10 @@ export class PrevisEngine {
         this.sceneTarget.depthTexture?.dispose();
         this.sceneTarget.dispose();
         this.dofTarget.dispose();
+        this.thumbTarget?.dispose();
+        this.thumbOutputTarget?.dispose();
+        this.thumbTarget = null;
+        this.thumbOutputTarget = null;
         this.finalMaterial.dispose();
         this.finalQuad.dispose();
         this.floorMesh.geometry.dispose();
@@ -656,16 +845,33 @@ export class PrevisEngine {
 
     private startLoop(): void {
         this.lastTime = performance.now();
-        const step = (now: number) => {
-            if (this.isDisposed === true) return;
-            this.rafId = requestAnimationFrame(step);
-            const dt = Math.min((now - this.lastTime) / 1000, 0.05);
-            this.lastTime = now;
-            this.rig.tick(dt);
-            this.renderFrame();
-        };
-        this.rafId = requestAnimationFrame(step);
+        this.scheduleFrame();
     }
+
+    /**
+     * 1フレーム分の更新と描画を行う。
+     * 編集モードの間はキー移動を拾うため毎フレーム回し、それ以外は requestRender が次のフレームを予約する
+     * (表示しているだけの静止中にメインスレッドを毎フレーム起こさない)。
+     *
+     * @param now requestAnimationFrame が渡す現在時刻 (ms)
+     */
+    private readonly step = (now: number): void => {
+        this.rafId = 0;
+        if (this.isDisposed === true) return;
+        const dt = Math.min((now - this.lastTime) / 1000, 0.05);
+        this.lastTime = now;
+        // キー移動などがあるときだけカメラを進める (静止中は rig.onChange が発火せず描画もスキップする)
+        if (this.isEditMode === true) {
+            this.rig.tick(dt);
+        }
+        if (this.needsRender === true) {
+            this.needsRender = false;
+            this.renderFrame();
+        }
+        if (this.isEditMode === true) {
+            this.scheduleFrame();
+        }
+    };
 
     private renderFrame(): void {
         this.renderer.setRenderTarget(this.sceneTarget);
@@ -737,7 +943,8 @@ export class PrevisEngine {
     private notifyCameraChange(): void {
         const ndcY = this.rig.horizonNdcY();
         const horizonY = (1 - ndcY) * 0.5 * this.height;
-        const eyeHeight = this.rig.eyeHeight([this.floorMesh, this.worldRoot]);
+        // 毎フレーム全 GLB ポリゴンへレイキャストすると操作が極端に重くなるため、基準床 y=0 からのカメラ高さを O(1) で返す
+        const eyeHeight = Math.max(0, this.rig.state.position[1]);
         this.onCameraChange({ ...this.rig.state, position: [...this.rig.state.position] }, { horizonY, eyeHeight });
     }
 

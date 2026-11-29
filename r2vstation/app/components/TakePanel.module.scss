@@ -62,16 +62,22 @@
     padding: 6px 8px;
     border-bottom: 1px solid rgb(var(--color-border));
 
+    // 1200px 付近で右パネル幅が狭いときは2段折り返しを許可し、リスト/グリッド両方で見出しや絞り込みチップが潰れるのを防ぐ
+    @container take-panel (max-width: 920px) {
+        flex-wrap: wrap;
+        row-gap: 6px;
+    }
+
     &__chips {
         display: flex;
         align-items: center;
-        flex: 1 1 auto;
+        flex: 1 1 320px;
         gap: 4px;
         min-width: 0;
         overflow-x: auto;
         scrollbar-width: none;
         // 狭い幅では横へ送るので、右端を薄くして続きがあることを見せる
-        mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+        mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
     }
 
     &__end {
@@ -190,10 +196,14 @@
 
 .feed-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     align-content: start;
-    gap: 6px;
+    gap: 8px;
     padding: 10px 10px 72px;
+
+    &--tile {
+        grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    }
 
     .take-panel--mobile & {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -209,7 +219,7 @@
     position: relative;
     overflow: hidden;
     border-radius: 6px;
-    background: rgb(0 0 0 / 0.4);
+    background: rgb(0 0 0 / 0.5);
     cursor: pointer;
     user-select: none;
     -webkit-touch-callout: none;
@@ -228,7 +238,8 @@
         box-shadow: 0 0 0 2px rgb(var(--color-primary));
     }
 
-    &--rejected &__image {
+    &--rejected &__image,
+    &--rejected &__tile {
         opacity: 0.35;
     }
 
@@ -238,6 +249,22 @@
         height: 100%;
         object-fit: cover;
         pointer-events: none;
+    }
+
+    &__tile {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        pointer-events: none;
+    }
+
+    &__video {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        background: #000;
     }
 
     &__number {
@@ -250,6 +277,51 @@
         color: rgb(var(--text-normal));
         font-size: 12px;
         font-weight: 700;
+    }
+
+    &__quick {
+        position: absolute;
+        top: 4px;
+        right: 4px;
+        z-index: 3;
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        padding: 2px 3px;
+        border-radius: 6px;
+        background: rgb(0 0 0 / 0.76);
+        opacity: 0;
+        transition: opacity 0.14s ease;
+    }
+
+    &:hover &__quick,
+    &--current &__quick,
+    &:focus-within &__quick {
+        opacity: 1;
+    }
+
+    &__quick-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 22px;
+        height: 22px;
+        border-radius: 4px;
+        color: rgb(var(--text-light));
+        cursor: pointer;
+
+        &:hover {
+            background: rgb(255 255 255 / 0.16);
+            color: rgb(var(--background-white));
+        }
+
+        &--on {
+            color: rgb(var(--color-highlight));
+        }
+
+        &--danger {
+            color: #ff6b6b;
+        }
     }
 
     &__status {

@@ -18,6 +18,11 @@
         @container (min-width: 620px) {
             grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         }
+
+        // 1面ビューワーモードでは常に1列フル幅で素材を大きく見せる
+        &--single {
+            grid-template-columns: minmax(0, 1fr) !important;
+        }
     }
 }
 

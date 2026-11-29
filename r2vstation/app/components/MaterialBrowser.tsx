@@ -3,6 +3,7 @@ import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
+import { VerticalResizeHandle } from '~/components/VerticalResizeHandle';
 import { useLongPress } from '~/hooks/useLongPress';
 import EntryListSelection from '~/utils/EntryListSelection';
 
@@ -104,6 +105,16 @@ interface MaterialBrowserProps {
      * shouldOpen は、修飾なしで1件を押したとき (スマホなら処理の面へ移るとき) に true になる。
      */
     onSelectionChange: (result: IEntryListSelectionResult, shouldOpen: boolean) => void;
+    /** フォルダの木の高さ (px)。ドラッグリサイズで調整可能 */
+    treeHeightPx?: number;
+    /** フォルダの木の高さ確定時に通知する */
+    onTreeHeightCommit?: (heightPx: number) => void;
+    /** 現在開いているフォルダが変わったときに通知する */
+    onActiveFolderChange?: (folderPath: string | null) => void;
+    /** フォルダ行を明示的にクリックしたときに通知する (グリッド一覧へ戻す用途) */
+    onFolderClick?: (folderPath: string) => void;
+    /** true のときは左ペイン下段の重複ファイル一覧を省き、フォルダツリー1本で広く見せる (PC 向け) */
+    treeOnly?: boolean;
     /** スマホで、選んだ画像を並べて1枚にする面へ移る (PC では右の列に出るので渡さない) */
     onCompose?: () => void;
 }
@@ -115,12 +126,17 @@ interface MaterialBrowserProps {
  * 選択は Finder と同じモデル (EntryListSelection) で、Shift で範囲、Cmd/Ctrl で個別に足す。
  * スマホは長押しで選び始め、選んでいる間は押すたびに足し外しする。選んだ素材のフォルダは木でも選んだ状態にする。
  */
-export function MaterialBrowser({ entries, rootLabels, selection, onSelectionChange, onCompose }: MaterialBrowserProps) {
+export function MaterialBrowser({ entries, rootLabels, selection, onSelectionChange, treeHeightPx = 220, onTreeHeightCommit, onActiveFolderChange, onFolderClick, treeOnly = false, onCompose }: MaterialBrowserProps) {
     const folders = buildFolderTree(entries, rootLabels);
     const selectedPath = selection.currentUUID;
     const selectedEntry = entries.find(entry => entry.path === selectedPath) ?? null;
     const currentFolder = useSignal<string | null>(selectedEntry?.folder ?? folders.find(folder => folder.fileCount > 0)?.path ?? null);
     const collapsed = useSignal<ReadonlySet<string>>(new Set());
+    const treeHeight = useSignal(treeHeightPx);
+
+    useEffect(() => {
+        treeHeight.value = treeHeightPx;
+    }, [treeHeightPx, treeHeight]);
     // スマホで長押しから選び始めたか (選んでいる間は、押すと足し外しになる)
     const isTouchSelecting = useSignal(false);
     const lastLongPressAt = useRef(0);
@@ -142,6 +158,12 @@ export function MaterialBrowser({ entries, rootLabels, selection, onSelectionCha
             currentFolder.value = folders.find(folder => folder.fileCount > 0)?.path ?? null;
         }
     }, [folders, currentFolder]);
+
+    // 開いているフォルダを親画面 (中央サムネイルグリッド俯瞰) へ伝える
+    const activeFolderPath = currentFolder.value;
+    useEffect(() => {
+        onActiveFolderChange?.(activeFolderPath);
+    }, [activeFolderPath, onActiveFolderChange]);
 
     // 閉じた節の下は木に出さない
     const visibleFolders = folders.filter(folder => [...collapsed.value].every(path => folder.path.startsWith(`${path}/`) === false));
@@ -228,12 +250,17 @@ export function MaterialBrowser({ entries, rootLabels, selection, onSelectionCha
 
     return (
         <div className={styles['material-browser']}>
-            <ul className={`${styles['material-browser__tree']} scrollbar-thin`} aria-label="フォルダ">
+            <ul
+                className={`${styles['material-browser__tree']} scrollbar-thin`}
+                style={treeOnly === true ? { flex: '1 1 auto', height: 'auto', maxHeight: 'none', borderBottom: 'none' } : { height: treeHeight.value }}
+                role="tree"
+                aria-label="フォルダ"
+            >
                 {visibleFolders.map((folder) => {
                     const hasChildren = folders.some(other => other.path.startsWith(`${folder.path}/`));
                     const isCollapsed = collapsed.value.has(folder.path);
                     return (
-                        <li key={folder.path}>
+                        <li key={folder.path} role="treeitem" aria-selected={folder.path === currentFolder.value}>
                             <div
                                 className={[styles['folder-row'], folder.path === currentFolder.value ? styles['folder-row--current'] : ''].join(' ')}
                                 style={{ paddingLeft: 6 + folder.depth * 14 }}
@@ -256,6 +283,7 @@ export function MaterialBrowser({ entries, rootLabels, selection, onSelectionCha
                                     aria-current={folder.path === currentFolder.value ? 'true' : undefined}
                                     onClick={() => {
                                         currentFolder.value = folder.path;
+                                        onFolderClick?.(folder.path);
                                     }}
                                 >
                                     <Icon icon={folder.depth === 0 ? (folder.path === 'Library' ? 'solar:library-linear' : 'solar:folder-linear') : 'solar:folder-linear'} width="16" className="shrink-0" />
@@ -270,54 +298,71 @@ export function MaterialBrowser({ entries, rootLabels, selection, onSelectionCha
                     <li className={styles['material-browser__empty']}>作品と Library に画像・動画がありません。「アップロード」から追加できます。</li>
                 )}
             </ul>
-
-            <ul
-                ref={listRef}
-                className={`${styles['material-browser__files']} scrollbar-thin`}
-                role="listbox"
-                aria-label="素材"
-                aria-multiselectable="true"
-                tabIndex={0}
-                // 一覧の余白を押したら選択を解除する (Finder と同じ)
-                onClick={() => applySelection(EntryListSelection.clearSelection(selection), false)}
-                onPointerDownCapture={() => {
-                    lastPointerDownAt.current = Date.now();
-                }}
-                onKeyDown={(event) => {
-                    // Cmd/Ctrl+A はいまのフォルダの素材をすべて選ぶ
-                    if ((event.metaKey === true || event.ctrlKey === true) && event.code === 'KeyA') {
-                        event.preventDefault();
-                        applySelection(EntryListSelection.selectAll(orderedPaths, selection), false);
-                        return;
-                    }
-                    // ファイラーと同じく、↑↓ で前後の素材を選び、Shift つきなら範囲を広げる
-                    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
-                        return;
-                    }
-                    event.preventDefault();
-                    const index = files.findIndex(file => file.path === selectedPath);
-                    const next = files[Math.min(files.length - 1, Math.max(0, index === -1 ? 0 : index + (event.key === 'ArrowDown' ? 1 : -1)))];
-                    if (next !== undefined) {
-                        applySelection(event.shiftKey === true
-                            ? EntryListSelection.extendRange(orderedPaths, selection, next.path, false)
-                            : EntryListSelection.selectSingle(orderedPaths, selection, next.path), false);
-                    }
-                }}
-            >
-                {files.length === 0 && currentFolder.value !== null && (
-                    <li className={styles['material-browser__empty']}>このフォルダの直下には画像・動画がありません。</li>
-                )}
-                {files.map(file => (
-                    <FileRow
-                        key={file.path}
-                        file={file}
-                        isSelected={selection.selectedUUIDs.has(file.path)}
-                        isCurrent={file.path === selectedPath}
-                        onClick={event => handleRowClick(event, file.path)}
-                        onLongPress={() => handleRowLongPress(file.path)}
+            {treeOnly === false && (
+                <>
+                    <VerticalResizeHandle
+                        heightPx={treeHeight.value}
+                        minHeightPx={96}
+                        maxHeightPx={460}
+                        edge="bottom"
+                        ariaLabel="フォルダ一覧と素材一覧の境界を調整"
+                        onHeightChange={(heightPx) => {
+                            treeHeight.value = heightPx;
+                        }}
+                        onHeightCommit={(heightPx) => {
+                            onTreeHeightCommit?.(heightPx);
+                        }}
                     />
-                ))}
-            </ul>
+
+                    <ul
+                        ref={listRef}
+                        className={`${styles['material-browser__files']} scrollbar-thin`}
+                        role="listbox"
+                        aria-label="素材"
+                        aria-multiselectable="true"
+                        tabIndex={0}
+                        // 一覧の余白を押したら選択を解除する (Finder と同じ)
+                        onClick={() => applySelection(EntryListSelection.clearSelection(selection), false)}
+                        onPointerDownCapture={() => {
+                            lastPointerDownAt.current = Date.now();
+                        }}
+                        onKeyDown={(event) => {
+                            // Cmd/Ctrl+A はいまのフォルダの素材をすべて選ぶ
+                            if ((event.metaKey === true || event.ctrlKey === true) && event.code === 'KeyA') {
+                                event.preventDefault();
+                                applySelection(EntryListSelection.selectAll(orderedPaths, selection), false);
+                                return;
+                            }
+                            // ファイラーと同じく、↑↓ で前後の素材を選び、Shift つきなら範囲を広げる
+                            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
+                                return;
+                            }
+                            event.preventDefault();
+                            const index = files.findIndex(file => file.path === selectedPath);
+                            const next = files[Math.min(files.length - 1, Math.max(0, index === -1 ? 0 : index + (event.key === 'ArrowDown' ? 1 : -1)))];
+                            if (next !== undefined) {
+                                applySelection(event.shiftKey === true
+                                    ? EntryListSelection.extendRange(orderedPaths, selection, next.path, false)
+                                    : EntryListSelection.selectSingle(orderedPaths, selection, next.path), false);
+                            }
+                        }}
+                    >
+                        {files.length === 0 && currentFolder.value !== null && (
+                            <li className={styles['material-browser__empty']}>このフォルダの直下には画像・動画がありません。</li>
+                        )}
+                        {files.map(file => (
+                            <FileRow
+                                key={file.path}
+                                file={file}
+                                isSelected={selection.selectedUUIDs.has(file.path)}
+                                isCurrent={file.path === selectedPath}
+                                onClick={event => handleRowClick(event, file.path)}
+                                onLongPress={() => handleRowLongPress(file.path)}
+                            />
+                        ))}
+                    </ul>
+                </>
+            )}
 
             {/* スマホで選んでいる間は、選んだ件数と、選んだ画像への操作を一覧の下端に出す */}
             {onCompose !== undefined && (isTouchSelecting.value === true || selectedCount >= 2) && (

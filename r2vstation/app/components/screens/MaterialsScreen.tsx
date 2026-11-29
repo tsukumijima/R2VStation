@@ -1,10 +1,11 @@
-import { Button, ButtonGroup, Input, Progress, Select, SelectItem } from '@heroui/react';
+import { Button, ButtonGroup, Input, Progress, Select, SelectItem, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import dayjs from 'dayjs';
 import { useEffect, useRef } from 'react';
 import { useLoaderData, useNavigate, useSearchParams } from 'react-router';
 
+import { ContextMenu } from '~/components/ContextMenu';
 import { ListPaneResizeHandle } from '~/components/ListPaneResizeHandle';
 import { MaterialBrowser } from '~/components/MaterialBrowser';
 import { MaterialCompare } from '~/components/MaterialCompare';
@@ -23,6 +24,7 @@ import { basename } from '~/utils/PromptDoc';
 
 import styles from './MaterialsScreen.module.scss';
 
+import type { ContextMenuPosition } from '~/components/ContextMenu';
 import type { MaterialEntry } from '~/components/MaterialBrowser';
 import type { MaterialOptionValues, MaterialToolId } from '~/components/MaterialSettings';
 import type { OperationResult } from '~/hooks/useOperation';
@@ -33,9 +35,13 @@ import type { IEntryListSelectionResult } from '~/utils/EntryListSelection';
 
 type MaterialJob = MaterialsLoaderData['jobs'][number];
 
-/** 素材の一覧の列の幅の既定値と、UI ステートに残すときのキー */
+/** 素材の一覧・右加工パネル・フォルダ木の既定サイズと UI ステートキー */
 const BROWSER_WIDTH_DEFAULT_PX = 300;
 const BROWSER_WIDTH_KEY = 'materials';
+const CONTROLS_WIDTH_DEFAULT_PX = 340;
+const CONTROLS_WIDTH_KEY = 'materials-controls';
+const TREE_HEIGHT_DEFAULT_PX = 220;
+const TREE_HEIGHT_KEY = 'materials-tree-h';
 
 /** ジョブの処理の表示名 (マスクの確認を含む) */
 const JOB_TOOL_LABELS: Record<MaterialJob['options']['tool'], string> = {
@@ -108,9 +114,25 @@ export function MaterialsScreen() {
     const initialCutoutPath = useSignal('');
     const mobileTab = useSignal<'files' | 'process'>(initialPath !== null ? 'process' : 'files');
     const browserWidth = useSignal(data.uiState.columnWidths[BROWSER_WIDTH_KEY] ?? BROWSER_WIDTH_DEFAULT_PX);
+    const controlsWidth = useSignal(data.uiState.columnWidths[CONTROLS_WIDTH_KEY] ?? CONTROLS_WIDTH_DEFAULT_PX);
+    // 加工パネルは既定で閉じて素材ビューワーを広く見せる (現在実行中のジョブがあるときだけ開く)
+    const isProcessOpen = useSignal(data.jobs.some(job => RUNNING_STATUSES.has(job.worker.status)));
+    const isResizingControls = useSignal(false);
+    const activeFolder = useSignal<string | null>(null);
+    const galleryMenu = useSignal<{ entry: MaterialEntry; position: ContextMenuPosition } | null>(null);
     const uploadFiles = useSignal<File[]>([]);
     const runningAction = useSignal<string | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+    // URL の ?path=... が切り替わったときも対象の素材へ選択を合わせる
+    useEffect(() => {
+        if (initialPath === null || initialPath === selectedPath.peek()) {
+            return;
+        }
+        selectedPaths.value = new Set([initialPath]);
+        selectedPath.value = initialPath;
+        mobileTab.value = 'process';
+    }, [initialPath, selectedPaths, selectedPath, mobileTab]);
 
     // 直前のアップロード先はサーバーの UI ステートが正本なので、読み直すたびに画面の既定へ取り込む
     const storedUploadDestination = data.uiState.lastUploadDestination as StoredUploadDestination;
@@ -134,6 +156,16 @@ export function MaterialsScreen() {
     const isComposing = selectedPaths.value.size >= 2;
     const singlePath = selectedPaths.value.size === 1 ? [...selectedPaths.value][0] : null;
     const selected = entries.find(entry => entry.path === singlePath) ?? null;
+    // 現在開いているフォルダ内の素材一覧 (中央のサムネイル俯瞰グリッドと前後送りに使う)
+    const folderEntries = (activeFolder.value !== null
+        ? entries.filter(entry => entry.folder === activeFolder.value)
+        : entries
+    ).sort((left, right) => left.name.localeCompare(right.name, 'ja'));
+    const selectedFolderIndex = selected !== null ? folderEntries.findIndex(entry => entry.path === selected.path) : -1;
+    const prevFolderEntry = selectedFolderIndex > 0 ? folderEntries[selectedFolderIndex - 1] : null;
+    const nextFolderEntry = selectedFolderIndex >= 0 && selectedFolderIndex < folderEntries.length - 1
+        ? folderEntries[selectedFolderIndex + 1]
+        : null;
     // 並べる順: 並べ替えた順を先に、まだ並べていない選択は選んだ順で後ろに足す
     const gridPaths = [
         ...gridOrder.value.filter(path => selectedPaths.value.has(path)),
@@ -380,34 +412,47 @@ export function MaterialsScreen() {
     };
 
     const header = (
-        // 素材ツールは作品の中の場所なので、上に作品名を出し、戻る先は作品にする
+        // 素材画面は作品内の素材ビューワー兼・必要時の加工場。左ナビと重複する戻る矢印は置かず作品名で文脈を示す
         <ScreenHeader
-            icon="solar:magic-stick-3-linear"
+            icon="solar:gallery-wide-linear"
             context={data.project.name}
-            title="素材ツール"
-            onBack={() => navigate(projectPath)}
-            backLabel={`${data.project.name} に戻る`}
-            // スマホは素材の一覧と処理を同じ対象の2つの面として、上端で切り替える
+            title="素材"
+            // スマホは素材の一覧とプレビュー/処理を同じ対象の2つの面として、上端で切り替える
             facets={isDesktop === false ? {
-                ariaLabel: '素材ツールの面',
-                items: [{ key: 'files', label: '素材', icon: 'solar:folder-linear' }, { key: 'process', label: '処理', icon: 'solar:magic-stick-3-linear' }],
+                ariaLabel: '素材の面',
+                items: [{ key: 'files', label: '一覧', icon: 'solar:folder-linear' }, { key: 'process', label: '表示・加工', icon: 'solar:gallery-wide-linear' }],
                 selectedKey: mobileTab.value,
                 onChange: (key) => {
                     mobileTab.value = key as typeof mobileTab.value;
                 },
             } : undefined}
             actions={(
-                <Button
-                    size="sm"
-                    variant="flat"
-                    color="primary"
-                    isIconOnly={isDesktop === false}
-                    aria-label="素材をアップロード"
-                    startContent={isDesktop === true ? <Icon icon="solar:upload-linear" width="18" /> : undefined}
-                    onPress={() => fileInputRef.current?.click()}
-                >
-                    {isDesktop === true ? 'アップロード' : <Icon icon="solar:upload-linear" width="18" />}
-                </Button>
+                <div className="flex items-center gap-1.5">
+                    {isDesktop === true && (
+                        <Button
+                            size="sm"
+                            variant={isProcessOpen.value === true || isComposing === true ? 'solid' : 'flat'}
+                            color={isProcessOpen.value === true || isComposing === true ? 'primary' : 'default'}
+                            startContent={<Icon icon="solar:magic-stick-3-linear" width="17" />}
+                            onPress={() => {
+                                isProcessOpen.value = !isProcessOpen.value;
+                            }}
+                        >
+                            {jobs.length > 0 ? `加工ツール (${jobs.length})` : '加工ツール'}
+                        </Button>
+                    )}
+                    <Button
+                        size="sm"
+                        variant="flat"
+                        color="primary"
+                        isIconOnly={isDesktop === false}
+                        aria-label="素材をアップロード"
+                        startContent={isDesktop === true ? <Icon icon="solar:upload-linear" width="18" /> : undefined}
+                        onPress={() => fileInputRef.current?.click()}
+                    >
+                        {isDesktop === true ? 'アップロード' : <Icon icon="solar:upload-linear" width="18" />}
+                    </Button>
+                </div>
             )}
         />
     );
@@ -418,6 +463,16 @@ export function MaterialsScreen() {
             rootLabels={rootLabels}
             selection={{ selectedUUIDs: selectedPaths.value, currentUUID: selectedPath.value, anchorIndex: anchorIndex.value }}
             onSelectionChange={applySelection}
+            treeHeightPx={data.uiState.columnWidths[TREE_HEIGHT_KEY] ?? TREE_HEIGHT_DEFAULT_PX}
+            onTreeHeightCommit={heightPx => saveUIState({ columnWidths: { [TREE_HEIGHT_KEY]: heightPx } })}
+            onActiveFolderChange={(folderPath) => {
+                activeFolder.value = folderPath;
+            }}
+            onFolderClick={() => {
+                // フォルダを選んだらそのフォルダ内のサムネイルグリッドをすぐ中央へ開く
+                applySelection({ selectedUUIDs: new Set(), currentUUID: null, anchorIndex: null }, false);
+            }}
+            treeOnly={isDesktop === true}
             // スマホは選んだ画像を一覧の下端から並べる面へ送る (PC は右の列にいつも出ている)
             onCompose={isDesktop === false ? () => {
                 mobileTab.value = 'process';
@@ -425,7 +480,53 @@ export function MaterialsScreen() {
         />
     );
 
-    // 画像を2枚以上選んだら、見比べの代わりに並べた結果のプレビューを出す
+    // 選択中の素材を解除して中央をフォルダ俯瞰グリッドへ戻す
+    const clearSelection = () => {
+        applySelection({ selectedUUIDs: new Set(), currentUUID: null, anchorIndex: null }, false);
+    };
+    const viewerKeyActionsRef = useRef({
+        selectPrev: () => { if (prevFolderEntry !== null) selectOnly(prevFolderEntry.path); },
+        selectNext: () => { if (nextFolderEntry !== null) selectOnly(nextFolderEntry.path); },
+        clear: clearSelection,
+    });
+    viewerKeyActionsRef.current = {
+        selectPrev: () => { if (prevFolderEntry !== null) selectOnly(prevFolderEntry.path); },
+        selectNext: () => { if (nextFolderEntry !== null) selectOnly(nextFolderEntry.path); },
+        clear: clearSelection,
+    };
+
+    // ビューワー表示中は左右キーで前後の素材へ送り、Escape でグリッド一覧へ戻れるようにする (モーダル・動画・ツリー上の操作は奪わない)
+    const isSingleViewerActive = selected !== null;
+    useEffect(() => {
+        if (isSingleViewerActive === false) {
+            return;
+        }
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, video, [contenteditable="true"], [role="dialog"], [role="menu"], [role="tree"], [role="treeitem"]') !== null) {
+                return;
+            }
+            if (document.querySelector('[role="dialog"], [role="menu"]') !== null) {
+                return;
+            }
+            if (event.key === 'ArrowLeft') {
+                event.preventDefault();
+                viewerKeyActionsRef.current.selectPrev();
+            } else if (event.key === 'ArrowRight') {
+                event.preventDefault();
+                viewerKeyActionsRef.current.selectNext();
+            } else if (event.key === 'Escape') {
+                event.preventDefault();
+                viewerKeyActionsRef.current.clear();
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [isSingleViewerActive]);
+
+    // 加工パネルを開くか (2枚以上選択でグリッド合成中、または明示的に開いているとき)
+    const isControlsShown = isComposing === true || isProcessOpen.value === true;
+
+    // 画像を2枚以上選んだら並べて1枚合成、未選択なら中央いっぱいにフォルダ内サムネイルグリッド、1件選択ならビューワーを表示する
     const compare = isComposing === true && hasVideoInGrid === false ? (
         <MaterialGrid
             items={gridEntries.map(entry => ({ path: entry.path, name: entry.name, url: mediaUrl('files', entry.path) }))}
@@ -433,12 +534,182 @@ export function MaterialsScreen() {
                 gridOrder.value = paths;
             }}
         />
+    ) : selected === null ? (
+        <section className={styles['material-gallery']} aria-label="フォルダ内の素材一覧">
+            <header className={styles['material-gallery__header']}>
+                <Icon icon="solar:folder-open-linear" width="16" className="shrink-0 text-primary" />
+                <span className={styles['material-gallery__folder']}>
+                    {activeFolder.value !== null ? basename(activeFolder.value) : 'すべての素材'}
+                </span>
+                <span className={styles['material-gallery__count']}>{folderEntries.length} 件</span>
+                <span className={styles['material-gallery__hint']}>クリックで拡大表示 · 右クリックで参照追加や加工</span>
+            </header>
+            {folderEntries.length === 0 ? (
+                <div className={styles['material-gallery__empty']}>
+                    <Icon icon="solar:gallery-wide-linear" width="32" />
+                    <p>このフォルダにはまだ画像・動画がありません。左のフォルダ木から別のフォルダを選ぶか、上のアップロードから追加できます。</p>
+                </div>
+            ) : (
+                <div className={`${styles['material-gallery__grid']} scrollbar-thin`}>
+                    {folderEntries.map(entry => (
+                        <button
+                            key={entry.path}
+                            type="button"
+                            className={styles['material-gallery__card']}
+                            onClick={() => selectOnly(entry.path)}
+                            onContextMenu={(event) => {
+                                event.preventDefault();
+                                galleryMenu.value = { entry, position: { x: event.clientX, y: event.clientY } };
+                            }}
+                        >
+                            <div className={styles['material-gallery__thumb']}>
+                                <img src={entry.thumbnailUrl} alt={entry.name} loading="lazy" decoding="async" />
+                                <span className={styles['material-gallery__kind']}>
+                                    <Icon icon={entry.kind === 'video' ? 'solar:videocamera-record-linear' : 'solar:gallery-linear'} width="12" />
+                                    <span>{entry.kind === 'video' ? '動画' : '画像'}</span>
+                                </span>
+                            </div>
+                            <span className={styles['material-gallery__name']}>{entry.name}</span>
+                        </button>
+                    ))}
+                </div>
+            )}
+            <ContextMenu
+                position={galleryMenu.value?.position ?? null}
+                ariaLabel={`${galleryMenu.value?.entry.name ?? '素材'} の操作`}
+                onClose={() => {
+                    galleryMenu.value = null;
+                }}
+                items={galleryMenu.value === null ? [] : [
+                    {
+                        key: 'view',
+                        label: galleryMenu.value.entry.kind === 'video' ? 'プレイヤーで再生' : '拡大して見る',
+                        icon: galleryMenu.value.entry.kind === 'video' ? 'solar:play-circle-linear' : 'solar:magnifer-zoom-in-linear',
+                        onAction: () => {
+                            if (galleryMenu.value !== null) selectOnly(galleryMenu.value.entry.path);
+                        },
+                    },
+                    ...(lastSessionPath !== null ? [{
+                        key: 'append',
+                        label: '直前のセッションの参照欄に追加',
+                        icon: 'solar:add-square-linear',
+                        onAction: () => {
+                            if (galleryMenu.value !== null) void appendToSession(galleryMenu.value.entry.path);
+                        },
+                    }] : []),
+                    {
+                        key: 'process',
+                        label: '背景除去・切り抜き加工を開く',
+                        icon: 'solar:magic-stick-3-linear',
+                        onAction: () => {
+                            if (galleryMenu.value !== null) {
+                                selectOnly(galleryMenu.value.entry.path);
+                                isProcessOpen.value = true;
+                            }
+                        },
+                    },
+                ]}
+            />
+        </section>
     ) : (
         <MaterialCompare
-            input={selected !== null ? { name: selected.name, url: mediaUrl('files', selected.path), kind: selected.kind } : null}
+            input={{ name: selected.name, path: selected.path, url: mediaUrl('files', selected.path), kind: selected.kind }}
             resultState={shownJob !== null ? shownJob.worker : null}
             resultFiles={shownJob?.files ?? []}
             resultLabel={shownJob !== null ? `${JOB_TOOL_LABELS[shownJob.options.tool]} · ${basename(shownJob.input.path)}` : ''}
+            showResultPane={shownJob !== null}
+            resultHeaderActions={shownJob !== null && shownJob.worker.status === 'succeeded' ? (
+                <>
+                    <span className="rounded-full bg-warning/20 px-2 py-0.5 text-xs font-bold text-warning">未保存</span>
+                    {shownJob.options.tool !== 'sam3-preview' && (
+                        <Button
+                            size="sm"
+                            color="primary"
+                            isLoading={runningAction.value === `save:${shownJob.id}`}
+                            startContent={runningAction.value !== `save:${shownJob.id}` ? <Icon icon="solar:diskette-linear" width="16" /> : undefined}
+                            onPress={() => void saveJob(shownJob)}
+                        >
+                            入力の隣に保存
+                        </Button>
+                    )}
+                    <Button
+                        size="sm"
+                        variant="flat"
+                        color="danger"
+                        isLoading={runningAction.value === `discard:${shownJob.id}`}
+                        startContent={runningAction.value !== `discard:${shownJob.id}` ? <Icon icon="solar:trash-bin-trash-linear" width="16" /> : undefined}
+                        onPress={() => void discardJob(shownJob)}
+                    >
+                        破棄
+                    </Button>
+                </>
+            ) : undefined}
+            headerActions={(
+                <>
+                    <Tooltip content="フォルダのサムネイル一覧へ戻る (Esc)">
+                        <Button
+                            size="sm"
+                            variant="light"
+                            startContent={<Icon icon="solar:widget-2-linear" width="16" />}
+                            onPress={clearSelection}
+                        >
+                            一覧へ
+                        </Button>
+                    </Tooltip>
+                    {folderEntries.length > 1 && (
+                        <ButtonGroup size="sm" variant="flat" className="shrink-0">
+                            <Tooltip content="前の素材 (←)">
+                                <Button
+                                    isIconOnly
+                                    isDisabled={prevFolderEntry === null}
+                                    aria-label="前の素材"
+                                    onPress={() => {
+                                        if (prevFolderEntry !== null) selectOnly(prevFolderEntry.path);
+                                    }}
+                                >
+                                    <Icon icon="solar:alt-arrow-left-linear" width="16" />
+                                </Button>
+                            </Tooltip>
+                            <Tooltip content="次の素材 (→)">
+                                <Button
+                                    isIconOnly
+                                    isDisabled={nextFolderEntry === null}
+                                    aria-label="次の素材"
+                                    onPress={() => {
+                                        if (nextFolderEntry !== null) selectOnly(nextFolderEntry.path);
+                                    }}
+                                >
+                                    <Icon icon="solar:alt-arrow-right-linear" width="16" />
+                                </Button>
+                            </Tooltip>
+                        </ButtonGroup>
+                    )}
+                    {lastSessionPath !== null && (
+                        <Button
+                            size="sm"
+                            variant="flat"
+                            isLoading={runningAction.value === `append:${selected.path}`}
+                            startContent={runningAction.value !== `append:${selected.path}` ? <Icon icon="solar:add-square-linear" width="16" /> : undefined}
+                            onPress={() => void appendToSession(selected.path)}
+                        >
+                            参照欄に追加
+                        </Button>
+                    )}
+                    {isDesktop === true && isProcessOpen.value === false && (
+                        <Button
+                            size="sm"
+                            variant="flat"
+                            color="primary"
+                            startContent={<Icon icon="solar:magic-stick-3-linear" width="16" />}
+                            onPress={() => {
+                                isProcessOpen.value = true;
+                            }}
+                        >
+                            加工する
+                        </Button>
+                    )}
+                </>
+            )}
         />
     );
 
@@ -732,7 +1003,36 @@ export function MaterialsScreen() {
                     />
                 </aside>
                 <main className={styles['materials__compare']}>{compare}</main>
-                <aside className={`${styles['materials__controls']} scrollbar-thin`}>{controls}</aside>
+                <aside
+                    className={[
+                        styles['materials__controls'],
+                        isControlsShown === false ? styles['materials__controls--collapsed'] : '',
+                        isResizingControls.value === true ? styles['materials__controls--resizing'] : '',
+                    ].join(' ')}
+                    style={{ width: isControlsShown === true ? controlsWidth.value : 0 }}
+                    aria-hidden={isControlsShown === false ? true : undefined}
+                >
+                    {isControlsShown === true && (
+                        <ListPaneResizeHandle
+                            edge="left"
+                            widthPx={controlsWidth.value}
+                            minWidthPx={260}
+                            maxWidthPx={560}
+                            restMinWidthPx={browserWidth.value + 320}
+                            ariaLabel="加工パネルの幅を調整"
+                            onDraggingChange={(dragging) => {
+                                isResizingControls.value = dragging;
+                            }}
+                            onWidthChange={(widthPx) => {
+                                controlsWidth.value = widthPx;
+                            }}
+                            onWidthCommit={widthPx => saveUIState({ columnWidths: { [CONTROLS_WIDTH_KEY]: widthPx } })}
+                        />
+                    )}
+                    <div className={`${styles['materials__controls-inner']} scrollbar-thin`} style={{ width: controlsWidth.value }}>
+                        {controls}
+                    </div>
+                </aside>
             </div>
             {modals}
         </div>

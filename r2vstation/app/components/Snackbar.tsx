@@ -128,7 +128,11 @@ export default function Snackbar() {
     return (
         <div
             className={styles['snackbar-container']}
-            style={{ '--snackbar-bottom-offset': `${bottomOffset.value}px`, left: sideInsets.value.left, right: sideInsets.value.right } as React.CSSProperties}
+            style={{
+                '--snackbar-bottom-offset': `${bottomOffset.value}px`,
+                '--snackbar-left-inset': `${sideInsets.value.left}px`,
+                '--snackbar-right-inset': `${sideInsets.value.right}px`,
+            } as React.CSSProperties}
         >
             <div className={styles['snackbar-region']} aria-live="assertive">
                 {snackbars.filter((snackbar) => snackbar.level === 'error').map(renderSnackbar)}

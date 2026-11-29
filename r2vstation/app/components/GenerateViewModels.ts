@@ -233,6 +233,10 @@ export interface TakeItem {
     resolution: string;
     ratio: string;
     duration: number;
+    /** 音声ありで生成されたか (画像や不明時は null) */
+    hasAudio?: boolean | null;
+    /** HDR 変換など元素材からの変換注記 (該当なしは null) */
+    conversionLabel?: string | null;
     isDraft: boolean;
     /** 手で置いた動画のテイク (エンジン設定を持たない) か */
     isManual: boolean;

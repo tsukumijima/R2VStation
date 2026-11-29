@@ -12,8 +12,10 @@ const COLOR_PRESETS = ['#e2b857', '#63a4ff', '#f086a0', '#6fd09d', '#b88cff', '#
 interface CharacterSettingsModalProps {
     isOpen: boolean;
     characters: ResolvedCharacterConfig[];
+    /** 作品ごとの上書き保存を許可するか (ライブラリ画面では false にして正本のみ更新する) */
+    allowProjectScope?: boolean;
     onClose: () => void;
-    onSaveCharacter: (config: ResolvedCharacterConfig, scope: 'library' | 'project') => void;
+    onSaveCharacter: (config: ResolvedCharacterConfig, scope: 'library' | 'project') => void | Promise<void>;
 }
 
 /**
@@ -24,6 +26,7 @@ interface CharacterSettingsModalProps {
 export function CharacterSettingsModal({
     isOpen,
     characters,
+    allowProjectScope = true,
     onClose,
     onSaveCharacter,
 }: CharacterSettingsModalProps) {
@@ -34,6 +37,7 @@ export function CharacterSettingsModal({
     const draftColor = useSignal('#e2b857');
     const draftDesc = useSignal('');
     const saveScope = useSignal<'library' | 'project'>('library');
+    const isSaving = useSignal(false);
 
     /**
      * 指定キャラの値をフォームへ読み込む
@@ -70,7 +74,7 @@ export function CharacterSettingsModal({
     }, [isOpen, characters, selectedName, draftName, draftHeight, draftHeadRatio, draftColor, draftDesc]);
 
     return (
-        <Modal isOpen={isOpen} onOpenChange={(open) => { if (open === false) onClose(); }} size="2xl">
+        <Modal isOpen={isOpen} onOpenChange={(open) => { if (open === false && isSaving.value === false) onClose(); }} size="2xl" backdrop="blur">
             <ModalContent>
                 <ModalHeader className={styles['char-modal__header']}>
                     <Icon icon="solar:user-id-linear" width={20} />
@@ -169,49 +173,58 @@ export function CharacterSettingsModal({
                                     onChange={(e) => { draftDesc.value = e.target.value; }}
                                 />
                             </label>
-                            <div className={styles['char-modal__scope']}>
-                                <button
-                                    type="button"
-                                    className={[styles['char-modal__scope-btn'], saveScope.value === 'library' ? styles['char-modal__scope-btn--on'] : ''].join(' ')}
-                                    onClick={() => { saveScope.value = 'library'; }}
-                                >
-                                    <Icon icon="solar:library-linear" width={15} />
-                                    <span>ライブラリ正本に保存</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    className={[styles['char-modal__scope-btn'], saveScope.value === 'project' ? styles['char-modal__scope-btn--on'] : ''].join(' ')}
-                                    onClick={() => { saveScope.value = 'project'; }}
-                                >
-                                    <Icon icon="solar:folder-with-files-linear" width={15} />
-                                    <span>この作品だけ上書き</span>
-                                </button>
-                            </div>
+                            {allowProjectScope === true && (
+                                <div className={styles['char-modal__scope']}>
+                                    <button
+                                        type="button"
+                                        className={[styles['char-modal__scope-btn'], saveScope.value === 'library' ? styles['char-modal__scope-btn--on'] : ''].join(' ')}
+                                        onClick={() => { saveScope.value = 'library'; }}
+                                    >
+                                        <Icon icon="solar:library-linear" width={15} />
+                                        <span>ライブラリ正本に保存</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={[styles['char-modal__scope-btn'], saveScope.value === 'project' ? styles['char-modal__scope-btn--on'] : ''].join(' ')}
+                                        onClick={() => { saveScope.value = 'project'; }}
+                                    >
+                                        <Icon icon="solar:folder-with-files-linear" width={15} />
+                                        <span>この作品だけ上書き</span>
+                                    </button>
+                                </div>
+                            )}
                         </div>
                     </div>
                 </ModalBody>
                 <ModalFooter>
-                    <Button variant="flat" startContent={<Icon icon="material-symbols:close" width={18} />} onPress={onClose}>
+                    <Button variant="flat" isDisabled={isSaving.value} startContent={<Icon icon="material-symbols:close" width={18} />} onPress={onClose}>
                         閉じる
                     </Button>
                     <Button
                         color="primary"
-                        startContent={<Icon icon="material-symbols:check" width={18} />}
+                        isLoading={isSaving.value}
+                        startContent={isSaving.value === false ? <Icon icon="material-symbols:check" width={18} /> : undefined}
                         isDisabled={draftName.value.trim() === ''}
-                        onPress={() => {
-                            onSaveCharacter(
-                                {
-                                    name: draftName.value.trim(),
-                                    heightCm: draftHeight.value,
-                                    headRatio: draftHeadRatio.value,
-                                    color: draftColor.value,
-                                    description: draftDesc.value,
-                                },
-                                saveScope.value,
-                            );
+                        onPress={async () => {
+                            if (isSaving.value === true) return;
+                            isSaving.value = true;
+                            try {
+                                await onSaveCharacter(
+                                    {
+                                        name: draftName.value.trim(),
+                                        heightCm: draftHeight.value,
+                                        headRatio: draftHeadRatio.value,
+                                        color: draftColor.value,
+                                        description: draftDesc.value,
+                                    },
+                                    allowProjectScope === true ? saveScope.value : 'library',
+                                );
+                            } finally {
+                                isSaving.value = false;
+                            }
                         }}
                     >
-                        保存して3Dへ反映
+                        {allowProjectScope === true ? '保存して3Dへ反映' : 'ライブラリ正本へ保存'}
                     </Button>
                 </ModalFooter>
             </ModalContent>

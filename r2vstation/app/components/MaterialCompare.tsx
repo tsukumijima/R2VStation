@@ -1,9 +1,11 @@
-import { Button, ButtonGroup, Progress } from '@heroui/react';
+import { Button, ButtonGroup, Progress, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 import styles from './MaterialCompare.module.scss';
+
+import type { ReactNode } from 'react';
 
 
 /** 結果のファイル (保存前の一時結果) */
@@ -53,23 +55,31 @@ function isVideoFile(name: string): boolean {
 
 interface MaterialCompareProps {
     /** 入力の素材 (選んでいなければ null) */
-    input: { name: string; url: string; kind: 'image' | 'video' } | null;
+    input: { name: string; path?: string; url: string; kind: 'image' | 'video' } | null;
     /** 結果の欄に出すジョブ (まだなければ null) */
     resultState: MaterialResultState | null;
     resultFiles: MaterialResultFile[];
     /** 結果の欄の見出しに添える、何の処理の結果か */
     resultLabel: string;
+    /** 結果ペイン (2面見比べ) を表示するか。false のときは1面の素材ビューワーとして広く表示する */
+    showResultPane?: boolean;
+    /** ビューワー見出しの右端に置く操作ボタン群 */
+    headerActions?: ReactNode;
+    /** 結果ペイン見出しの右端に置く操作ボタン群 (未保存結果の保存・破棄など) */
+    resultHeaderActions?: ReactNode;
 }
 
 
 /**
- * 入力と結果の見比べ
+ * 素材ビューワー兼・入力と結果の見比べ
  *
- * 幅があれば左右に、狭ければ上下に並べる。透過のある結果は市松模様の上に出し、動画は再生できる。
+ * 通常は選んだ素材を1面で大きくプレビュー・再生し、加工パネルを開いているときや加工結果があるときだけ2面見比べへ切り替える。
  */
-export function MaterialCompare({ input, resultState, resultFiles, resultLabel }: MaterialCompareProps) {
+export function MaterialCompare({ input, resultState, resultFiles, resultLabel, showResultPane = false, headerActions, resultHeaderActions }: MaterialCompareProps) {
     const files = displayableFiles(resultFiles);
     const shownName = useSignal<string | null>(files[0]?.name ?? null);
+    const inputVideoRef = useRef<HTMLVideoElement | null>(null);
+    const resultVideoRef = useRef<HTMLVideoElement | null>(null);
 
     // 結果が替わったら、主な結果を出す
     const fileKey = files.map(file => file.name).join('|');
@@ -78,56 +88,115 @@ export function MaterialCompare({ input, resultState, resultFiles, resultLabel }
     }, [fileKey, shownName]);
 
     const shown = files.find(file => file.name === shownName.value) ?? files[0] ?? null;
+    const isComparing = showResultPane === true || resultState !== null;
+
+    /**
+     * 動画プレイヤーを相対秒数だけシークする
+     *
+     * @param ref 対象の video 要素 ref
+     * @param deltaSec 移動秒数 (-5 や +5)
+     */
+    const seekVideo = (ref: React.RefObject<HTMLVideoElement | null>, deltaSec: number) => {
+        const video = ref.current;
+        if (video === null || Number.isFinite(video.duration) === false) {
+            return;
+        }
+        video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + deltaSec));
+    };
 
     return (
         // 外側の箱は、見比べの幅で左右か上下かを決める (コンテナークエリ) ための入れ物
         <div className={styles['material-compare']}>
-            <div className={styles['material-compare__grid']}>
-                <section className={styles['compare-panel']} aria-label="入力">
+            <div className={[styles['material-compare__grid'], isComparing === false ? styles['material-compare__grid--single'] : ''].join(' ')}>
+                <section className={styles['compare-panel']} aria-label={isComparing === true ? '入力' : 'プレビュー'}>
                     <header className={styles['compare-panel__header']}>
-                        <Icon icon="solar:import-linear" width="16" />
-                        <span>入力</span>
-                        {input !== null && <span className={styles['compare-panel__name']}>{input.name}</span>}
+                        <Icon icon={input?.kind === 'video' ? 'solar:videocamera-record-linear' : 'solar:gallery-linear'} width="16" className="shrink-0" />
+                        <span>{isComparing === true ? '入力' : 'プレビュー'}</span>
+                        {input !== null && (
+                            <Tooltip content={input.path ?? input.name} delay={450}>
+                                <span className={styles['compare-panel__name']}>{input.name}</span>
+                            </Tooltip>
+                        )}
+                        {input?.kind === 'video' && (
+                            <ButtonGroup size="sm" variant="flat" className="ml-auto shrink-0">
+                                <Tooltip content="5秒巻き戻し">
+                                    <Button isIconOnly aria-label="5秒巻き戻し" onPress={() => seekVideo(inputVideoRef, -5)}>
+                                        <Icon icon="solar:rewind-5-seconds-back-linear" width="15" />
+                                    </Button>
+                                </Tooltip>
+                                <Tooltip content="5秒早送り">
+                                    <Button isIconOnly aria-label="5秒早送り" onPress={() => seekVideo(inputVideoRef, 5)}>
+                                        <Icon icon="solar:rewind-5-seconds-forward-linear" width="15" />
+                                    </Button>
+                                </Tooltip>
+                            </ButtonGroup>
+                        )}
+                        {headerActions !== undefined && (
+                            <div className={input?.kind === 'video' ? 'flex shrink-0 items-center gap-1.5' : 'ml-auto flex shrink-0 items-center gap-1.5'}>
+                                {headerActions}
+                            </div>
+                        )}
                     </header>
                     <div className={`${styles['compare-panel__stage']} ${styles['compare-panel__stage--checker']}`}>
                         {input === null ? (
-                            <p className={styles['compare-panel__message']}>左の一覧から、処理する画像か動画を選びます。</p>
+                            <p className={styles['compare-panel__message']}>左の一覧から画像や動画を選ぶと、ここで大きく確認・再生できます。</p>
                         ) : input.kind === 'video' ? (
-                            <video key={input.url} src={input.url} controls loop playsInline className={styles['compare-panel__media']} />
+                            <video ref={inputVideoRef} key={input.url} src={input.url} controls loop playsInline className={styles['compare-panel__media']} />
                         ) : (
                             <img key={input.url} src={input.url} alt={input.name} className={styles['compare-panel__media']} />
                         )}
                     </div>
                 </section>
 
-                <section className={styles['compare-panel']} aria-label="結果">
-                    <header className={styles['compare-panel__header']}>
-                        <Icon icon="solar:magic-stick-3-linear" width="16" />
-                        <span>結果</span>
-                        {resultState !== null && <span className={styles['compare-panel__name']}>{resultLabel}</span>}
-                        {/* 結果が複数あるとき (マスクの確認など) は切り替える */}
-                        {files.length > 1 && (
-                            <ButtonGroup size="sm" variant="flat" className="ml-auto">
-                                {files.map(file => (
-                                    <Button
-                                        key={file.name}
-                                        color={file.name === shown?.name ? 'primary' : 'default'}
-                                        aria-pressed={file.name === shown?.name}
-                                        startContent={<Icon icon={file.name === 'mask.png' ? 'solar:mask-happly-linear' : 'solar:gallery-linear'} width="14" />}
-                                        onPress={() => {
-                                            shownName.value = file.name;
-                                        }}
-                                    >
-                                        {RESULT_FILE_LABELS[file.name] ?? '結果'}
-                                    </Button>
-                                ))}
-                            </ButtonGroup>
-                        )}
-                    </header>
-                    <div className={`${styles['compare-panel__stage']} ${styles['compare-panel__stage--checker']}`}>
-                        <ResultStage state={resultState} file={resultState?.status === 'succeeded' ? shown : null} />
-                    </div>
-                </section>
+                {isComparing === true && (
+                    <section className={styles['compare-panel']} aria-label="結果">
+                        <header className={styles['compare-panel__header']}>
+                            <Icon icon="solar:magic-stick-3-linear" width="16" className="shrink-0" />
+                            <span>結果</span>
+                            {resultState !== null && <span className={styles['compare-panel__name']}>{resultLabel}</span>}
+                            {shown !== null && resultState?.status === 'succeeded' && isVideoFile(shown.name) === true && (
+                                <ButtonGroup size="sm" variant="flat" className="ml-auto shrink-0">
+                                    <Tooltip content="結果を5秒巻き戻し">
+                                        <Button isIconOnly aria-label="結果を5秒巻き戻し" onPress={() => seekVideo(resultVideoRef, -5)}>
+                                            <Icon icon="solar:rewind-5-seconds-back-linear" width="15" />
+                                        </Button>
+                                    </Tooltip>
+                                    <Tooltip content="結果を5秒早送り">
+                                        <Button isIconOnly aria-label="結果を5秒早送り" onPress={() => seekVideo(resultVideoRef, 5)}>
+                                            <Icon icon="solar:rewind-5-seconds-forward-linear" width="15" />
+                                        </Button>
+                                    </Tooltip>
+                                </ButtonGroup>
+                            )}
+                            {/* 結果が複数あるとき (マスクの確認など) は切り替える */}
+                            {files.length > 1 && (
+                                <ButtonGroup size="sm" variant="flat" className="ml-auto shrink-0">
+                                    {files.map(file => (
+                                        <Button
+                                            key={file.name}
+                                            color={file.name === shown?.name ? 'primary' : 'default'}
+                                            aria-pressed={file.name === shown?.name}
+                                            startContent={<Icon icon={file.name === 'mask.png' ? 'solar:mask-happly-linear' : 'solar:gallery-linear'} width="14" />}
+                                            onPress={() => {
+                                                shownName.value = file.name;
+                                            }}
+                                        >
+                                            {RESULT_FILE_LABELS[file.name] ?? '結果'}
+                                        </Button>
+                                    ))}
+                                </ButtonGroup>
+                            )}
+                            {resultHeaderActions !== undefined && (
+                                <div className={files.length > 1 || (shown !== null && resultState?.status === 'succeeded' && isVideoFile(shown.name) === true) ? 'flex shrink-0 items-center gap-1.5' : 'ml-auto flex shrink-0 items-center gap-1.5'}>
+                                    {resultHeaderActions}
+                                </div>
+                            )}
+                        </header>
+                        <div className={`${styles['compare-panel__stage']} ${styles['compare-panel__stage--checker']}`}>
+                            <ResultStage state={resultState} file={resultState?.status === 'succeeded' ? shown : null} videoRef={resultVideoRef} />
+                        </div>
+                    </section>
+                )}
             </div>
         </div>
     );
@@ -136,9 +205,9 @@ export function MaterialCompare({ input, resultState, resultFiles, resultLabel }
 /**
  * 結果の欄の中身 (状態ごとの表示)
  */
-function ResultStage({ state, file }: { state: MaterialResultState | null; file: MaterialResultFile | null }) {
+function ResultStage({ state, file, videoRef }: { state: MaterialResultState | null; file: MaterialResultFile | null; videoRef: React.RefObject<HTMLVideoElement | null> }) {
     if (state === null) {
-        return <p className={styles['compare-panel__message']}>処理を実行すると、ここに結果が出ます。良ければ保存し、だめなら破棄します。</p>;
+        return <p className={styles['compare-panel__message']}>右のパネルから処理を実行すると、ここに結果が出ます。良ければ保存し、だめなら破棄します。</p>;
     }
     // 実行中は進み具合と Worker の伝える工程を出す
     if (state.status === 'queued' || state.status === 'running' || state.status === 'cancelling') {
@@ -168,6 +237,6 @@ function ResultStage({ state, file }: { state: MaterialResultState | null; file:
         return <p className={styles['compare-panel__message']}>結果を受け取っています。</p>;
     }
     return isVideoFile(file.name)
-        ? <video key={file.url} src={file.url} controls loop playsInline className={styles['compare-panel__media']} />
+        ? <video ref={videoRef} key={file.url} src={file.url} controls loop playsInline className={styles['compare-panel__media']} />
         : <img key={file.url} src={file.url} alt="処理した結果" className={styles['compare-panel__media']} />;
 }

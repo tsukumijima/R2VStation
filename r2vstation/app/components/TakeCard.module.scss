@@ -82,13 +82,10 @@
     }
 
     &__model {
-        flex: 0 1 auto;
-        min-width: 0;
-        max-width: 40%;
-        overflow: hidden;
+        flex: 0 0 auto;
         color: rgb(var(--text-light));
         font-size: 13px;
-        text-overflow: ellipsis;
+        font-weight: 700;
         white-space: nowrap;
     }
 

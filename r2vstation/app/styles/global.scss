@@ -18,6 +18,21 @@
     font-display: swap;
     src: url('/assets/fonts/LINESeedJP-Bold.woff2') format('woff2');
 }
+// LINE Seed JP の数字を等幅に揃えた派生フォント (タイムコード・件数・金額のレイアウト揺れを防ぐ)
+@font-face {
+    font-family: 'LINE Seed JP Tabular Digits';
+    font-weight: 400;
+    font-display: swap;
+    src: url('/assets/fonts/LINESeedJP-TabularDigits-Regular.woff2') format('woff2');
+    unicode-range: U+0030-0039;
+}
+@font-face {
+    font-family: 'LINE Seed JP Tabular Digits';
+    font-weight: 700;
+    font-display: swap;
+    src: url('/assets/fonts/LINESeedJP-TabularDigits-Bold.woff2') format('woff2');
+    unicode-range: U+0030-0039;
+}
 @font-face {
     font-family: 'Twemoji';
     font-weight: normal;
@@ -103,7 +118,7 @@ body {
     background:
         radial-gradient(circle at top right, rgba(65, 162, 236, 0.18), transparent 35%),
         linear-gradient(180deg, rgb(var(--background-dark)) 0%, rgb(var(--background-normal)) 24%, rgb(var(--background-normal)) 100%);
-    font-family: 'LINE Seed JP', 'Twemoji', sans-serif;
+    font-family: 'LINE Seed JP Tabular Digits', 'LINE Seed JP', 'Twemoji', sans-serif;
     font-size: 16px;
     font-weight: 500;
     line-height: 1.6;
@@ -113,7 +128,59 @@ body {
 
     // Safari は Twemoji COLR をうまく描画できない？ので当面無効にする
     @supports (-webkit-touch-callout: none) {
-        font-family: 'LINE Seed JP', sans-serif;
+        font-family: 'LINE Seed JP Tabular Digits', 'LINE Seed JP', sans-serif;
+    }
+}
+
+.tabular-nums {
+    font-family: 'LINE Seed JP Tabular Digits', 'LINE Seed JP', 'Twemoji', sans-serif;
+    font-variant-numeric: tabular-nums;
+}
+
+// 独自ダイアログ・オーバーレイ・ポップオーバーの滑らかなフェードイン
+@keyframes r2v-fade-in {
+    from {
+        opacity: 0;
+    }
+
+    to {
+        opacity: 1;
+    }
+}
+
+@keyframes r2v-dialog-in {
+    from {
+        opacity: 0;
+        transform: translateY(6px) scale(0.98);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes r2v-slide-in-right {
+    from {
+        opacity: 0;
+        transform: translateX(16px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateX(0);
+    }
+}
+
+@keyframes r2v-slide-in-left {
+    from {
+        opacity: 0;
+        transform: translateX(-16px);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateX(0);
     }
 }
 

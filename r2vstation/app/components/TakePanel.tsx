@@ -16,7 +16,7 @@ import type { ReactNode } from 'react';
 import type { ContextMenuItem, ContextMenuPosition } from '~/components/ContextMenu';
 import type { ApprovalItem, FinalizeOption, MonthlyBudget, RatingAxis, RatingValue, SessionKind, TakeItem } from '~/components/GenerateViewModels';
 import type { CardMode, SeekTarget } from '~/components/TakeCard';
-import type { FeedView, RatingFilter, TakeFilter } from '~/stores/takeFilter';
+import type { FeedView, RatingFilter, TakeDisplayMode, TakeFilter } from '~/stores/takeFilter';
 import type { IEntryListSelectionResult } from '~/utils/EntryListSelection';
 
 
@@ -109,11 +109,13 @@ interface TakePanelProps {
     /** ページ遷移なしでクイック素材加工モーダルを開く */
     onQuickMaterial?: (takeId: string, seconds: number) => void;
     /** 動画のいまの時刻のコマを切り出す (isChoosing なら置き場所を選んでから) */
-    onCaptureFrame: (takeId: string, seconds: number, isChoosing: boolean) => void;
+    onCaptureFrame: (takeId: string, seconds: number, isChoosing: boolean) => void | Promise<void>;
     /** 承認待ちの予約を投入する */
     onApprove: (takeId: string) => void | Promise<void>;
     /** 承認待ちか待ち行列の1件を取り消す */
-    onCancel: (takeId: string) => void;
+    onCancel: (takeId: string) => void | Promise<void>;
+    /** セッションが Vコンテのカットへ紐づいているとき、選んだテイクを直接カットへ当て込む */
+    onAssignToVCon?: (takeId: string) => void | Promise<void>;
 }
 
 
@@ -219,6 +221,8 @@ export function TakePanel(props: TakePanelProps) {
     const cardModes = useSignal<ReadonlyMap<string, CardMode>>(new Map());
     const seekTargets = useSignal<ReadonlyMap<string, SeekTarget>>(new Map());
     const singleImageCards = useSignal<ReadonlySet<string>>(new Set());
+    // グリッド表示で再生中のテイク ID (複数動画の同時音鳴りを防ぐため常に1本に制限する)
+    const gridPlayingId = useSignal<string | null>(null);
     // カードごとの画面に入っている割合 (0〜1) と、画面の上下1画面ぶんの近くにあるカード
     const visibleRatios = useSignal<ReadonlyMap<string, number>>(new Map());
     const nearCardIds = useSignal<ReadonlySet<string>>(new Set());
@@ -240,9 +244,10 @@ export function TakePanel(props: TakePanelProps) {
         sessionIdSignal.value = sessionId;
     }, [sessionId, sessionIdSignal]);
 
-    // 絞り込みは画面を移っても残すため、セッションごとにストアへ置く
+    // 絞り込みとグローバル表示モードは画面を移っても残すため、セッションごとにストアへ置く
     const filter = useComputed(() => takeFilters.value.get(sessionIdSignal.value) ?? DEFAULT_TAKE_FILTER);
     const view = filter.value.view;
+    const displayMode: TakeDisplayMode = filter.value.displayMode;
 
     // セッションで使ったモデルと件数 (絞り込みの選択肢。多い順)
     const modelCounts = useComputed(() => {
@@ -500,9 +505,13 @@ export function TakePanel(props: TakePanelProps) {
             } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();
                 move(event.key === 'ArrowLeft' ? -1 : 1, event.shiftKey, 'take');
+            } else if (event.code === 'Space' && view === 'grid' && kind === 'video' && takeId !== null && isOnButton === false) {
+                event.preventDefault();
+                gridPlayingId.value = gridPlayingId.value === takeId ? null : takeId;
             } else if (event.code === 'KeyT' && kind === 'video' && card !== undefined) {
                 event.preventDefault();
-                setCardMode(card.id, (cardModes.value.get(card.id) ?? 'tile') === 'tile' ? 'player' : 'tile');
+                const currentMode = cardModes.value.get(card.id) ?? displayMode;
+                setCardMode(card.id, currentMode === 'tile' ? 'player' : 'tile');
             } else if (kind === 'image' && event.key === 'Enter' && card !== undefined && isOnButton === false) {
                 event.preventDefault();
                 singleImageCards.value = new Set(singleImageCards.value).add(card.id);
@@ -528,40 +537,45 @@ export function TakePanel(props: TakePanelProps) {
         // 絞り込みで消えたカードの割合を残さない (disconnect は通知しないので、新しい observer が見えているカードを通知し直す)
         visibleRatios.value = new Map();
         nearCardIds.value = new Set();
-        if (scroller === null || view === 'grid') {
+        if (scroller === null) {
             return;
         }
-        const observer = new IntersectionObserver((entries) => {
-            const next = new Map(visibleRatios.peek());
-            for (const entry of entries) {
-                const cardId = (entry.target as HTMLElement).dataset.cardId ?? '';
-                if (entry.isIntersecting === true) {
-                    next.set(cardId, entry.intersectionRatio);
-                } else {
-                    next.delete(cardId);
+        const observer = view === 'flow'
+            ? new IntersectionObserver((entries) => {
+                const next = new Map(visibleRatios.peek());
+                for (const entry of entries) {
+                    const cardId = (entry.target as HTMLElement).dataset.cardId ?? '';
+                    if (entry.isIntersecting === true) {
+                        next.set(cardId, entry.intersectionRatio);
+                    } else {
+                        next.delete(cardId);
+                    }
                 }
-            }
-            visibleRatios.value = next;
-        }, { root: scroller, threshold: [0, 0.25, 0.5, 0.75, 1] });
-        // 画面に入る少し前からタイル画像を読み込み、入ったときに縮小画像からの切り替わりを見せない
+                visibleRatios.value = next;
+            }, { root: scroller, threshold: [0, 0.25, 0.5, 0.75, 1] })
+            : null;
+        // 画面に入る少し前からタイルや動画を読み込み、離れたカードは軽量サムネへ戻す (リスト・グリッド共通)
         const nearObserver = new IntersectionObserver((entries) => {
             const next = new Set(nearCardIds.peek());
             for (const entry of entries) {
-                const cardId = (entry.target as HTMLElement).dataset.cardId ?? '';
+                const el = entry.target as HTMLElement;
+                const id = el.dataset.cardId ?? el.dataset.gridTakeId ?? '';
+                if (id === '') continue;
                 if (entry.isIntersecting === true) {
-                    next.add(cardId);
+                    next.add(id);
                 } else {
-                    next.delete(cardId);
+                    next.delete(id);
                 }
             }
             nearCardIds.value = next;
-        }, { root: scroller, rootMargin: '100% 0px' });
-        for (const element of scroller.querySelectorAll('[data-card-id]')) {
-            observer.observe(element);
+        }, { root: scroller, rootMargin: '80% 0px' });
+        const selector = view === 'flow' ? '[data-card-id]' : '[data-grid-take-id]';
+        for (const element of scroller.querySelectorAll(selector)) {
+            observer?.observe(element);
             nearObserver.observe(element);
         }
         return () => {
-            observer.disconnect();
+            observer?.disconnect();
             nearObserver.disconnect();
         };
     }, [cardIdsKey, view, visibleRatios, nearCardIds]);
@@ -704,6 +718,13 @@ export function TakePanel(props: TakePanelProps) {
                 isDisabled: take.sentPrompt === null,
                 onAction: () => propsRef.current.onRestorePrompt(take.takeId),
             },
+            ...(propsRef.current.onAssignToVCon !== undefined && kind === 'video' ? [{
+                key: 'assign-vcon',
+                label: 'Vコンテの紐づけカットへ当て込む',
+                icon: 'solar:clapperboard-edit-linear',
+                isDisabled: take.status !== 'completed' || take.fileUrl === null,
+                onAction: () => { void propsRef.current.onAssignToVCon?.(take.takeId); },
+            }] : []),
             ...(propsRef.current.onQuickMaterial !== undefined ? [{
                 key: 'quick-material',
                 label: 'クイック素材加工 (背景除去・切り抜き)',
@@ -805,8 +826,33 @@ export function TakePanel(props: TakePanelProps) {
                         </DropdownSection>
                     </DropdownMenu>
                 </Dropdown>
+                {kind === 'video' && view === 'flow' && (
+                    <ButtonGroup size="sm" variant="flat" className="shrink-0">
+                        {([
+                            ['tile', 'タイルビュー (全件をタイル画像で俯瞰。押すと全件タイルに戻ります)', 'solar:gallery-wide-linear', 'タイル'],
+                            ['player', 'プレイヤービュー (動画プレイヤーで表示)', 'solar:play-circle-linear', 'プレイヤー'],
+                        ] as const).map(([key, tooltip, icon, label]) => (
+                            <Tooltip key={key} content={tooltip}>
+                                <Button
+                                    aria-label={label}
+                                    aria-pressed={displayMode === key}
+                                    color={displayMode === key ? 'primary' : 'default'}
+                                    startContent={<Icon icon={icon} width="16" />}
+                                    onPress={() => {
+                                        // グローバルモード切替時は個別展開していたカードも一斉にリセットする
+                                        cardModes.value = new Map();
+                                        seekTargets.value = new Map();
+                                        updateFilter({ displayMode: key });
+                                    }}
+                                >
+                                    {layout === 'desktop' ? label : null}
+                                </Button>
+                            </Tooltip>
+                        ))}
+                    </ButtonGroup>
+                )}
                 <ButtonGroup size="sm" variant="flat" className="shrink-0">
-                    {([['flow', '生成ごとの流れで見る', 'solar:list-linear'], ['grid', '縮小画像の格子で見る', 'solar:widget-4-linear']] as const).map(([key, label, icon]) => (
+                    {([['flow', 'リスト表示 (縦並び)', 'solar:list-linear'], ['grid', 'グリッド表示 (格子)', 'solar:widget-4-linear']] as const).map(([key, label, icon]) => (
                         <Tooltip key={key} content={label}>
                             <Button
                                 isIconOnly
@@ -847,7 +893,7 @@ export function TakePanel(props: TakePanelProps) {
                         focusTake={focusTake}
                         isCurrent={isCurrent}
                         selectedIds={selectedIds.value}
-                        mode={cardModes.value.get(card.id) ?? 'tile'}
+                        mode={cardModes.value.get(card.id) ?? displayMode}
                         seekTarget={seekTargets.value.get(card.id) ?? null}
                         isSingleImage={singleImageCards.value.has(card.id)}
                         isOnScreen={nearCardIds.value.has(card.id)}
@@ -908,22 +954,38 @@ export function TakePanel(props: TakePanelProps) {
             }}
         >
             {cards.value.length === 0 && <p className={styles['feed__empty']}>{emptyMessage}</p>}
-            {cards.value.flatMap(card => card.takes).map(take => (
-                <GridItem
-                    key={take.takeId}
-                    take={take}
-                    kind={kind}
-                    now={now.value}
-                    isSelected={selectedIds.value.has(take.takeId)}
-                    isCurrent={take.takeId === currentId.value}
-                    onClick={event => handleSelect(event, take.takeId, false)}
-                    // 2回押すと、流れの表示に戻ってそのカードを中央に出す
-                    onOpen={() => updateFilter({ view: 'flow' })}
-                    onOpenMenu={(position) => {
-                        menu.value = { takeId: take.takeId, position };
-                    }}
-                />
-            ))}
+            {cards.value.flatMap(card => card.takes).map((take) => {
+                const isGridPlaying = gridPlayingId.value === take.takeId;
+                return (
+                    <GridItem
+                        key={take.takeId}
+                        take={take}
+                        kind={kind}
+                        isPlaying={isGridPlaying}
+                        isOnScreen={nearCardIds.value.has(take.takeId)}
+                        now={now.value}
+                        isSelected={selectedIds.value.has(take.takeId)}
+                        isCurrent={take.takeId === currentId.value}
+                        onClick={(event) => {
+                            // Finder 型の選択のみ行い、クリックで勝手に音声付き動画が複数同時再生されないようにする
+                            handleSelect(event, take.takeId, false);
+                        }}
+                        onTogglePlay={() => {
+                            gridPlayingId.value = isGridPlaying === true ? null : take.takeId;
+                        }}
+                        // 2回押すと、流れの表示に戻ってそのカードを中央に出す
+                        onOpen={() => {
+                            gridPlayingId.value = null;
+                            updateFilter({ view: 'flow' });
+                        }}
+                        onRate={value => rate(take.takeId, 'video', value)}
+                        onToggleRejected={() => toggleRejected(take.takeId)}
+                        onOpenMenu={(position) => {
+                            menu.value = { takeId: take.takeId, position };
+                        }}
+                    />
+                );
+            })}
         </div>
     );
 
@@ -1027,20 +1089,27 @@ export function TakePanel(props: TakePanelProps) {
 interface GridItemProps {
     take: TakeItem;
     kind: SessionKind;
+    isPlaying: boolean;
+    isOnScreen: boolean;
     now: number;
     isSelected: boolean;
     isCurrent: boolean;
     onClick: (event: React.MouseEvent) => void;
+    onTogglePlay: () => void;
     onOpen: () => void;
+    onRate: (value: RatingValue) => void;
+    onToggleRejected: () => void;
     onOpenMenu: (position: ContextMenuPosition) => void;
 }
 
 /**
- * 格子の表示の1件 (番号付きの縮小画像。2回押すと流れの表示でそのカードを開く)
+ * 格子の表示の1件 (代表サムネイルで俯瞰し、再生ボタンまたは Space キーで同時に1本だけ消音再生できる)
  */
-function GridItem({ take, kind, now, isSelected, isCurrent, onClick, onOpen, onOpenMenu }: GridItemProps) {
+function GridItem({ take, kind, isPlaying, isOnScreen, now, isSelected, isCurrent, onClick, onTogglePlay, onOpen, onRate, onToggleRejected, onOpenMenu }: GridItemProps) {
     const longPressHandlers = useLongPress(onOpenMenu);
     const statusBadge = takeStatusBadge(take, now);
+    const isShowingVideo = kind === 'video' && isPlaying === true && isOnScreen === true && take.fileUrl !== null;
+    const imageSrc = take.thumbnailUrl;
     return (
         <div
             data-grid-take-id={take.takeId}
@@ -1064,8 +1133,77 @@ function GridItem({ take, kind, now, isSelected, isCurrent, onClick, onOpen, onO
             }}
             {...longPressHandlers}
         >
-            {take.thumbnailUrl !== null && <img src={take.thumbnailUrl} alt="" draggable={false} loading="lazy" className={styles['grid-item__image']} />}
+            {isShowingVideo === true ? (
+                <video
+                    src={take.fileUrl!}
+                    poster={take.thumbnailUrl ?? undefined}
+                    preload="metadata"
+                    controls
+                    autoPlay
+                    muted
+                    loop
+                    playsInline
+                    className={styles['grid-item__video']}
+                    onClick={(event) => event.stopPropagation()}
+                />
+            ) : imageSrc !== null ? (
+                <img
+                    src={imageSrc}
+                    alt=""
+                    draggable={false}
+                    loading="lazy"
+                    decoding="async"
+                    className={styles['grid-item__image']}
+                />
+            ) : null}
             <span className={styles['grid-item__number']}>{formatTakeName(take).replace('Take', '')}</span>
+            {take.status === 'completed' && (
+                <div className={styles['grid-item__quick']} onClick={(event) => event.stopPropagation()}>
+                    {kind === 'video' && take.fileUrl !== null && (
+                        <Tooltip content={isShowingVideo === true ? 'サムネイルへ戻す (Space)' : 'この場で消音再生 (Space)'}>
+                            <button
+                                type="button"
+                                className={[
+                                    styles['grid-item__quick-btn'],
+                                    isShowingVideo === true ? styles['grid-item__quick-btn--on'] : '',
+                                ].join(' ')}
+                                aria-label={isShowingVideo === true ? '再生を止める' : 'この場で再生'}
+                                onClick={onTogglePlay}
+                            >
+                                <Icon icon={isShowingVideo === true ? 'solar:stop-bold' : 'solar:play-bold'} width="13" />
+                            </button>
+                        </Tooltip>
+                    )}
+                    {([1, 2, 3] as const).map(value => (
+                        <Tooltip key={value} content={`評価 ★${value}`}>
+                            <button
+                                type="button"
+                                className={[
+                                    styles['grid-item__quick-btn'],
+                                    (take.ratings.video ?? 0) >= value ? styles['grid-item__quick-btn--on'] : '',
+                                ].join(' ')}
+                                aria-label={`評価 ${value}`}
+                                onClick={() => onRate(value)}
+                            >
+                                <Icon icon={(take.ratings.video ?? 0) >= value ? 'solar:star-bold' : 'solar:star-linear'} width="13" />
+                            </button>
+                        </Tooltip>
+                    ))}
+                    <Tooltip content={take.isRejected === true ? '不採用から戻す' : '不採用にする'}>
+                        <button
+                            type="button"
+                            className={[
+                                styles['grid-item__quick-btn'],
+                                take.isRejected === true ? styles['grid-item__quick-btn--danger'] : '',
+                            ].join(' ')}
+                            aria-label={take.isRejected === true ? '不採用から戻す' : '不採用にする'}
+                            onClick={onToggleRejected}
+                        >
+                            <Icon icon="solar:dislike-linear" width="13" />
+                        </button>
+                    </Tooltip>
+                </div>
+            )}
             {statusBadge !== null && (
                 <span className={styles['grid-item__status']}>
                     <Icon icon={statusBadge.icon} width="18" />

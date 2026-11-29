@@ -1,6 +1,6 @@
 import { Icon } from '@iconify-icon/react';
 import { useEffect } from 'react';
-import { useLocation, useNavigate, useRouteLoaderData } from 'react-router';
+import { Link, useLocation, useNavigate, useRouteLoaderData } from 'react-router';
 
 import { AppLogo } from '~/components/AppLogo';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
@@ -16,7 +16,7 @@ import type { RootLoaderData } from '~/.server/route-handlers';
 export const APP_FRAME_RAIL_PX = 80;
 
 /** 全体のナビゲーションの場所 */
-type FrameSection = 'vcon' | 'sessions' | 'materials' | 'projects' | 'library';
+type FrameSection = 'vcon' | 'sessions' | 'materials' | 'projects' | 'library' | 'approvals';
 
 interface NavEntry {
     key: FrameSection;
@@ -56,6 +56,9 @@ function projectIdOf(pathname: string): string | null {
  * @returns 全体のナビゲーションの場所
  */
 function sectionOf(pathname: string): FrameSection {
+    if (pathname.startsWith('/approvals')) {
+        return 'approvals';
+    }
     if (pathname.startsWith('/library')) {
         return 'library';
     }
@@ -98,6 +101,7 @@ export function AppFrame({ children }: { children: ReactNode }) {
     const navigate = useNavigate();
     const rootData = useRouteLoaderData<RootLoaderData>('root');
     const lastLocation = rootData?.lastLocation ?? null;
+    const pendingApprovalCount = rootData?.pendingApprovalCount ?? 0;
     const current = sectionOf(location.pathname);
     const routeProjectId = projectIdOf(location.pathname);
     const activeProjectId = routeProjectId ?? lastActiveProjectId.value ?? lastLocation?.projectID ?? null;
@@ -128,86 +132,106 @@ export function AppFrame({ children }: { children: ReactNode }) {
     }, [routeProjectId, current, location.pathname, location.search]);
 
     /**
-     * 指定したナビゲーションセクションへ遷移する
+     * 指定したナビゲーションセクションの遷移先 URL を返す
      *
      * @param section 移る先
+     * @returns 遷移先のパス
      */
-    const open = (section: FrameSection) => {
-        if (section === current && (section !== 'sessions' || routeProjectId === activeProjectId)) {
-            return;
+    const pathFor = (section: FrameSection): string => {
+        if (section === 'projects') {
+            return '/';
         }
-        // テイクの選択は replaceState で URL を変えるので、離れる直前の実際の URL を戻り先にする
+        if (section === 'library') {
+            return '/library';
+        }
+        if (section === 'approvals') {
+            return '/approvals';
+        }
+        if (activeProjectId === null) {
+            return '/';
+        }
+        const encodedProjectId = encodeURIComponent(activeProjectId);
+        if (section === 'vcon') {
+            return `/projects/${encodedProjectId}/vcon`;
+        }
+        if (section === 'materials') {
+            return `/projects/${encodedProjectId}/materials`;
+        }
+        const rememberedSessionPath = lastSessionPathByProject.value[activeProjectId];
+        return rememberedSessionPath ?? `/projects/${encodedProjectId}`;
+    };
+
+    /**
+     * セッション画面から別セクションへ離れる直前の実際の URL (replaceState 済み) を記憶する
+     */
+    const rememberCurrentSession = () => {
         if (current === 'sessions' && routeProjectId !== null) {
             lastSessionPathByProject.value = {
                 ...lastSessionPathByProject.peek(),
                 [routeProjectId]: window.location.pathname + window.location.search,
             };
         }
-
-        if (section === 'projects') {
-            navigate('/');
-            return;
-        }
-        if (section === 'library') {
-            navigate('/library');
-            return;
-        }
-        if (activeProjectId === null) {
-            navigate('/');
-            return;
-        }
-        const encodedProjectId = encodeURIComponent(activeProjectId);
-        if (section === 'vcon') {
-            navigate(`/projects/${encodedProjectId}/vcon`);
-            return;
-        }
-        if (section === 'materials') {
-            navigate(`/projects/${encodedProjectId}/materials`);
-            return;
-        }
-        const rememberedSessionPath = lastSessionPathByProject.peek()[activeProjectId];
-        navigate(rememberedSessionPath ?? `/projects/${encodedProjectId}`);
     };
 
     /**
-     * ナビゲーションボタンを描画する
+     * ナビゲーション項目を SPA リンクとして描画する (中クリックや右クリックで新規タブ展開も可能)
      *
      * @param section 項目定義
-     * @returns ボタン要素
+     * @returns リンク要素
      */
-    const renderItem = (section: NavEntry) => (
-        <button
-            key={section.key}
-            type="button"
-            className={[styles['app-frame__item'], section.key === current ? styles['app-frame__item--active'] : ''].join(' ')}
-            aria-current={section.key === current ? 'page' : undefined}
-            onClick={() => open(section.key)}
-        >
-            <Icon icon={section.icon} width="22" />
-            <span className={styles['app-frame__label']}>{section.label}</span>
-        </button>
-    );
+    const renderItem = (section: NavEntry) => {
+        const to = pathFor(section.key);
+        const isCurrentSection = section.key === current && (section.key !== 'sessions' || routeProjectId === activeProjectId);
+        return (
+            <Link
+                key={section.key}
+                to={to}
+                viewTransition
+                className={[styles['app-frame__item'], section.key === current ? styles['app-frame__item--active'] : ''].join(' ')}
+                aria-current={section.key === current ? 'page' : undefined}
+                onClick={(event) => {
+                    // 通常左クリックで同じセクションを押したときだけ重複遷移を止める (修飾キーや中クリックは新規タブを許可)
+                    if (isCurrentSection === true && event.metaKey === false && event.ctrlKey === false && event.shiftKey === false && event.altKey === false) {
+                        event.preventDefault();
+                        return;
+                    }
+                    rememberCurrentSession();
+                }}
+            >
+                <Icon icon={section.icon} width="22" />
+                <span className={styles['app-frame__label']}>{section.label}</span>
+            </Link>
+        );
+    };
 
     const mobileSections: NavEntry[] = activeProjectId !== null
-        ? [...PROJECT_SECTIONS, { key: 'library', label: 'ライブラリ', icon: 'solar:library-linear' }]
+        ? [...PROJECT_SECTIONS, ...GLOBAL_SECTIONS]
         : GLOBAL_SECTIONS;
 
     const isTabsShown = isDesktop === false && isInSession(location.pathname) === false;
+    const brandSection: FrameSection = activeProjectId !== null ? 'vcon' : 'projects';
 
     // PC とスマホで画面の部分は同じ位置に置き、幅が境目をまたいでも作り直さない (保存待ちの入力を失わないため)
     return (
         <div className={isDesktop === true ? styles['app-frame'] : styles['app-frame-mobile']}>
             {isDesktop === true && (
                 <nav className={styles['app-frame__rail']} aria-label="R2VStation のナビゲーション">
-                    <button
-                        type="button"
+                    <Link
+                        to={pathFor(brandSection)}
+                        viewTransition
                         className={styles['app-frame__brand']}
                         aria-label={activeProjectId !== null ? '現在の作品の Vコンテへ' : '作品の一覧へ'}
-                        onClick={() => open(activeProjectId !== null ? 'vcon' : 'projects')}
+                        onClick={(event) => {
+                            if (brandSection === current && event.metaKey === false && event.ctrlKey === false && event.shiftKey === false && event.altKey === false) {
+                                event.preventDefault();
+                                return;
+                            }
+                            rememberCurrentSession();
+                        }}
                     >
                         <AppLogo size={34} />
                         <span className={styles['app-frame__brand-name']}>R2VStation</span>
-                    </button>
+                    </Link>
                     {activeProjectId !== null && (
                         <>
                             <div className={styles['app-frame__group']}>
@@ -218,6 +242,24 @@ export function AppFrame({ children }: { children: ReactNode }) {
                     )}
                     <div className={styles['app-frame__group']}>
                         {GLOBAL_SECTIONS.map(renderItem)}
+                        {pendingApprovalCount > 0 && (
+                            <Link
+                                to="/approvals"
+                                viewTransition
+                                className={[styles['app-frame__item'], current === 'approvals' ? styles['app-frame__item--active'] : ''].join(' ')}
+                                aria-current={current === 'approvals' ? 'page' : undefined}
+                                aria-label={`承認待ち (${pendingApprovalCount} 件)`}
+                                onClick={rememberCurrentSession}
+                            >
+                                <span className="relative inline-flex">
+                                    <Icon icon="solar:checklist-minimalistic-linear" width="22" />
+                                    <span className="absolute -right-2 -top-1.5 min-w-[16px] rounded-full bg-warning px-1 text-center text-[10px] font-bold leading-4 text-black tabular-nums">
+                                        {pendingApprovalCount}
+                                    </span>
+                                </span>
+                                <span className={styles['app-frame__label']}>承認待ち</span>
+                            </Link>
+                        )}
                     </div>
                 </nav>
             )}

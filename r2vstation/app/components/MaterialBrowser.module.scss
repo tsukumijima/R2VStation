@@ -4,10 +4,9 @@
     flex: 1 1 auto;
     min-height: 0;
 
-    // フォルダの木は高さの上限を決め、残りを素材の一覧に渡す
+    // フォルダの木はドラッグで高さを変えられ、残りを素材の一覧に渡す
     &__tree {
-        flex: 0 1 auto;
-        max-height: 40%;
+        flex-shrink: 0;
         padding: 6px;
         overflow-y: auto;
         border-bottom: 1px solid rgb(var(--color-border));

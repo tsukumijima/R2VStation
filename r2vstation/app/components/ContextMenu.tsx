@@ -1,5 +1,6 @@
 import { Dropdown, DropdownItem, DropdownMenu, DropdownTrigger } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
+import { useRef } from 'react';
 
 
 /** 右クリック・長押し・縦三点のメニューの1項目 */
@@ -37,12 +38,21 @@ interface ContextMenuProps {
  * HeroUI の Dropdown は起点の要素が要るので、開く座標に大きさのない起点を置く。
  */
 export function ContextMenu({ position, items, ariaLabel, onClose }: ContextMenuProps) {
-    if (position === null) {
+    const lastPositionRef = useRef<ContextMenuPosition>({ x: 0, y: 0 });
+    const lastItemsRef = useRef<ContextMenuItem[]>([]);
+    if (position !== null) {
+        lastPositionRef.current = position;
+        lastItemsRef.current = items;
+    }
+    const anchor = position ?? lastPositionRef.current;
+    const renderItems = position !== null ? items : lastItemsRef.current;
+
+    if (position === null && renderItems.length === 0) {
         return null;
     }
     return (
         <Dropdown
-            isOpen={true}
+            isOpen={position !== null}
             placement="bottom-start"
             onOpenChange={(isOpen) => {
                 if (isOpen === false) {
@@ -51,17 +61,17 @@ export function ContextMenu({ position, items, ariaLabel, onClose }: ContextMenu
             }}
         >
             <DropdownTrigger>
-                <span aria-hidden="true" style={{ position: 'fixed', left: position.x, top: position.y, width: 1, height: 1 }} />
+                <span aria-hidden="true" style={{ position: 'fixed', left: anchor.x, top: anchor.y, width: 1, height: 1, pointerEvents: 'none' }} />
             </DropdownTrigger>
             <DropdownMenu
                 aria-label={ariaLabel}
-                disabledKeys={items.filter(item => item.isDisabled === true).map(item => item.key)}
+                disabledKeys={renderItems.filter(item => item.isDisabled === true).map(item => item.key)}
                 onAction={(key) => {
-                    items.find(item => item.key === key)?.onAction();
+                    renderItems.find(item => item.key === key)?.onAction();
                     onClose();
                 }}
             >
-                {items.map(item => (
+                {renderItems.map(item => (
                     <DropdownItem
                         key={item.key}
                         className={item.isDanger === true ? 'text-danger' : undefined}

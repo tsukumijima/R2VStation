@@ -56,6 +56,8 @@ interface ReferencePanelProps {
     limits: ReferenceLimits;
     /** 'grid' は PC の格子 (2行ぶんの高さ)、'row' はスマホの横スクロールの1行 */
     layout: 'grid' | 'row';
+    /** PC 格子モードのカスタム高さ (px)。ドラッグリサイズで調整可能 */
+    heightPx?: number;
     /** 並べ替えた後の refId の並びを通知する */
     onReorder: (refIds: string[]) => void;
     /** 選んだファイルや落としたファイルをアップロードする (保存先の種類の選択は呼び出し側) */
@@ -84,6 +86,7 @@ export function ReferencePanel({
     references,
     limits,
     layout,
+    heightPx,
     onReorder,
     onUploadFiles,
     onPickFromFolder,
@@ -98,8 +101,10 @@ export function ReferencePanel({
     const menu = useSignal<{ refId: string; position: ContextMenuPosition } | null>(null);
     const descriptionTarget = useSignal<ReferenceItem | null>(null);
     const descriptionDraft = useSignal('');
+    const lightboxRefId = useSignal<string | null>(null);
     const isDropTarget = useSignal(false);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const lightboxVideoRef = useRef<HTMLVideoElement | null>(null);
 
     useEffect(() => {
         orderedReferences.value = references;
@@ -159,6 +164,57 @@ export function ReferencePanel({
     };
 
     const menuReference = menu.value === null ? undefined : references.find(reference => reference.refId === menu.value?.refId);
+    const previewableReferences = orderedReferences.value.filter(reference => reference.isMissing !== true);
+    const lightboxIndex = lightboxRefId.value === null ? -1 : previewableReferences.findIndex(reference => reference.refId === lightboxRefId.value);
+    const lightboxReference = lightboxIndex >= 0 ? previewableReferences[lightboxIndex] : undefined;
+    const prevLightboxRef = lightboxIndex > 0 ? previewableReferences[lightboxIndex - 1] : null;
+    const nextLightboxRef = lightboxIndex >= 0 && lightboxIndex < previewableReferences.length - 1
+        ? previewableReferences[lightboxIndex + 1]
+        : null;
+    const lightboxLabel = lightboxReference !== undefined ? labels.value.get(lightboxReference.refId) ?? '' : '';
+
+    // ライトボックス表示中は左右キーで前後の参照へ切り替えられるようにする
+    const isLightboxOpen = lightboxReference !== undefined;
+    const lightboxNavRef = useRef({
+        goPrev: () => { if (prevLightboxRef !== null) lightboxRefId.value = prevLightboxRef.refId; },
+        goNext: () => { if (nextLightboxRef !== null) lightboxRefId.value = nextLightboxRef.refId; },
+    });
+    lightboxNavRef.current = {
+        goPrev: () => { if (prevLightboxRef !== null) lightboxRefId.value = prevLightboxRef.refId; },
+        goNext: () => { if (nextLightboxRef !== null) lightboxRefId.value = nextLightboxRef.refId; },
+    };
+    useEffect(() => {
+        if (isLightboxOpen === false) {
+            return;
+        }
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select') !== null) {
+                return;
+            }
+            if (event.key === 'ArrowLeft') {
+                event.preventDefault();
+                lightboxNavRef.current.goPrev();
+            } else if (event.key === 'ArrowRight') {
+                event.preventDefault();
+                lightboxNavRef.current.goNext();
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [isLightboxOpen]);
+
+    /**
+     * ライトボックス内の動画を相対秒数だけシークする
+     *
+     * @param deltaSec 移動する秒数 (-5 や +5)
+     */
+    const seekLightboxVideo = (deltaSec: number) => {
+        const video = lightboxVideoRef.current;
+        if (video === null || Number.isFinite(video.duration) === false) {
+            return;
+        }
+        video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + deltaSec));
+    };
 
     return (
         <div
@@ -191,7 +247,7 @@ export function ReferencePanel({
                     <span>このモードでは参照を使いません。プロンプトの文だけから作ります。</span>
                 </div>
             ) : (
-                <div className={`${styles['reference-panel__items']} scrollbar-thin`}>
+                <div className={`${styles['reference-panel__items']} scrollbar-thin`} style={layout === 'grid' && heightPx !== undefined ? { height: heightPx } : undefined}>
                     {/* 参照が多くて欄がスクロールしても押せるように、追加は格子の先頭に置く */}
                     {usesReferences === true && (
                         <Dropdown placement="bottom-start">
@@ -239,7 +295,11 @@ export function ReferencePanel({
                                     key={reference.refId}
                                     reference={reference}
                                     label={labels.value.get(reference.refId) ?? ''}
-                                    onInsert={() => onInsertIntoPrompt(reference.refId)}
+                                    onPreview={() => {
+                                        if (reference.isMissing !== true) {
+                                            lightboxRefId.value = reference.refId;
+                                        }
+                                    }}
                                     onToggleIncludeAudio={onToggleIncludeAudio !== undefined
                                         ? () => onToggleIncludeAudio(reference.refId, reference.includeAudio === false)
                                         : undefined}
@@ -291,6 +351,14 @@ export function ReferencePanel({
                     menu.value = null;
                 }}
                 items={menuReference === undefined ? [] : [
+                    ...(menuReference.isMissing !== true ? [{
+                        key: 'preview',
+                        label: menuReference.kind === 'image' ? '拡大して見る' : 'その場で再生して確認',
+                        icon: menuReference.kind === 'image' ? 'solar:magnifer-zoom-in-linear' : 'solar:play-circle-linear',
+                        onAction: () => {
+                            lightboxRefId.value = menuReference.refId;
+                        },
+                    }] : []),
                     { key: 'insert', label: 'プロンプトに挿入', icon: 'solar:arrow-to-down-left-linear', onAction: () => onInsertIntoPrompt(menuReference.refId) },
                     ...(menuReference.kind === 'video' && onToggleIncludeAudio !== undefined ? [{
                         key: 'toggle-audio',
@@ -340,6 +408,141 @@ export function ReferencePanel({
                     </ModalFooter>
                 </ModalContent>
             </Modal>
+
+            <Modal
+                isOpen={lightboxReference !== undefined}
+                onOpenChange={(isOpen) => {
+                    if (isOpen === false) {
+                        lightboxRefId.value = null;
+                    }
+                }}
+                size="4xl"
+                backdrop="blur"
+                classNames={{ base: styles['reference-lightbox'] }}
+            >
+                <ModalContent>
+                    {lightboxReference !== undefined && (
+                        <>
+                            <ModalHeader className="flex items-center gap-2 pr-10">
+                                <Icon icon={REFERENCE_KIND_ICONS[lightboxReference.kind]} width="20" className="shrink-0 text-primary" />
+                                <span className={styles['reference-lightbox__badge']}>{lightboxLabel}</span>
+                                <span className="truncate text-sm font-bold">{lightboxReference.name}</span>
+                                {lightboxReference.durationSec !== undefined && lightboxReference.durationSec !== null && (
+                                    <span className="shrink-0 text-xs text-app-placeholder tabular-nums">{lightboxReference.durationSec.toFixed(1)}s</span>
+                                )}
+                            </ModalHeader>
+                            <ModalBody className={styles['reference-lightbox__body']}>
+                                <div className={styles['reference-lightbox__stage']}>
+                                    {lightboxReference.kind === 'image' && (lightboxReference.previewUrl ?? lightboxReference.thumbnailUrl) !== null && (
+                                        <img
+                                            src={lightboxReference.previewUrl ?? lightboxReference.thumbnailUrl ?? ''}
+                                            alt={lightboxReference.name}
+                                            className={styles['reference-lightbox__media']}
+                                        />
+                                    )}
+                                    {lightboxReference.kind === 'video' && lightboxReference.previewUrl !== null && lightboxReference.previewUrl !== undefined && (
+                                        <video
+                                            ref={lightboxVideoRef}
+                                            key={lightboxReference.previewUrl}
+                                            src={lightboxReference.previewUrl}
+                                            poster={lightboxReference.thumbnailUrl ?? undefined}
+                                            controls
+                                            autoPlay
+                                            loop
+                                            playsInline
+                                            className={styles['reference-lightbox__media']}
+                                        />
+                                    )}
+                                    {lightboxReference.kind === 'audio' && lightboxReference.previewUrl !== null && lightboxReference.previewUrl !== undefined && (
+                                        <div className={styles['reference-lightbox__audio']}>
+                                            <Icon icon="solar:soundwave-linear" width="48" className="text-primary" />
+                                            <audio src={lightboxReference.previewUrl} controls autoPlay className="w-full max-w-md" />
+                                        </div>
+                                    )}
+                                </div>
+                                {lightboxReference.description !== undefined && lightboxReference.description !== '' && (
+                                    <p className="text-xs leading-[1.6] text-app-light">{lightboxReference.description}</p>
+                                )}
+                            </ModalBody>
+                            <ModalFooter className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    {previewableReferences.length > 1 && (
+                                        <div className="flex items-center gap-1">
+                                            <Tooltip content="前の参照 (←)">
+                                                <Button
+                                                    size="sm"
+                                                    variant="flat"
+                                                    isIconOnly
+                                                    isDisabled={prevLightboxRef === null}
+                                                    aria-label="前の参照"
+                                                    onPress={() => {
+                                                        if (prevLightboxRef !== null) lightboxRefId.value = prevLightboxRef.refId;
+                                                    }}
+                                                >
+                                                    <Icon icon="solar:alt-arrow-left-linear" width="16" />
+                                                </Button>
+                                            </Tooltip>
+                                            <span className="px-1 text-xs text-app-placeholder tabular-nums">
+                                                {lightboxIndex + 1} / {previewableReferences.length}
+                                            </span>
+                                            <Tooltip content="次の参照 (→)">
+                                                <Button
+                                                    size="sm"
+                                                    variant="flat"
+                                                    isIconOnly
+                                                    isDisabled={nextLightboxRef === null}
+                                                    aria-label="次の参照"
+                                                    onPress={() => {
+                                                        if (nextLightboxRef !== null) lightboxRefId.value = nextLightboxRef.refId;
+                                                    }}
+                                                >
+                                                    <Icon icon="solar:alt-arrow-right-linear" width="16" />
+                                                </Button>
+                                            </Tooltip>
+                                        </div>
+                                    )}
+                                    {lightboxReference.kind === 'video' && (
+                                        <>
+                                            <Button size="sm" variant="flat" startContent={<Icon icon="solar:rewind-5-seconds-back-linear" width="16" />} onPress={() => seekLightboxVideo(-5)}>
+                                                5秒戻す
+                                            </Button>
+                                            <Button size="sm" variant="flat" startContent={<Icon icon="solar:rewind-5-seconds-forward-linear" width="16" />} onPress={() => seekLightboxVideo(5)}>
+                                                5秒進む
+                                            </Button>
+                                        </>
+                                    )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <Button
+                                        size="sm"
+                                        variant="flat"
+                                        color="primary"
+                                        startContent={<Icon icon="solar:arrow-to-down-left-linear" width="16" />}
+                                        onPress={() => {
+                                            onInsertIntoPrompt(lightboxReference.refId);
+                                            lightboxRefId.value = null;
+                                        }}
+                                    >
+                                        プロンプトに挿入
+                                    </Button>
+                                    <Button
+                                        size="sm"
+                                        variant="flat"
+                                        startContent={<Icon icon="solar:gallery-wide-linear" width="16" />}
+                                        onPress={() => {
+                                            const id = lightboxReference.refId;
+                                            lightboxRefId.value = null;
+                                            onOpenInMaterials(id);
+                                        }}
+                                    >
+                                        素材で開く
+                                    </Button>
+                                </div>
+                            </ModalFooter>
+                        </>
+                    )}
+                </ModalContent>
+            </Modal>
         </div>
     );
 }
@@ -348,16 +551,16 @@ export function ReferencePanel({
 interface ReferenceTileProps {
     reference: ReferenceItem;
     label: string;
-    onInsert: () => void;
+    onPreview: () => void;
     onToggleIncludeAudio?: () => void;
     onOpenMenu: (position: ContextMenuPosition) => void;
 }
 
 
 /**
- * 参照欄の1件 (サムネイルと番号)。ドラッグで並べ替え、押すとプロンプトへ挿入する
+ * 参照欄の1件 (サムネイルと番号)。ドラッグで並べ替え、押すとその場で拡大・再生する
  */
-function ReferenceTile({ reference, label, onInsert, onToggleIncludeAudio, onOpenMenu }: ReferenceTileProps) {
+function ReferenceTile({ reference, label, onPreview, onToggleIncludeAudio, onOpenMenu }: ReferenceTileProps) {
     const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: reference.refId });
     const lastTouchAt = useRef(0);
 
@@ -368,8 +571,8 @@ function ReferenceTile({ reference, label, onInsert, onToggleIncludeAudio, onOpe
             style={{ transform: CSS.Transform.toString(transform), transition }}
             {...attributes}
             {...listeners}
-            aria-label={`${label} ${reference.name}`}
-            onClick={onInsert}
+            aria-label={`${label} ${reference.name} (クリックで拡大・再生)`}
+            onClick={onPreview}
             onPointerDown={(event) => {
                 if (event.pointerType === 'touch') {
                     lastTouchAt.current = Date.now();

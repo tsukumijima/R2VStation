@@ -26,7 +26,7 @@ import { computeReferenceLabels, expandPromptDoc, findReferenceByIdentity } from
 
 import styles from './PromptEditor.module.scss';
 
-import type { Ref } from 'react';
+import type { ReactNode, Ref } from 'react';
 import type { ContextMenuPosition } from '~/components/ContextMenu';
 import type { BlockInline, PromptBlockItem, PromptDoc, ReferenceItem } from '~/components/GenerateViewModels';
 import type { PromptEditorContext, ReferenceSuggestionState } from '~/components/PromptEditorExtensions';
@@ -62,6 +62,8 @@ interface PromptEditorProps {
     onNotify: (level: 'success' | 'warning' | 'error' | 'info', text: string) => void;
     /** 参照欄からの挿入などに使う操作の口 */
     editorHandleRef?: Ref<PromptEditorHandle>;
+    /** フッターの「定型文を挿入」の隣に並べる追加操作 (履歴復元など) */
+    footerActions?: ReactNode;
 }
 
 
@@ -83,6 +85,7 @@ export function PromptEditor({
     onUpdateBlock,
     onNotify,
     editorHandleRef,
+    footerActions,
 }: PromptEditorProps) {
     const referencesSignal = useSignal(references);
     const blocksSignal = useSignal(blocks);
@@ -290,6 +293,7 @@ export function PromptEditor({
                         )}
                     </DropdownMenu>
                 </Dropdown>
+                {footerActions !== undefined && <div className="flex min-w-0 items-center gap-1">{footerActions}</div>}
                 <Tooltip content="送信時の文字数 (チップを「@Image 1」に、定型文ブロックを中身に展開した後)" placement="top-end">
                     <span className={[styles['prompt-editor__count'], isOverLimit === true ? styles['prompt-editor__count--over'] : ''].join(' ')}>
                         {charCount.value.toLocaleString('ja-JP')}{maxChars !== null && `/${maxChars.toLocaleString('ja-JP')}`}

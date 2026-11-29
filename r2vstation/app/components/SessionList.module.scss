@@ -84,7 +84,9 @@
         padding: 7px 34px 7px 10px;
         border-left: 3px solid transparent;
         border-radius: 6px;
+        color: inherit;
         text-align: left;
+        text-decoration: none;
         transition: background-color 0.15s;
 
         &:hover {
@@ -116,16 +118,17 @@
         color: rgb(var(--text-placeholder));
     }
 
-    // 日時・テイク数・生成中の印を1行に保ち、狭い列では末尾から隠す
+    // 日時・テイク数・生成中の印を1行に保ち、狭い列でも切れないようコンパクトに収める
     &__item-meta {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
         overflow: hidden;
         color: rgb(var(--text-placeholder));
-        font-size: 12px;
-        line-height: 1.5;
+        font-size: 11px;
+        line-height: 1.45;
         white-space: nowrap;
+        font-variant-numeric: tabular-nums;
 
         > * {
             flex-shrink: 0;
@@ -151,5 +154,25 @@
         justify-content: flex-start;
         height: 36px;
         color: rgb(var(--text-light));
+    }
+
+    &__nav-link {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        height: 36px;
+        padding: 0 10px;
+        border-radius: 8px;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        font-weight: 600;
+        text-decoration: none;
+        transition: background-color 0.15s ease, color 0.15s ease;
+
+        &:hover {
+            background: rgb(var(--background-light-hover) / 0.65);
+            color: rgb(var(--text-normal));
+        }
     }
 }
