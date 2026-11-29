@@ -58,7 +58,7 @@ export function ProjectsScreen() {
             return;
         }
         newName.value = '';
-        void showSnackbar('success', `作品「${result.result.name}」を作り、7つのフォルダを用意しました。`);
+        void showSnackbar('success', `作品「${result.result.name}」を作り、6つのフォルダを用意しました。`);
         navigate(`/projects/${result.result.id}`);
     });
 
@@ -131,7 +131,7 @@ export function ProjectsScreen() {
                             作品を作る
                         </Button>
                     </form>
-                    <p className="mt-1 text-xs leading-[1.6] text-app-placeholder">フォルダは「年月_名前」で作り、7つの標準フォルダを用意します。</p>
+                    <p className="mt-1 text-xs leading-[1.6] text-app-placeholder">フォルダは「年月_名前」で作り、6つの標準フォルダを用意します。</p>
 
                     <ul className="mt-4 flex flex-col gap-2">
                         {projects.length === 0 && (
@@ -139,7 +139,7 @@ export function ProjectsScreen() {
                                 {/* 作品として開けるフォルダがあるときだけ、そちらの道も案内する */}
                                 {data.candidates.length > 0
                                     ? 'まだ作品がありません。上で名前を付けて作るか、下の既存のフォルダを作品として開けます。'
-                                    : 'まだ作品がありません。上で名前を付けて作ると、7つの標準フォルダを用意して開きます。'}
+                                    : 'まだ作品がありません。上で名前を付けて作ると、6つの標準フォルダを用意して開きます。'}
                             </li>
                         )}
                         {projects.map(project => (
