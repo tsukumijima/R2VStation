@@ -329,7 +329,7 @@ export function createMcpServer(operations: Operations): McpServer {
     });
 
     server.registerTool('view_media', {
-        description: `画像を MCP の画像として返します (1回4件まで、縦横1600ピクセル以内の JPEG)。take は動画テイクならタイル画像 (コマを左上から右へ、行ごとに並べたもの) と各コマの動画内の秒 (frameTimes)、画像テイクなら画像そのもの。file は作品か Library の画像 (${pathNote})。material-job は素材ツールの保存前の結果画像 (file 省略時は確認用の画像か主な結果)。透過部分は灰色で表示します。1件の失敗は error として返し、ほかの件は表示します。`,
+        description: `画像を MCP の画像として返します (1回4件まで、縦横1600ピクセル以内の JPEG)。take は動画テイクならタイル画像 (フレームを左上から右へ、行ごとに並べたもの) と各フレームの動画内の秒 (frameTimes)、画像テイクなら画像そのもの。file は作品か Library の画像 (${pathNote})。material-job は素材ツールの保存前の結果画像 (file 省略時は確認用の画像か主な結果)。透過部分は灰色で表示します。1件の失敗は error として返し、ほかの件は表示します。`,
         inputSchema: {
             projectID: sessionInput.projectID,
             items: z.array(z.discriminatedUnion('kind', [
@@ -370,7 +370,7 @@ export function createMcpServer(operations: Operations): McpServer {
     });
 
     server.registerTool('extract_frame', {
-        description: `動画の指定時刻のコマを元の解像度の PNG で切り出して保存します。source は生成テイク (kind: take) か作品内の動画ファイル (kind: video、${pathNote})。destination は作品の 02_Reference/<種類> ({ projectID, kind: Location・Look・Motion・Other }) か、ライブラリのキャラクター ({ character, kind: Capture・Face・Outfit・Sheet・Look }、テイクのときだけ) です。`,
+        description: `動画の指定時刻のフレームを元の解像度の PNG で切り出して保存します。source は生成テイク (kind: take) か作品内の動画ファイル (kind: video、${pathNote})。destination は作品の 02_Reference/<種類> ({ projectID, kind: Location・Look・Motion・Other }) か、ライブラリのキャラクター ({ character, kind: Capture・Face・Outfit・Sheet・Look }、テイクのときだけ) です。`,
         inputSchema: {
             projectID: sessionInput.projectID,
             source: z.discriminatedUnion('kind', [
@@ -384,12 +384,12 @@ export function createMcpServer(operations: Operations): McpServer {
         // 生成テイクは身元を照合して切り出し、作品内の動画は Vコンテと同じ切り出しで作品の参照フォルダへ保存する
         if (source.kind === 'take') rootPath = (await operations.captureFrame(projectID, source.sessionID, source.takeID, seconds, destination)).path;
         else {
-            if (!('projectID' in destination) || destination.projectID !== projectID) throw new Error('作品内の動画のコマは、同じ作品の 02_Reference にだけ保存できます。destination に { projectID, kind } を指定してください。');
+            if (!('projectID' in destination) || destination.projectID !== projectID) throw new Error('作品内の動画のフレームは、同じ作品の 02_Reference にだけ保存できます。destination に { projectID, kind } を指定してください。');
             const { projectPath } = await operations.resolveProjectPath(projectID, source.path);
             if (!projectPath) throw new Error('作品フォルダ内の動画を指定してください。');
             rootPath = (await operations.vcon.captureVideoFrame(projectID, projectPath, seconds, destination.kind)).path;
         }
-        return textResult({ message: 'このコマを画像として保存しました。', ...await pathsOf(projectID, rootPath), name: rootPath.split('/').at(-1) });
+        return textResult({ message: 'このフレームを画像として保存しました。', ...await pathsOf(projectID, rootPath), name: rootPath.split('/').at(-1) });
     });
 
     // ---- Vコンテ ----

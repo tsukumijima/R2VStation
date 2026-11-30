@@ -544,7 +544,7 @@ export class Operations {
 
     /** 作品を開き、手動操作に追随してから情報を返す。
      * @param projectID 作品 ID
-     * @param options 読み出しオプション (タイルコマ情報が必要ない画面では省略して高速化する)
+     * @param options 読み出しオプション (タイルのフレーム情報が必要ない画面では省略して高速化する)
      * @returns 作品とセッション一覧
      */
     async openProject(projectID: string, options: { includeTileMetadata?: boolean } = {}): Promise<{ project: ProjectEntry; sessions: SessionView[] }> {
@@ -574,10 +574,10 @@ export class Operations {
     }
 
     /** テイクを確認する画像を、縦横1600ピクセル以内の JPEG に縮小して読み込む。
-     * 動画のテイクはタイル画像とそのコマの時刻を、画像のテイクは画像そのものを返す。
-     * @param session 読み込み済みのセッション (タイルのコマ情報を含む)
+     * 動画のテイクはタイル画像とそのフレームの時刻を、画像のテイクは画像そのものを返す。
+     * @param session 読み込み済みのセッション (タイルのフレーム情報を含む)
      * @param takeID テイク ID
-     * @returns 画像の種類、JPEG のバイト列、タイルの各コマの時刻 (秒)
+     * @returns 画像の種類、JPEG のバイト列、タイルの各フレームの時刻 (秒)
      */
     async readTakePreview(session: SessionView, takeID: string): Promise<{ source: 'tile' | 'image'; data: Buffer; frameTimes?: number[] }> {
         const take = session.takes.find((entry) => entry.id === z.string().uuid().parse(takeID));
@@ -599,7 +599,7 @@ export class Operations {
      */
     async readImagePreview(rootPath: string): Promise<Buffer> {
         const filePath = await resolveInside(this.config.projectsRoot, rootPath);
-        if (this.mediaKind(filePath) !== 'image') throw new Error('画像のファイルを指定してください。動画は extract_frame でコマを画像にしてから確認してください。');
+        if (this.mediaKind(filePath) !== 'image') throw new Error('画像のファイルを指定してください。動画は extract_frame でフレームを画像にしてから確認してください。');
         return this.media.read(filePath, () => previewJpeg(filePath));
     }
 
@@ -1120,7 +1120,7 @@ export class Operations {
      * @param moves 移動元と移動先
      */
     private async moveFiles(moves: { source: string; target: string; identity: FileIdentity }[]): Promise<void> {
-        // タイルにコマ情報があれば、同じ移動と取り消しの対象に含める
+        // タイルにフレーム情報があれば、同じ移動と取り消しの対象に含める
         for (const move of [...moves]) {
             if (!move.source.endsWith('_tile.jpg') || !await readTileMetadata(move.source)) continue;
             const source = tileMetadataPath(move.source);
@@ -1165,7 +1165,7 @@ export class Operations {
         return { path: this.relative(filePath), name: path.basename(filePath), identity: await identify(filePath), kind, description: '', duration };
     }
 
-    /** 参照のアップロードとコマの切り出しで共通の保存先を解決する。
+    /** 参照のアップロードとフレームの切り出しで共通の保存先を解決する。
      * @param destination 作品 ID と種類、またはキャラクター名と種類
      * @returns 保存先の絶対パス
      */
@@ -1351,7 +1351,7 @@ export class Operations {
     /** 正本から表示用の採否と配信パスを求める。
      * @param entry セッションとパス
      * @param referenceSearch 同じ作品の読み出しで共有する参照の索引
-     * @param includeTileMetadata タイル画像のコマ情報を読み込むか
+     * @param includeTileMetadata タイル画像のフレーム情報を読み込むか
      * @returns loader で返すセッション
      */
     private async sessionView(entry: SessionEntry, referenceSearch: ReferenceSearch = { paths: new Map() }, includeTileMetadata = true): Promise<SessionView> {

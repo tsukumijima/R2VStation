@@ -286,7 +286,7 @@ export class FileSync {
                                 if (oldTile !== newTile) {
                                     const metadata = await readTileMetadata(oldTile);
                                     await assertAbsent(newTile);
-                                    // 手動の改名や移動でも、コマ情報を画像と同じフォルダへ移す
+                                    // 手動の改名や移動でも、フレーム情報を画像と同じフォルダへ移す
                                     if (metadata) await assertAbsent(tileMetadataPath(newTile));
                                     await rename(oldTile, newTile);
                                     if (metadata) await rename(tileMetadataPath(oldTile), tileMetadataPath(newTile));

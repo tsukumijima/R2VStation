@@ -797,7 +797,7 @@ export class VConStudio {
         return { updatedCutIds, firstCutId: updatedCutIds[0] };
     }
 
-    /** 作品内の動画ファイルから指定時刻の1コマを原寸 PNG として参照フォルダへ切り出す。
+    /** 作品内の動画ファイルから指定時刻の1フレームを原寸 PNG として参照フォルダへ切り出す。
      * @param projectID 作品 ID
      * @param relativePath 作品フォルダからの相対パス
      * @param seconds 切り出す時刻 (秒)
@@ -824,7 +824,7 @@ export class VConStudio {
             '-v', 'error', '-nostdin', '-ss', safeSec.toFixed(3), '-i', source,
             '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1',
         ], { windowsHide: true, encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 });
-        if (!stdout || stdout.length === 0) throw new Error('指定した時刻のコマを切り出せませんでした。時刻を少し前へずらしてください。');
+        if (!stdout || stdout.length === 0) throw new Error('指定した時刻のフレームを切り出せませんでした。時刻を少し前へずらしてください。');
         const saved = await writeUniqueFile(target, stdout);
         this.operations.sync.notify();
         return {

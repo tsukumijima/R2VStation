@@ -185,7 +185,7 @@ export class GenerationRunner {
                 const metadataPath = tileMetadataPath(destination);
                 await assertAbsent(metadataPath);
                 await copyFile(tilePath, destination, constants.COPYFILE_EXCL);
-                // 描画に使ったコマ情報を保存し、画面へ実際の時刻を返す
+                // 描画に使ったフレーム情報を保存し、画面へ実際の時刻を返す
                 if (generated?.metadata) await serialize(metadataPath, () => writeJSON(metadataPath, tileMetadataSchema, generated.metadata));
                 take.tile = { name: path.relative(directory, destination).split(path.sep).join('/'), identity: await identify(destination) };
                 if (take.job?.error?.step === 'manual-tile') delete take.job.error;

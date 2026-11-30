@@ -402,7 +402,7 @@ export class Materials {
      */
     async resultPreview(projectID: string, jobID: string, name?: string): Promise<{ name: string; data: Buffer }> {
         const file = await this.resultFile(projectID, jobID, name);
-        if (!imageExtensions.has(path.extname(file.name).toLowerCase())) throw new Error(`結果 ${file.name} は画像ではないため表示できません。画像の結果ファイル名を指定するか、保存してから extract_frame でコマを切り出してください。`);
+        if (!imageExtensions.has(path.extname(file.name).toLowerCase())) throw new Error(`結果 ${file.name} は画像ではないため表示できません。画像の結果ファイル名を指定するか、保存してから extract_frame でフレームを切り出してください。`);
         return { name: file.name, data: await serialize(this.jobPath(jobID), () => previewJpeg(file.filePath)) };
     }
 

@@ -225,7 +225,7 @@ function videoChain(input: number, vcon: VCon, segment: Pick<Segment, 'frameCoun
     const chain = [
         `[${input}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease`, `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black`,
         'setsar=1', `fps=${vcon.fps}`, 'format=yuv420p',
-        // 素材がカットより短いときは最後のコマを止めて指定フレーム数を厳密に満たす
+        // 素材がカットより短いときは最後のフレームを止めて指定フレーム数を厳密に満たす
         `tpad=stop_mode=clone:stop_duration=${padSec}`, `trim=end_frame=${frameCount}`, 'setpts=PTS-STARTPTS',
     ];
     // ディゾルブは前後のカットを重ねると尺が変わるので、プリビズではフェードで代用する
@@ -234,7 +234,7 @@ function videoChain(input: number, vcon: VCon, segment: Pick<Segment, 'frameCoun
     return chain.join(',') + `[${label}]`;
 }
 
-/** 映像 [vc] の末尾を黒のコマで埋めて、生成モデルの秒数単位 (整数秒) の [vout] にする。
+/** 映像 [vc] の末尾を黒のフレームで埋めて、生成モデルの秒数単位 (整数秒) の [vout] にする。
  * @param fps 出力のフレームレート
  * @param contentFrames 映像本体の合計フレーム数
  * @param paddedSec 埋めた後の尺 (整数秒)

@@ -31,7 +31,7 @@ function formatTimestamp(seconds: number): string {
  * @param info 動画の表示寸法とフレーム時刻
  * @param result カットと動き量の解析結果
  * @param plan 描画する代表フレームとグリッド
- * @returns 保存した画像の寸法と、各コマの矩形・実フレーム時刻
+ * @returns 保存した画像の寸法と、各フレームの矩形・実フレーム時刻
  */
 export async function renderTileImage(
     videoPath: string, outputPath: string, info: VideoInfo, result: AnalysisResult, plan: FramePlan,

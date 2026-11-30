@@ -184,7 +184,7 @@ function representativeFrame(filePath: string, size?: 1600): Promise<Buffer> {
 }
 
 /** MCP で画像を見せるために、向きを補正して縦横1600ピクセル以内の JPEG に縮小する。
- * 動画として出力された WebP・APNG は先頭のコマを使い、透過部分は切り抜きの縁が見分けやすい灰色で埋める。
+ * 動画として出力された WebP・APNG は先頭のフレームを使い、透過部分は切り抜きの縁が見分けやすい灰色で埋める。
  * @param filePath 画像の絶対パス
  * @returns JPEG のバイト列
  */
@@ -192,7 +192,7 @@ export function previewJpeg(filePath: string): Promise<Buffer> {
     return sharp(filePath).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).flatten({ background: '#808080' }).jpeg({ quality: 80 }).toBuffer();
 }
 
-/** 指定時刻のコマを元の解像度の PNG で取り出す。
+/** 指定時刻のフレームを元の解像度の PNG で取り出す。
  * @param filePath 動画の絶対パス
  * @param seconds 切り出す時刻の秒数
  * @returns PNG のバイト列
@@ -209,7 +209,7 @@ export function captureFrame(filePath: string, seconds: number): Promise<Buffer>
             const output = Buffer.concat(chunks);
             // 終端を越えた時刻では ffmpeg が成功しても画像を返さない
             if (code === 0 && output.length > 0) resolve(output);
-            else reject(new Error(`このコマを切り出せませんでした。動画の再生時刻を確認してください。${Buffer.concat(errors).toString('utf8')}`));
+            else reject(new Error(`このフレームを切り出せませんでした。動画の再生時刻を確認してください。${Buffer.concat(errors).toString('utf8')}`));
         });
     });
 }

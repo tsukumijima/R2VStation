@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 import { readJSON } from '~/.server/fs';
 
-/** コマ情報 JSON の mtime・サイズ別キャッシュ (同一ファイルへの重複読み込みを抑える) */
+/** フレーム情報 JSON の mtime・サイズ別キャッシュ (同一ファイルへの重複読み込みを抑える) */
 const tileMetadataCache = new Map<string, { mtimeMs: number; size: number; data: TileMetadata }>();
 const TILE_METADATA_CACHE_LIMIT = 2048;
 
@@ -22,7 +22,7 @@ export const tileMetadataSchema = z.object({
 });
 export type TileMetadata = z.infer<typeof tileMetadataSchema>;
 
-/** タイル画像と同じフォルダに置くコマ情報の保存先を求める。
+/** タイル画像と同じフォルダに置くフレーム情報の保存先を求める。
  * @param tilePath タイル画像のパス
  * @returns タイル画像の拡張子を .json に変更したパス
  */
@@ -30,9 +30,9 @@ export function tileMetadataPath(tilePath: string): string {
     return path.join(path.dirname(tilePath), path.parse(tilePath).name + '.json');
 }
 
-/** タイルのコマ情報を読み出す。JSON がないか読めなければ undefined を返す。
+/** タイルのフレーム情報を読み出す。JSON がないか読めなければ undefined を返す。
  * @param tilePath タイル画像のパス
- * @returns コマ情報 (JSON がないか読めなければ undefined)
+ * @returns フレーム情報 (JSON がないか読めなければ undefined)
  */
 export async function readTileMetadata(tilePath: string): Promise<TileMetadata | undefined> {
     const metadataPath = tileMetadataPath(tilePath);
@@ -45,7 +45,7 @@ export async function readTileMetadata(tilePath: string): Promise<TileMetadata |
         tileMetadataCache.set(metadataPath, { mtimeMs: info.mtimeMs, size: info.size, data });
         return data;
     } catch (error) {
-        // コマ情報は無くても近似で動くので、手で書き換えられて壊れていても作品の表示を止めない
+        // フレーム情報は無くても近似で動くので、手で書き換えられて壊れていても作品の表示を止めない
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error('Tile metadata could not be read', { tilePath, error });
         return undefined;
     }

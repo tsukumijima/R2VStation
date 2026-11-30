@@ -139,7 +139,7 @@ export async function materialsLoader({ context, params }: LoaderFunctionArgs) {
     const { operations } = context.get(backgroundServicesContext);
     const projectID = z.string().uuid().parse(params.projectId);
     const { materials } = operations;
-    // 素材画面ではタイルコマ情報・ブロック一覧・参照検索・全作品のナビゲーションを省き、独立した読み出しをすべて並列化する
+    // 素材画面ではタイルのフレーム情報・ブロック一覧・参照検索・全作品のナビゲーションを省き、独立した読み出しをすべて並列化する
     const [{ project, sessions }, currentState, inputs, worker, jobs] = await Promise.all([
         operations.openProject(projectID, { includeTileMetadata: false }),
         operations.readUIState(),
@@ -228,7 +228,7 @@ export async function operationsAction({ context, params, request }: ActionFunct
         let message: string;
         switch (intent) {
             case 'captureFrame':
-                result = await operations.captureFrame(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), z.string().uuid().parse(body.takeID), z.number().nonnegative().parse(body.seconds), uploadDestinationSchema.parse(body.destination)); message = 'このコマを画像として保存しました。'; break;
+                result = await operations.captureFrame(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), z.string().uuid().parse(body.takeID), z.number().nonnegative().parse(body.seconds), uploadDestinationSchema.parse(body.destination)); message = 'このフレームを画像として保存しました。'; break;
             case 'appendReferences':
                 result = await operations.appendReferences(projectID, sessionID, z.array(z.string()).min(1).parse(body.paths)); message = '参照欄に素材を追加しました。'; break;
             case 'composeGrid':
@@ -342,7 +342,7 @@ export async function vconLoader({ context, params }: LoaderFunctionArgs) {
 }
 export type VConLoaderData = Awaited<ReturnType<typeof vconLoader>>;
 
-/** Vコンテ画面の action。Vコンテの保存・カットとセッションの紐づけ・動画のコマの保存・範囲からのセッション作成・YMM4 への書き出しを処理し、それ以外 (コマの切り出し・素材ツール・キャラクターの保存・アップロード) は共通の action へ渡す。
+/** Vコンテ画面の action。Vコンテの保存・カットとセッションの紐づけ・動画のフレームの保存・範囲からのセッション作成・YMM4 への書き出しを処理し、それ以外 (フレームの切り出し・素材ツール・キャラクターの保存・アップロード) は共通の action へ渡す。
  * @param args action の引数
  * @returns 操作結果と成功通知に使える文言
  */
@@ -375,7 +375,7 @@ export async function vconAction(args: ActionFunctionArgs) {
                     kind: z.enum(['Location', 'Look', 'Motion', 'Other']),
                 }).parse(body);
                 result = await operations.vcon.captureVideoFrame(projectID, parsed.filePath, parsed.seconds, parsed.kind);
-                message = '動画のコマを静止画として保存しました。';
+                message = '動画のフレームを静止画として保存しました。';
                 break;
             }
             case 'createSessionFromVConRange':
