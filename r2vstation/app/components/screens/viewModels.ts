@@ -42,8 +42,6 @@ type EstimateCost = GenerationEstimate['cost'];
 /** 作り方の表示名と説明 (モデルの識別子の末尾の xxx-to-video) */
 const MODEL_MODES: Partial<Record<string, { label: string; description: string }>> = {
     'reference-to-video': { label: 'R2V', description: '参照の画像・動画・音声から作ります' },
-    'text-to-video': { label: 'T2V', description: 'プロンプトの文だけから作ります。参照は使いません' },
-    'image-to-video': { label: 'I2V', description: '画像を動かして作ります' },
 };
 
 
@@ -78,6 +76,8 @@ export function toEngineOptions(capabilities: GenerationData['capabilities']): E
                     supportsDraft: entry.supportsDraft,
                     promptMaxChars: entry.promptMaxChars,
                     referenceLimits: entry.referenceLimits,
+                    isPromptOptional: entry.isPromptOptional,
+                    requiresReference: entry.requiresReference,
                     imageCounts: entry.imageCounts,
                     qualities: entry.qualities,
                 })),
@@ -114,6 +114,7 @@ export function toCostEstimate(cost: EstimateCost): CostEstimate {
     return {
         credits: cost.credits ?? null,
         jpy: cost.estimatedJpy,
+        usd: cost.usd ?? null,
         fxRate: cost.fxRate,
         fxDate: cost.fxDate,
         fxSource: cost.fxSource ?? null,
@@ -146,8 +147,8 @@ export function findCapabilityEntry(capabilities: readonly CapabilityEntry[], en
 /**
  * モデルの識別子を、モデルの名前と作り方に分ける
  *
- * fal のモデルは minimax/h3-max/text-to-video のように、末尾に作り方 (xxx-to-video) を持つ。
- * サーバーの表示名は「H3 Max T2V」のように作り方を含むので、末尾の作り方を外した部分をモデルの名前にする。
+ * fal のモデルは minimax/h3-max/reference-to-video のように、末尾に作り方 (xxx-to-video) を持つ。
+ * サーバーの表示名は「H3 Max R2V」のように作り方を含むので、末尾の作り方を外した部分をモデルの名前にする。
  *
  * @param model モデル
  * @param label サーバーが返すモデルの表示名
@@ -161,10 +162,7 @@ function describeModel(model: ModelId, label: string): Pick<ModelCapability, 'fa
     const mode = MODEL_MODES[match[2]];
     const modeLabel = mode?.label ?? match[2];
     const familyLabel = label.endsWith(` ${modeLabel}`) === true ? label.slice(0, -modeLabel.length - 1) : label;
-    const description = model === 'sand/magi-2/image-to-video'
-        ? '画像 (開始・終了フレーム) を動かして作ります'
-        : mode?.description ?? '';
-    return { family: match[1], familyLabel, mode: { id: match[2], label: modeLabel, description } };
+    return { family: match[1], familyLabel, mode: { id: match[2], label: modeLabel, description: mode?.description ?? '' } };
 }
 
 
@@ -359,6 +357,7 @@ export function toApprovalItem(
         })(),
         takePath: names.takePath ?? null,
         estimateJpy: take.cost?.estimatedJpy ?? take.approval?.estimateJpy ?? 0,
+        estimateUsd: take.cost?.usd ?? null,
         // 画面からは予約を作らないので、承認待ちは AI (MCP) からの予約、待ち行列は承認の記録どおり (Unlimited は記録なしで画面から)
         via: take.status === 'reserved' ? 'mcp' : take.approval?.via ?? 'ui',
         createdAt: take.createdAt,

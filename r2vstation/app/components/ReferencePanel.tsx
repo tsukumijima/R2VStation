@@ -135,9 +135,9 @@ export function ReferencePanel({
 
     const labels = useComputed(() => computeReferenceLabels(orderedReferences.value));
     const problems = getReferenceLimitProblems(references, limits);
-    // 参照を使わない作り方 (T2V) では追加を出さず、そのことを欄に出す
+    // 参照を受け付けないモデルでは追加を出さず、そのことを欄に出す
     const usesReferences = limits.total > 0;
-    // 受け付ける種類だけを選べるようにし、1件だけの作り方 (I2V) では1件ずつ選ばせる
+    // 受け付ける種類だけを選べるようにし、画像を1枚だけ受け付けるモデルでは1件ずつ選ばせる
     const acceptedKinds = (['image', 'video', 'audio'] as const).filter(kind => limits[kind] > 0);
     const isSingleImage = limits.total === 1 && limits.image === 1;
 
@@ -338,7 +338,7 @@ export function ReferencePanel({
                 </div>
             )}
 
-            {/* 1枚の画像を動かす作り方 (I2V) では、まだ画像がないときに何を足せばよいかを出す */}
+            {/* 画像を1枚だけ受け付けるモデルでは、まだ画像がないときに何を追加すればよいかを出す */}
             {isSingleImage === true && references.length === 0 && (
                 <div className={styles['reference-panel__hint']} role="note">
                     <Icon icon="solar:info-circle-linear" width="16" className="mt-0.5 shrink-0" />

@@ -9,7 +9,7 @@ import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router';
 
 import { TwoStepButton } from '~/components/TwoStepButton';
-import { formatJpy } from '~/utils/PromptDoc';
+import { formatEstimate, formatJpy, formatPrice } from '~/utils/PromptDoc';
 import { sortableAccessibility } from '~/utils/sortableAccessibility';
 
 import styles from './ApprovalList.module.scss';
@@ -117,8 +117,8 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
                                         <TwoStepButton
                                             size="sm"
                                             isTwoStep={item.estimateJpy > 0}
-                                            label={item.estimateJpy > 0 ? `約 ¥${formatJpy(item.estimateJpy)} で投入` : '追加の料金なしで投入'}
-                                            armedLabel={`もう一度押して ¥${formatJpy(item.estimateJpy)} で投入`}
+                                            label={item.estimateJpy > 0 ? `${formatEstimate(item.estimateJpy, item.estimateUsd)} で投入` : '追加の料金なしで投入'}
+                                            armedLabel={`もう一度押して ${formatPrice(item.estimateJpy, item.estimateUsd)} で投入`}
                                             icon="solar:videocamera-record-linear"
                                             isDisabled={isOverBudget || item.unavailableReason !== null}
                                             onConfirm={() => onApprove(item.takeId)}

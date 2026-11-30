@@ -158,7 +158,7 @@ export function getReferenceLimitProblems(references: readonly ReferenceItem[], 
     const imageCount = countOf('image');
     const videoCount = countOf('video');
     const audioCount = countOf('audio');
-    // 参照を使わない作り方 (T2V) では、件数を並べずにそのことだけを書く
+    // 参照を受け付けないモデルでは、件数を並べずにそのことだけを書く
     if (limits.total === 0) {
         return references.length > 0 ? ['このモードでは参照を使いません'] : [];
     }
@@ -215,4 +215,36 @@ function formatSeconds(seconds: number): string {
  */
 export function formatJpy(jpy: number): string {
     return Math.round(jpy).toLocaleString('ja-JP');
+}
+
+/**
+ * USD の金額を「$1.20」の形にする (10セント未満は1/10セントの桁まで出す)
+ *
+ * @param usd 金額
+ * @returns ドル記号付きの文字列
+ */
+export function formatUsd(usd: number): string {
+    return '$' + usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: usd < 0.1 ? 3 : 2 });
+}
+
+/**
+ * 円とドルを並べた金額を「¥192 ($1.20)」の形にする (ドルの記録がない古い見積もりは円だけ)
+ *
+ * @param jpy 円換算の金額
+ * @param usd ドルの金額
+ * @returns 表示用の文字列
+ */
+export function formatPrice(jpy: number, usd: number | null | undefined): string {
+    return `¥${formatJpy(jpy)}${usd !== null && usd !== undefined ? ` (${formatUsd(usd)})` : ''}`;
+}
+
+/**
+ * 見積もりの金額を「約 ¥192 ($1.20)」の形にする
+ *
+ * @param jpy 円換算の金額
+ * @param usd ドルの金額
+ * @returns 表示用の文字列
+ */
+export function formatEstimate(jpy: number, usd: number | null | undefined): string {
+    return `約 ${formatPrice(jpy, usd)}`;
 }
