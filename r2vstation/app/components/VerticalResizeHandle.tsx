@@ -21,8 +21,6 @@ interface VerticalResizeHandleProps {
     onHeightChange: (heightPx: number) => void;
     /** ドラッグ終了時とキーボード操作後に確定した高さを通知する (UI ステート保存用) */
     onHeightCommit: (heightPx: number) => void;
-    /** ドラッグ中かどうかの状態変化を通知する (トランジションの一時無効化用) */
-    onDraggingChange?: (isDragging: boolean) => void;
 }
 
 
@@ -40,7 +38,6 @@ export function VerticalResizeHandle({
     ariaLabel,
     onHeightChange,
     onHeightCommit,
-    onDraggingChange,
 }: VerticalResizeHandleProps) {
     const isDragging = useSignal(false);
     const dragRef = useRef<{ startY: number; startHeight: number; latestHeight: number } | null>(null);
@@ -68,7 +65,6 @@ export function VerticalResizeHandle({
                 event.preventDefault();
                 event.currentTarget.setPointerCapture(event.pointerId);
                 isDragging.value = true;
-                onDraggingChange?.(true);
                 dragRef.current = { startY: event.clientY, startHeight: heightPx, latestHeight: heightPx };
             }}
             onPointerMove={(event) => {
@@ -89,7 +85,6 @@ export function VerticalResizeHandle({
                 }
                 dragRef.current = null;
                 isDragging.value = false;
-                onDraggingChange?.(false);
                 if (event.currentTarget.hasPointerCapture(event.pointerId) === true) {
                     event.currentTarget.releasePointerCapture(event.pointerId);
                 }
@@ -102,7 +97,6 @@ export function VerticalResizeHandle({
                 const latest = dragRef.current.latestHeight;
                 dragRef.current = null;
                 isDragging.value = false;
-                onDraggingChange?.(false);
                 onHeightCommit(latest);
             }}
             onKeyDown={(event) => {

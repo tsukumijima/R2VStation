@@ -5,22 +5,22 @@ import { DEFAULT_SNACKBAR_TIMEOUT_SEC } from '~/constants';
 import Utils from '~/utils';
 
 
-export type SnackbarLevel = 'success' | 'warning' | 'error' | 'info' | 'default';
+type SnackbarLevel = 'success' | 'warning' | 'error' | 'info' | 'default';
 
-export type SnackbarAction = {
+type SnackbarAction = {
     label: string;
     icon: string;
     onPress: () => void | Promise<void>;
 };
 
-export type SnackbarShowOptions = {
+type SnackbarShowOptions = {
     timeout?: number;
     action?: SnackbarAction;
     /** その場で選べる操作が2つ以上あるとき (「参照欄に追加」と「素材ツールで開く」など) */
     actions?: SnackbarAction[];
 };
 
-export interface Snackbar {
+interface Snackbar {
     id: string;
     level: SnackbarLevel;
     text: string;

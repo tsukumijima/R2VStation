@@ -5,7 +5,7 @@ import styles from './VConProjectSettingsModal.module.scss';
 
 
 /** Vコンテで選べるアスペクト比プリセット (出力解像度は書き出し時に決定するため、ここでは比率と基準サイズのみ扱う) */
-export type VConAspectPresetId = '16:9' | '3:4' | '9:16';
+type VConAspectPresetId = '16:9' | '3:4' | '9:16';
 
 export interface VConAspectPreset {
     id: VConAspectPresetId;
@@ -16,7 +16,7 @@ export interface VConAspectPreset {
     ratio: number;
 }
 
-export const VCON_ASPECT_PRESETS: VConAspectPreset[] = [
+const VCON_ASPECT_PRESETS: VConAspectPreset[] = [
     { id: '16:9', label: '16:9 (横長・標準)', description: 'YouTube・MV・通常の映像作品向け', width: 1280, height: 720, ratio: 16 / 9 },
     { id: '3:4', label: '3:4 (縦寄り・シネマ)', description: 'ポートレート構図・SNS フィード向け', width: 960, height: 1280, ratio: 3 / 4 },
     { id: '9:16', label: '9:16 (縦長・ショート)', description: 'TikTok・YouTube Shorts・リール向け', width: 720, height: 1280, ratio: 9 / 16 },

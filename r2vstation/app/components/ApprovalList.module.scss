@@ -23,18 +23,6 @@
         text-align: center;
     }
 
-    &__notice {
-        display: flex;
-        gap: 6px;
-        margin-bottom: 12px;
-        padding: 8px 10px;
-        border-radius: 8px;
-        background: rgb(var(--color-primary) / 0.12);
-        color: rgb(var(--text-light));
-        font-size: 13px;
-        line-height: 1.6;
-    }
-
     &__budget {
         display: flex;
         align-items: center;

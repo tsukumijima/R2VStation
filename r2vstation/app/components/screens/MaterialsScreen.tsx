@@ -3,7 +3,7 @@ import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import dayjs from 'dayjs';
 import { useEffect, useRef } from 'react';
-import { useLoaderData, useNavigate, useSearchParams } from 'react-router';
+import { useLoaderData, useSearchParams } from 'react-router';
 
 import { ContextMenu } from '~/components/ContextMenu';
 import { ListPaneResizeHandle } from '~/components/ListPaneResizeHandle';
@@ -16,18 +16,19 @@ import { mediaUrl } from '~/components/screens/viewModels';
 import { UploadModal } from '~/components/UploadModal';
 import { showSnackbar } from '~/contexts/snackbar';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
-import { useOperation } from '~/hooks/useOperation';
+import { isSucceeded, useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
 import { useSaveUIState } from '~/hooks/useUIState';
 import { adoptStoredUploadDestination, describeUploadDestination, rememberUploadDestination } from '~/stores/uploadDestination';
+import EntryListSelection from '~/utils/EntryListSelection';
 import { basename } from '~/utils/PromptDoc';
 
 import styles from './MaterialsScreen.module.scss';
 
+import type { MouseEvent } from 'react';
 import type { ContextMenuPosition } from '~/components/ContextMenu';
 import type { MaterialEntry } from '~/components/MaterialBrowser';
 import type { MaterialOptionValues, MaterialToolId } from '~/components/MaterialSettings';
-import type { OperationResult } from '~/hooks/useOperation';
 import type { MaterialsLoaderData } from '~/routes/projects.$projectId.materials';
 import type { StoredUploadDestination, UploadDestination } from '~/stores/uploadDestination';
 import type { IEntryListSelectionResult } from '~/utils/EntryListSelection';
@@ -67,21 +68,6 @@ const RUNNING_STATUSES = new Set(['queued', 'running', 'cancelling']);
 
 
 /**
- * 失敗した操作の理由をスナックバーで出す
- *
- * @param result action の結果
- * @returns 成功していれば true
- */
-function isSucceeded<T>(result: OperationResult<T>): result is Extract<OperationResult<T>, { ok: true }> {
-    if (result.ok === false) {
-        void showSnackbar('error', result.error);
-        return false;
-    }
-    return true;
-}
-
-
-/**
  * 素材ツール: 作品と Library の素材を選んで背景除去・切り抜きをかけ、結果を見比べて良ければ入力の隣に保存する
  *
  * PC は左に素材のファイラー、中央に入力と結果の見比べ、右に処理の設定と進み具合を並べる。
@@ -89,7 +75,6 @@ function isSucceeded<T>(result: OperationResult<T>): result is Extract<Operation
  */
 export function MaterialsScreen() {
     const data = useLoaderData() as MaterialsLoaderData;
-    const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
     const operation = useOperation();
@@ -119,6 +104,8 @@ export function MaterialsScreen() {
     const isProcessOpen = useSignal(data.jobs.some(job => RUNNING_STATUSES.has(job.worker.status)));
     const isResizingControls = useSignal(false);
     const activeFolder = useSignal<string | null>(null);
+    // ギャラリー上で並べて1枚にするための複数選択を始めた直後 (1件選択中でも一覧に留まって2枚目を選べる)
+    const isGallerySelecting = useSignal(false);
     const galleryMenu = useSignal<{ entry: MaterialEntry; position: ContextMenuPosition } | null>(null);
     const uploadFiles = useSignal<File[]>([]);
     const runningAction = useSignal<string | null>(null);
@@ -129,10 +116,11 @@ export function MaterialsScreen() {
         if (initialPath === null || initialPath === selectedPath.peek()) {
             return;
         }
+        isGallerySelecting.value = false;
         selectedPaths.value = new Set([initialPath]);
         selectedPath.value = initialPath;
         mobileTab.value = 'process';
-    }, [initialPath, selectedPaths, selectedPath, mobileTab]);
+    }, [initialPath, selectedPaths, selectedPath, mobileTab, isGallerySelecting]);
 
     // 直前のアップロード先はサーバーの UI ステートが正本なので、読み直すたびに画面の既定へ取り込む
     const storedUploadDestination = data.uiState.lastUploadDestination as StoredUploadDestination;
@@ -155,7 +143,9 @@ export function MaterialsScreen() {
     // 1件だけ選んでいるときは、その1件に処理をかける。複数のときは並べて1枚にする
     const isComposing = selectedPaths.value.size >= 2;
     const singlePath = selectedPaths.value.size === 1 ? [...selectedPaths.value][0] : null;
-    const selected = entries.find(entry => entry.path === singlePath) ?? null;
+    const selected = isGallerySelecting.value === false && singlePath !== null
+        ? entries.find(entry => entry.path === singlePath) ?? null
+        : null;
     // 現在開いているフォルダ内の素材一覧 (中央のサムネイル俯瞰グリッドと前後送りに使う)
     const folderEntries = (activeFolder.value !== null
         ? entries.filter(entry => entry.folder === activeFolder.value)
@@ -193,7 +183,7 @@ export function MaterialsScreen() {
         .filter((name): name is string => name !== undefined))];
     const isWorkerOnline = data.worker.isOnline === true;
     const runBlockedReason = isComposing === true ? null : selected === null
-        ? '左の一覧から、処理する画像か動画を選んでください。'
+        ? (isDesktop === true ? '中央の一覧から、処理する画像か動画を選んでください。' : '一覧タブから、処理する画像か動画を選んでください。')
         : isWorkerOnline === false ? 'Worker を起動すると実行できます。' : null;
 
     /**
@@ -222,7 +212,47 @@ export function MaterialsScreen() {
      * @param path 選ぶ素材
      */
     const selectOnly = (path: string) => {
-        applySelection({ selectedUUIDs: new Set([path]), currentUUID: path, anchorIndex: null }, true);
+        isGallerySelecting.value = false;
+        const orderedPaths = folderEntries.map(entry => entry.path);
+        const index = orderedPaths.indexOf(path);
+        applySelection({ selectedUUIDs: new Set([path]), currentUUID: path, anchorIndex: index >= 0 ? index : null }, true);
+    };
+
+    /**
+     * ギャラリー上で複数選択を切り替える (1件選択中はギャラリーに留まり、2件以上で組画像合成へ進む)
+     *
+     * @param path 切り替える素材のパス
+     */
+    const toggleGallerySelect = (path: string) => {
+        const orderedPaths = folderEntries.map(entry => entry.path);
+        const snapshot = { selectedUUIDs: selectedPaths.value, currentUUID: selectedPath.value, anchorIndex: anchorIndex.value };
+        const next = EntryListSelection.toggleAdditive(orderedPaths, snapshot, path);
+        isGallerySelecting.value = next.selectedUUIDs.size === 1;
+        applySelection(next, false);
+    };
+
+    /**
+     * ギャラリーカードをクリックしたときの選択・拡大を制御する (Shift / Ctrl・Cmd による Finder 型複数選択に対応)
+     *
+     * @param event クリックイベント
+     * @param path 対象素材のパス
+     */
+    const handleGalleryCardClick = (event: MouseEvent, path: string) => {
+        const orderedPaths = folderEntries.map(entry => entry.path);
+        const snapshot = { selectedUUIDs: selectedPaths.value, currentUUID: selectedPath.value, anchorIndex: anchorIndex.value };
+        if (event.shiftKey === true) {
+            event.preventDefault();
+            const next = EntryListSelection.extendRange(orderedPaths, snapshot, path, event.ctrlKey || event.metaKey);
+            isGallerySelecting.value = next.selectedUUIDs.size === 1;
+            applySelection(next, false);
+            return;
+        }
+        if (event.ctrlKey === true || event.metaKey === true || isGallerySelecting.value === true) {
+            event.preventDefault();
+            toggleGallerySelect(path);
+            return;
+        }
+        selectOnly(path);
     };
 
     /**
@@ -470,6 +500,7 @@ export function MaterialsScreen() {
             }}
             onFolderClick={() => {
                 // フォルダを選んだらそのフォルダ内のサムネイルグリッドをすぐ中央へ開く
+                isGallerySelecting.value = false;
                 applySelection({ selectedUUIDs: new Set(), currentUUID: null, anchorIndex: null }, false);
             }}
             treeOnly={isDesktop === true}
@@ -482,6 +513,7 @@ export function MaterialsScreen() {
 
     // 選択中の素材を解除して中央をフォルダ俯瞰グリッドへ戻す
     const clearSelection = () => {
+        isGallerySelecting.value = false;
         applySelection({ selectedUUIDs: new Set(), currentUUID: null, anchorIndex: null }, false);
     };
     const viewerKeyActionsRef = useRef({
@@ -542,36 +574,102 @@ export function MaterialsScreen() {
                     {activeFolder.value !== null ? basename(activeFolder.value) : 'すべての素材'}
                 </span>
                 <span className={styles['material-gallery__count']}>{folderEntries.length} 件</span>
-                <span className={styles['material-gallery__hint']}>クリックで拡大表示 · 右クリックで参照追加や加工</span>
+                <span className={styles['material-gallery__hint']}>
+                    {isDesktop === true
+                        ? 'クリックで拡大 · チェック/Ctrl で複数選んで1枚に合成 · 右クリックで操作'
+                        : 'タップで拡大表示 · 長押しで操作'}
+                </span>
             </header>
+            {isGallerySelecting.value === true && selectedPaths.value.size === 1 && singlePath !== null && (
+                <div className={styles['material-gallery__selection-bar']} role="status">
+                    <Icon icon="solar:check-square-linear" width="16" className="shrink-0 text-primary" />
+                    <span className="min-w-0 flex-1">
+                        1 件選択中 — もう1枚選ぶと「並べて1枚に」へ進めます
+                    </span>
+                    <Button
+                        size="sm"
+                        variant="flat"
+                        color="primary"
+                        startContent={<Icon icon="solar:magnifer-zoom-in-linear" width="15" />}
+                        onPress={() => selectOnly(singlePath)}
+                    >
+                        拡大して見る
+                    </Button>
+                    <Button
+                        size="sm"
+                        variant="light"
+                        startContent={<Icon icon="solar:close-circle-linear" width="15" />}
+                        onPress={clearSelection}
+                    >
+                        選択を解除
+                    </Button>
+                </div>
+            )}
             {folderEntries.length === 0 ? (
                 <div className={styles['material-gallery__empty']}>
                     <Icon icon="solar:gallery-wide-linear" width="32" />
                     <p>このフォルダにはまだ画像・動画がありません。左のフォルダ木から別のフォルダを選ぶか、上のアップロードから追加できます。</p>
                 </div>
             ) : (
-                <div className={`${styles['material-gallery__grid']} scrollbar-thin`}>
-                    {folderEntries.map(entry => (
-                        <button
-                            key={entry.path}
-                            type="button"
-                            className={styles['material-gallery__card']}
-                            onClick={() => selectOnly(entry.path)}
-                            onContextMenu={(event) => {
-                                event.preventDefault();
-                                galleryMenu.value = { entry, position: { x: event.clientX, y: event.clientY } };
-                            }}
-                        >
-                            <div className={styles['material-gallery__thumb']}>
-                                <img src={entry.thumbnailUrl} alt={entry.name} loading="lazy" decoding="async" />
-                                <span className={styles['material-gallery__kind']}>
-                                    <Icon icon={entry.kind === 'video' ? 'solar:videocamera-record-linear' : 'solar:gallery-linear'} width="12" />
-                                    <span>{entry.kind === 'video' ? '動画' : '画像'}</span>
-                                </span>
+                <div
+                    className={`${styles['material-gallery__grid']} scrollbar-thin`}
+                    onClick={(event) => {
+                        // グリッドの余白クリックで複数選択を解除する (Finder と同じ)
+                        if (event.target === event.currentTarget && selectedPaths.value.size > 0) {
+                            clearSelection();
+                        }
+                    }}
+                >
+                    {folderEntries.map((entry) => {
+                        const isCardSelected = selectedPaths.value.has(entry.path);
+                        return (
+                            <div
+                                key={entry.path}
+                                className={[
+                                    styles['material-gallery__card'],
+                                    isCardSelected === true ? styles['material-gallery__card--selected'] : '',
+                                ].join(' ')}
+                                onContextMenu={(event) => {
+                                    event.preventDefault();
+                                    galleryMenu.value = { entry, position: { x: event.clientX, y: event.clientY } };
+                                }}
+                            >
+                                {isDesktop === true && (
+                                    <Tooltip content={isCardSelected === true ? '選択を外す' : '複数選択して並べて1枚にする'}>
+                                        <button
+                                            type="button"
+                                            className={[
+                                                styles['material-gallery__check'],
+                                                isCardSelected === true ? styles['material-gallery__check--checked'] : '',
+                                            ].join(' ')}
+                                            aria-label={`${entry.name} を${isCardSelected === true ? '選択解除' : '選択'}`}
+                                            aria-pressed={isCardSelected}
+                                            onClick={(event) => {
+                                                event.stopPropagation();
+                                                toggleGallerySelect(entry.path);
+                                            }}
+                                        >
+                                            {isCardSelected === true && <Icon icon="material-symbols:check" width="15" />}
+                                        </button>
+                                    </Tooltip>
+                                )}
+                                <button
+                                    type="button"
+                                    className="flex flex-1 flex-col gap-1.5 text-left"
+                                    onClick={event => handleGalleryCardClick(event, entry.path)}
+                                >
+                                    <div className={styles['material-gallery__thumb']}>
+                                        <img src={entry.thumbnailUrl} alt={entry.name} loading="lazy" decoding="async" />
+                                        <span className={styles['material-gallery__kind']}>
+                                            <Icon icon={entry.kind === 'video' ? 'solar:videocamera-record-linear' : 'solar:gallery-linear'} width="12" />
+                                            <span>{entry.kind === 'video' ? '動画' : '画像'}</span>
+                                        </span>
+                                    </div>
+                                    <span className={styles['material-gallery__name']}>{entry.name}</span>
+                                </button>
                             </div>
-                            <span className={styles['material-gallery__name']}>{entry.name}</span>
-                        </button>
-                    ))}
+                        );
+                    })}
                 </div>
             )}
             <ContextMenu
@@ -589,6 +687,16 @@ export function MaterialsScreen() {
                             if (galleryMenu.value !== null) selectOnly(galleryMenu.value.entry.path);
                         },
                     },
+                    ...(isDesktop === true && galleryMenu.value.entry.kind === 'image' ? [{
+                        key: 'multi-select',
+                        label: selectedPaths.value.has(galleryMenu.value.entry.path) === true
+                            ? '複数選択から外す'
+                            : '複数選択して並べて1枚にする',
+                        icon: 'solar:widget-4-linear',
+                        onAction: () => {
+                            if (galleryMenu.value !== null) toggleGallerySelect(galleryMenu.value.entry.path);
+                        },
+                    }] : []),
                     ...(lastSessionPath !== null ? [{
                         key: 'append',
                         label: '直前のセッションの参照欄に追加',
@@ -855,6 +963,14 @@ export function MaterialsScreen() {
                         onPress={() => void saveGrid()}
                     >
                         並べて保存
+                    </Button>
+                    <Button
+                        size="sm"
+                        variant="flat"
+                        startContent={<Icon icon="solar:widget-2-linear" width="16" />}
+                        onPress={clearSelection}
+                    >
+                        選択を解除して一覧へ戻る
                     </Button>
                 </section>
             )}

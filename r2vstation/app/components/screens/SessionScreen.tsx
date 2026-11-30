@@ -8,6 +8,7 @@ import { AppShell, resolveSessionPaneCollapsed, useWindowWidth } from '~/compone
 import { GenerateBar, findCapability } from '~/components/GenerateBar';
 import { formatTakeName } from '~/components/GenerateViewModels';
 import { PromptEditor } from '~/components/PromptEditor';
+import { PromptVersionDiffModal } from '~/components/PromptVersionDiffModal';
 import { ReferencePanel } from '~/components/ReferencePanel';
 import { ReferencePickerModal } from '~/components/ReferencePickerModal';
 import {
@@ -20,7 +21,6 @@ import {
     toEngineOptions,
     toMonthlyBudget,
     toReferenceItem,
-    toSessionItem,
     toTakeItem,
 } from '~/components/screens/viewModels';
 import { SessionList } from '~/components/SessionList';
@@ -32,7 +32,7 @@ import { VerticalResizeHandle } from '~/components/VerticalResizeHandle';
 import { UNDO_SNACKBAR_TIMEOUT_SEC } from '~/constants';
 import { showSnackbar } from '~/contexts/snackbar';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
-import { useOperation } from '~/hooks/useOperation';
+import { isSucceeded, useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
 import { useSaveUIState } from '~/hooks/useUIState';
 import { isSessionPaneCollapsed } from '~/stores/navigation';
@@ -46,7 +46,8 @@ import styles from './SessionScreen.module.scss';
 import type { ReactNode } from 'react';
 import type { BlockInline, EngineSettings, PromptDoc, RatingAxis, RatingValue, ReferenceItem, SessionKind, TakeItem } from '~/components/GenerateViewModels';
 import type { PromptEditorHandle } from '~/components/PromptEditor';
-import type { DraftReference, GenerationData, GenerationEstimate, ReferenceView, SessionView, TakeView } from '~/components/screens/viewModels';
+import type { PromptVersionEntry } from '~/components/PromptVersionDiffModal';
+import type { DraftReference, GenerationData, GenerationEstimate, ReferenceView, SessionDetailView, TakeView } from '~/components/screens/viewModels';
 import type { SessionAutoPolicy } from '~/components/vcon/AutoPolicyPanel';
 import type { OperationResult } from '~/hooks/useOperation';
 import type { ProjectLoaderData } from '~/routes/projects.$projectId._index';
@@ -54,8 +55,8 @@ import type { StoredUploadDestination, UploadDestination } from '~/stores/upload
 
 
 /** 作品のホーム・セッション・テイクの route が受け取る loader のデータ */
-type SessionScreenData = ProjectLoaderData & { session?: SessionView; take?: TakeView; generation?: GenerationData };
-type Composition = SessionView['draft'];
+type SessionScreenData = ProjectLoaderData & { session?: SessionDetailView; take?: TakeView; generation?: GenerationData };
+type Composition = SessionDetailView['draft'];
 
 /** プロンプトを打っている間、下書きの保存を待つ時間 (ミリ秒) */
 const PROMPT_SAVE_DEBOUNCE_MS = 800;
@@ -65,31 +66,6 @@ const DRAFT_SAVE_DEBOUNCE_MS = 150;
 
 /** フォームのシートを上下に引いたと見なす縦の移動量 (px) */
 const SHEET_SWIPE_THRESHOLD_PX = 40;
-
-
-/**
- * 失敗した操作の理由をスナックバーで出す
- *
- * @param result action の結果
- * @returns 成功していれば true
- */
-function reportFailure(result: OperationResult): result is Extract<OperationResult, { ok: true }> {
-    if (result.ok === false) {
-        void showSnackbar('error', result.error);
-        return false;
-    }
-    return true;
-}
-
-/**
- * テイク番号を「Take03」の形にする
- *
- * @param number テイク番号
- * @returns 表示名
- */
-function takeName(number: number): string {
-    return `Take${String(number).padStart(2, '0')}`;
-}
 
 
 /**
@@ -135,7 +111,7 @@ export function SessionScreen() {
      */
     const createSession = async (kind: SessionKind) => {
         const result = await operation.run<{ id: string; name: string }>({ intent: 'createSession', name: '', kind }, projectPath);
-        if (reportFailure(result) === true) {
+        if (isSucceeded(result) === true) {
             void showSnackbar('success', `${kind === 'image' ? '画像の' : ''}セッション「${result.result.name}」を作りました。参照を並べてプロンプトを書けます。`);
             navigate(`${projectPath}/sessions/${result.result.id}`);
         }
@@ -150,7 +126,7 @@ export function SessionScreen() {
      */
     const renameSession = async (sessionId: string, name: string): Promise<boolean> => {
         const result = await operation.run({ intent: 'renameSession', name }, `${projectPath}/sessions/${sessionId}`);
-        if (reportFailure(result) === true) {
+        if (isSucceeded(result) === true) {
             void showSnackbar('success', `セッションの名前を「${name}」に変えました。フォルダの名前も変わっています。`);
             return true;
         }
@@ -165,13 +141,10 @@ export function SessionScreen() {
             onOpenProjects={() => navigate('/')}
             // スマホの作品の画面では、上端から作品の一覧へ戻れるようにする
             onBack={isDesktop === false ? () => navigate('/') : undefined}
-            sessions={sessions.map(toSessionItem)}
+            sessions={sessions}
             currentSessionId={data.session?.id ?? null}
-            onSelectSession={sessionId => navigate(`${projectPath}/sessions/${sessionId}`)}
             onCreateSession={createSession}
             onRenameSession={renameSession}
-            onOpenVCon={() => navigate(`${projectPath}/vcon`)}
-            onOpenMaterials={() => navigate(`${projectPath}/materials`)}
         />
     );
 
@@ -199,7 +172,7 @@ export function SessionScreen() {
                         onCreateSession={createSession}
                         onCreateMissingFolders={async () => {
                             const result = await operation.run({ intent: 'createMissingFolders' }, projectPath);
-                            if (reportFailure(result) === true) {
+                            if (isSucceeded(result) === true) {
                                 void showSnackbar('success', `足りないフォルダ (${data.project.missingFolders.join('・')}) を作りました。`);
                             }
                         }}
@@ -214,7 +187,7 @@ export function SessionScreen() {
     return (
         <SessionWorkspace
             key={data.session.id}
-            data={data as SessionScreenData & { session: SessionView }}
+            data={data as SessionScreenData & { session: SessionDetailView }}
             sessionPane={sessionPane}
             shellLayout={shellLayout}
             onRememberUpload={(destination) => {
@@ -318,7 +291,7 @@ function ProjectHome({ missingFolders, hasSessions, onCreateSession, onCreateMis
 // ***** セッション *****
 
 interface SessionWorkspaceProps {
-    data: SessionScreenData & { session: SessionView };
+    data: SessionScreenData & { session: SessionDetailView };
     sessionPane: ReactNode;
     /** ペインの幅と高さ (UI ステートの値と、変えたときの保存) */
     shellLayout: {
@@ -350,8 +323,7 @@ interface PendingFrame {
  */
 function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: SessionWorkspaceProps) {
     const { session, project } = data;
-    // Session と表示用のテイクの交差型のままだと配列の操作で採否の項目が落ちるので、表示用のテイクの配列として扱う
-    const sessionTakes = session.takes as TakeView[];
+    const sessionTakes = session.takes;
     const navigate = useNavigate();
     const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
     const windowWidth = useWindowWidth();
@@ -381,6 +353,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
         }
     }, [shellLayout.referenceHeightPx, referenceHeight]);
     const isAutoPolicyOpen = useSignal(false);
+    const isVersionDiffOpen = useSignal(false);
+    const diffTargetVersion = useSignal<number | null>(null);
     const quickMaterialTarget = useSignal<{ takeId: string; filePath: string; initialSec: number } | null>(null);
     const uploadFiles = useSignal<File[]>([]);
     const pendingFrame = useSignal<PendingFrame | null>(null);
@@ -507,7 +481,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
      */
     const undoTakeOperation = async () => {
         const result = await runTakeOperation({ intent: 'undoTakeOperation' });
-        if (reportFailure(result) === true) {
+        if (isSucceeded(result) === true) {
             void showSnackbar('success', '直前のテイクの操作を元に戻しました。');
         }
     };
@@ -590,8 +564,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             window.clearTimeout(saveTimerRef.current);
             await flushRef.current();
         }
-        const result = await referenceOperation.run<SessionView>({ intent: 'appendReferences', paths: [path] }, sessionPath);
-        if (reportFailure(result) === false) {
+        const result = await referenceOperation.run<SessionDetailView>({ intent: 'appendReferences', paths: [path] }, sessionPath);
+        if (isSucceeded(result) === false) {
             return;
         }
         // 応答を待つ間に書いた内容を失わないよう、返った下書きで置き換えず、今回足したファイルの参照だけをいまの下書きの末尾へ足す
@@ -615,7 +589,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             return;
         }
         const result = await frameOperation.run<{ path: string; name: string }>({ intent: 'captureFrame', takeID: takeId, seconds, destination: stored });
-        if (reportFailure(result) === false) {
+        if (isSucceeded(result) === false) {
             return;
         }
         const { path, name } = result.result;
@@ -640,8 +614,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     // 承認待ちと待ち行列のテイクは、結果の流れのカードの中で内容と見積もりを見て投入する (画像の組は先頭が見積もりを持つ)
     const approvals = sessionTakes
         .filter(take => (take.status === 'reserved' || take.status === 'queued') && (take.groupIndex ?? 1) === 1)
-        // 参照の画像は、記録したパスではなく実際に送るファイル (身元で求めた今の場所) で見せる
-        .map(take => toApprovalItem(take, { projectName: project.name, sessionName: session.name, referencePaths: take.sentReferencePaths ?? [] }, generation?.capabilities ?? []));
+        .map(take => toApprovalItem(take, { projectName: project.name, sessionName: session.name }, generation?.capabilities ?? []));
 
     /**
      * テイクの見た目を先に変える
@@ -697,13 +670,13 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
      * @returns スナックバーの文
      */
     const queuedMessage = (take: TakeView, estimateJpy: number): string => {
-        const takeEngine = take.engine as TakeView['engine'] | undefined;
+        const takeEngine = take.engine;
         // 課金のないエンジン (Runway Unlimited) では金額を出さない
         const isBillable = takeEngine !== undefined && findCapabilityEntry(generation?.capabilities ?? [], takeEngine)?.isBillable !== false;
         const price = isBillable === true ? ` (約 ¥${formatJpy(estimateJpy)})` : '';
         // 画像の組は、何枚を同時に作るかも添える
         const count = (take.groupSize ?? 1) > 1 ? ` (${take.groupSize}枚)` : '';
-        return `${takeName(take.number)}${count} を待ち行列に積みました${price}。順番が来たら投入し、届いたら結果の流れの一番下に並びます。`;
+        return `${formatTakeName({ number: take.number })}${count} を待ち行列に積みました${price}。順番が来たら投入し、届いたら結果の流れの一番下に並びます。`;
     };
 
     /**
@@ -714,7 +687,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             return;
         }
         const result = await generationOperation.run<TakeView>({ intent: 'generate', composition: draft.value, approvedEstimateJpy: quote.cost.estimatedJpy });
-        if (reportFailure(result) === false) {
+        if (isSucceeded(result) === false) {
             return;
         }
         // 生成したら結果の流れの一番下へ送り、スマホではシートを畳んで結果が入るのを見せる
@@ -725,7 +698,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
 
     // 完了した下書きのテイクを選んだら、本生成の見積もりを1回だけ問い合わせる
     const currentTake = sessionTakes.find(take => take.id === currentTakeId.value);
-    const currentTakeEngine = currentTake?.engine as TakeView['engine'] | undefined;
+    const currentTakeEngine = currentTake?.engine;
     const canFinalize = currentTake !== undefined && currentTake.status === 'completed' && currentTakeEngine?.draft === true && currentTake.job?.engineJobId !== undefined;
     useEffect(() => {
         if (canFinalize === false || currentTake === undefined || finalizeQuotes.peek().has(currentTake.id) === true) {
@@ -736,7 +709,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
         void finalizeEstimateOperation.run<GenerationEstimate>({ intent: 'estimateGeneration', draftTakeID: takeId }).then((result) => {
             // 見積もれない下書き (有効期限切れなど) は本生成を出さず、理由を伝える
             if (result.ok === false) {
-                void showSnackbar('warning', `${takeName(currentTake.number)} は本生成できません。${result.error}`);
+                void showSnackbar('warning', `${formatTakeName({ number: currentTake.number })} は本生成できません。${result.error}`);
                 return;
             }
             finalizeQuotes.value = new Map(finalizeQuotes.peek()).set(takeId, result.result);
@@ -773,7 +746,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     return;
                 }
                 const result = await referenceOperation.run({ intent: 'saveReferenceDescription', path: reference.path, description }, sessionPath);
-                if (reportFailure(result) === true) {
+                if (isSucceeded(result) === true) {
                     void showSnackbar('success', '参照の説明文を保存しました。');
                 }
             }}
@@ -833,7 +806,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 const target = pendingAutoPolicyRef.current;
                 pendingAutoPolicyRef.current = null;
                 const result = await policyOperation.run({ intent: 'updateSessionAutoPolicy', policy: target });
-                if (reportFailure(result) === true) {
+                if (isSucceeded(result) === true) {
                     confirmedAutoPolicyRef.current = target;
                     // 後続の未送信変更がなければ成功通知を出す
                     if (pendingAutoPolicyRef.current === null) {
@@ -866,14 +839,25 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
         }
         const previous = draft.value;
         const restored = restoreVersionComposition(version, data.blocks);
-        updateDraft(restored.composition, 0);
-        // 定型文ブロックが当時と同じ中身で戻ったかどうかを、そのまま伝える
+        // 復元元の版に参照記録がない場合 (Runway 履歴から復元した版など) は現在の参照欄を消さずに保護する
+        const keptCurrentReferences = restored.composition.references.length === 0 && previous.references.length > 0;
+        const nextDraft: Composition = keptCurrentReferences === true
+            ? { ...restored.composition, references: previous.references }
+            : restored.composition;
+        updateDraft(nextDraft, 0);
+        // 定型文ブロックが当時と同じ中身で戻ったかどうかと、参照保護の有無をそのまま伝える
         const blockNote = restored.inlinedNames.length > 0
             ? `定型文 (${restored.inlinedNames.join('・')}) は元が変わっているので、当時の中身を普通の文として入れました。`
             : restored.usesBlocks === true && restored.hasSnapshots === false
                 ? '定型文ブロックは当時の中身の記録がないため、いまの中身で戻っています。'
                 : '';
-        void showSnackbar('success', `プロンプト・参照・生成設定を v${version.version} から復元しました。${blockNote}`, {
+        const refNote = keptCurrentReferences === true
+            ? '元の版に参照記録がないため、現在の参照欄はそのまま残しています。'
+            : '';
+        const baseMessage = keptCurrentReferences === true
+            ? `プロンプト・生成設定を v${version.version} から復元しました。`
+            : `プロンプト・参照・生成設定を v${version.version} から復元しました。`;
+        void showSnackbar('success', `${baseMessage}${refNote}${blockNote}`, {
             timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
             action: { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: () => updateDraft(previous, 0) },
         });
@@ -923,7 +907,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             prompt: { segments: [{ type: 'text', paragraphs }] },
         };
         updateDraft(nextDraft, 0);
-        void showSnackbar('success', `${takeName(take.number)} のプロンプトと設定をフォームへ復元しました。`, {
+        void showSnackbar('success', `${formatTakeName({ number: take.number })} のプロンプトと設定をフォームへ復元しました。`, {
             timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
             action: { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: () => updateDraft(previous, 0) },
         });
@@ -964,62 +948,165 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             .map(item => item.number)
             .sort((a, b) => a - b);
         if (nums.length === 0) return '';
-        if (nums.length === 1) return takeName(nums[0]);
-        return `${takeName(nums[0])}〜${String(nums[nums.length - 1]).padStart(2, '0')}`;
+        if (nums.length === 1) return formatTakeName({ number: nums[0] });
+        return `${formatTakeName({ number: nums[0] })}〜${String(nums[nums.length - 1]).padStart(2, '0')}`;
     };
 
+    /**
+     * 版の Composition を履歴・差分比較モーダル用の表示データへ整形する
+     *
+     * @param versionNumber 版番号 (下書きは 0)
+     * @param createdAt 作成日時 ISO 文字列
+     * @param composition 対象の入力内容
+     * @param expandedText 展開済みのプロンプト全文
+     * @returns PromptVersionEntry
+     */
+    const toPromptVersionEntry = (
+        versionNumber: number,
+        createdAt: string,
+        composition: Composition,
+        expandedText: string,
+    ): PromptVersionEntry => {
+        const compEngine = composition.engine as EngineSettings;
+        const engineOption = engines.find(item => item.engineId === compEngine.engineId);
+        const cap = findCapability(engines, compEngine);
+        const nums = versionNumber > 0
+            ? sessionTakes
+                .filter(item => item.status !== 'deleted' && item.version === versionNumber)
+                .map(item => item.number)
+                .sort((a, b) => a - b)
+            : [];
+        return {
+            version: versionNumber,
+            createdAt,
+            takeRangeLabel: versionNumber > 0 ? formatVersionTakeRange(versionNumber) : '',
+            takeCount: nums.length,
+            promptText: expandedText,
+            engineLabel: engineOption?.label ?? compEngine.engineId,
+            model: cap.model.label || compEngine.model,
+            resolution: compEngine.resolution,
+            ratio: compEngine.ratio,
+            durationSec: session.kind === 'video' ? compEngine.duration : undefined,
+            hasAudio: session.kind === 'video' ? compEngine.generateAudio : undefined,
+            references: composition.references.map(ref => ({
+                id: `${ref.kind}:${ref.path}`,
+                label: ref.path.split('/').pop() ?? ref.path,
+                kind: ref.kind,
+                muted: ref.kind === 'video' && ref.includeAudio === false,
+            })),
+        };
+    };
+
+    // 履歴・差分比較モーダルが開いているときだけ全版の展開済みテキストと設定一覧を構築する
+    const versionDiffEntries: PromptVersionEntry[] = isVersionDiffOpen.value === true
+        ? restorableVersions.map((ver) => {
+            const restored = restoreVersionComposition(ver, data.blocks);
+            const verRefs = restored.composition.references.map(ref => toReferenceItem(ref, data.references, session.referenceAvailability));
+            const expandedText = expandPromptDoc(restored.composition.prompt as PromptDoc, verRefs, blocks);
+            return toPromptVersionEntry(ver.version, ver.createdAt, restored.composition, expandedText);
+        })
+        : [];
+    const currentDraftDiffEntry: PromptVersionEntry | null = isVersionDiffOpen.value === true
+        ? toPromptVersionEntry(0, new Date().toISOString(), draft.value, promptText)
+        : null;
+
+    // 現在の下書きが最新の版と同じプロンプト・設定なら、復元ボタンを控えめ表示にして誤クリックを抑える
+    const isDraftMatchingLatestVersion = latestVersion !== null && (() => {
+        const latestRestored = restoreVersionComposition(latestVersion, data.blocks).composition;
+        const latestPromptText = expandPromptDoc(latestRestored.prompt as PromptDoc, references, blocks);
+        return latestPromptText === promptText
+            && stableStringify(latestRestored.engine) === stableStringify(draft.value.engine);
+    })();
+
     const restoreTrigger = (latestVersion !== null || latestPromptTake !== null) ? (
-        <ButtonGroup size="sm" variant="flat" color="primary" className="shrink-0">
-            <Tooltip content="このセッションで最後に使ったプロンプト・参照・生成設定をフォームへ復元します">
-                <Button
-                    startContent={<Icon icon="solar:restart-linear" width="15" />}
-                    onPress={() => {
-                        if (latestVersion !== null) {
-                            restoreVersion(latestVersion.version);
-                        } else if (latestPromptTake !== null) {
-                            restoreFromTake(latestPromptTake.id);
-                        }
-                    }}
+        <div className="flex shrink-0 items-center gap-1">
+            <ButtonGroup size="sm" variant="flat" color={isDraftMatchingLatestVersion === true ? 'default' : 'primary'} className="shrink-0">
+                <Tooltip content={isDraftMatchingLatestVersion === true
+                    ? `現在の下書きは最新版 (v${latestVersion!.version}) と同じ内容です`
+                    : 'このセッションで最後に使ったプロンプト・参照・生成設定をフォームへ復元します'}
                 >
-                    {latestVersion !== null ? `設定を復元 (v${latestVersion.version})` : `設定を復元 (${takeName(latestPromptTake!.number)})`}
-                </Button>
-            </Tooltip>
-            {restorableVersions.length > 1 && (
-                <Dropdown placement="top-start">
-                    <DropdownTrigger>
-                        <Button isIconOnly aria-label="別の版を選んで復元">
-                            <Icon icon="solar:alt-arrow-down-linear" width="14" />
-                        </Button>
-                    </DropdownTrigger>
-                    <DropdownMenu
-                        aria-label="復元する版を選ぶ"
-                        className="max-h-72 max-w-md overflow-y-auto"
-                        onAction={(key) => restoreVersion(Number(key))}
+                    <Button
+                        startContent={<Icon icon="solar:restart-linear" width="15" />}
+                        onPress={() => {
+                            if (latestVersion !== null) {
+                                restoreVersion(latestVersion.version);
+                            } else if (latestPromptTake !== null) {
+                                restoreFromTake(latestPromptTake.id);
+                            }
+                        }}
                     >
-                        {restorableVersions.map((ver) => {
-                            const takeRange = formatVersionTakeRange(ver.version);
-                            const expandedText = expandPromptDoc(ver.composition.prompt as PromptDoc, references, blocks);
-                            const previewText = summarizePromptBody(expandedText);
-                            const refCount = ver.composition.references.length;
-                            return (
+                        {latestVersion !== null ? `設定を復元 (v${latestVersion.version})` : `設定を復元 (${formatTakeName({ number: latestPromptTake!.number })})`}
+                    </Button>
+                </Tooltip>
+                {restorableVersions.length > 1 && (
+                    <Dropdown placement="top-start">
+                        <DropdownTrigger>
+                            <Button isIconOnly aria-label="別の版を選んで復元" className="border-l border-white/15">
+                                <Icon icon="solar:alt-arrow-down-linear" width="14" />
+                            </Button>
+                        </DropdownTrigger>
+                        <DropdownMenu
+                            aria-label="復元する版を選ぶ"
+                            className="max-h-72 max-w-md overflow-y-auto"
+                            onAction={(key) => {
+                                if (key === 'open-diff') {
+                                    diffTargetVersion.value = latestVersion?.version ?? null;
+                                    isVersionDiffOpen.value = true;
+                                    return;
+                                }
+                                restoreVersion(Number(key));
+                            }}
+                        >
+                            {[
                                 <DropdownItem
-                                    key={String(ver.version)}
-                                    description={previewText}
-                                    startContent={<Icon icon="solar:history-linear" width="15" />}
+                                    key="open-diff"
+                                    description="全版のプロンプト差分 (diff) と設定変更を並べて見比べます"
+                                    startContent={<Icon icon="solar:code-square-linear" width="15" />}
                                 >
-                                    {[
-                                        `v${ver.version}`,
-                                        ...(takeRange !== '' ? [takeRange] : []),
-                                        ver.composition.engine.model,
-                                        ...(refCount > 0 ? [`参照 ${refCount}件`] : []),
-                                    ].join(' · ')}
-                                </DropdownItem>
-                            );
-                        })}
-                    </DropdownMenu>
-                </Dropdown>
+                                    {`履歴と差分を比較 (全 ${restorableVersions.length} 版)`}
+                                </DropdownItem>,
+                                ...restorableVersions.map((ver) => {
+                                    const takeRange = formatVersionTakeRange(ver.version);
+                                    const expandedText = expandPromptDoc(ver.composition.prompt as PromptDoc, references, blocks);
+                                    const previewText = summarizePromptBody(expandedText);
+                                    const refCount = ver.composition.references.length;
+                                    return (
+                                        <DropdownItem
+                                            key={String(ver.version)}
+                                            description={previewText}
+                                            startContent={<Icon icon="solar:history-linear" width="15" />}
+                                        >
+                                            {[
+                                                `v${ver.version}`,
+                                                ...(takeRange !== '' ? [takeRange] : []),
+                                                ver.composition.engine.model,
+                                                ...(refCount > 0 ? [`参照 ${refCount}件`] : []),
+                                            ].join(' · ')}
+                                        </DropdownItem>
+                                    );
+                                }),
+                            ]}
+                        </DropdownMenu>
+                    </Dropdown>
+                )}
+            </ButtonGroup>
+            {restorableVersions.length >= 1 && (
+                <Tooltip content={`プロンプト版の履歴と差分 (diff) を比較 (全 ${restorableVersions.length} 版)`}>
+                    <Button
+                        size="sm"
+                        variant="flat"
+                        isIconOnly
+                        aria-label="プロンプト版の履歴と差分を比較"
+                        onPress={() => {
+                            diffTargetVersion.value = latestVersion?.version ?? null;
+                            isVersionDiffOpen.value = true;
+                        }}
+                    >
+                        <Icon icon="solar:history-linear" width="16" />
+                    </Button>
+                </Tooltip>
             )}
-        </ButtonGroup>
+        </div>
     ) : undefined;
 
     const formContent = (
@@ -1048,7 +1135,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 footerActions={restoreTrigger}
                 onCreateBlock={async (block) => {
                     const result = await blockOperation.run<{ id: string }>({ intent: 'createBlock', name: block.name, content: block.content }, sessionPath);
-                    if (reportFailure(result) === false) {
+                    if (isSucceeded(result) === false) {
                         return null;
                     }
                     void showSnackbar('success', `定型文ブロック「${block.name}」を作りました。ほかのセッションでも使えます。`);
@@ -1056,7 +1143,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 }}
                 onUpdateBlock={async (blockId, block: { name: string; content: { paragraphs: BlockInline[][] } }) => {
                     const result = await blockOperation.run({ intent: 'editBlock', blockID: blockId, name: block.name, content: block.content }, sessionPath);
-                    reportFailure(result);
+                    isSucceeded(result);
                 }}
                 onNotify={(level, text) => void showSnackbar(level, text)}
             />
@@ -1169,7 +1256,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                             seconds: payload.timeSec,
                             destination: { projectID: project.id, kind: destination.kind },
                         });
-                        if (reportFailure(frameResult) === false) return false;
+                        if (isSucceeded(frameResult) === false) return false;
                         void showSnackbar('success', `${frameResult.result.name} を 02_Reference/${destination.kind} に保存しました。`, {
                             timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
                             action: { label: '素材ツールで開く', icon: 'solar:magic-stick-3-linear', onPress: () => navigate(`${projectPath}/materials?path=${encodeURIComponent(frameResult.result.path)}`) },
@@ -1186,7 +1273,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                                 seconds: payload.timeSec,
                                 destination: { projectID: project.id, kind: payload.destinationKind },
                             });
-                            if (reportFailure(frameResult) === false) return false;
+                            if (isSucceeded(frameResult) === false) return false;
                             imagePath = frameResult.result.path;
                         }
                         const rmbgResult = await materialOperation.run({
@@ -1194,7 +1281,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                             path: imagePath,
                             options: { tool: 'image-rmbg' },
                         });
-                        if (reportFailure(rmbgResult) === false) return false;
+                        if (isSucceeded(rmbgResult) === false) return false;
                         void showSnackbar('success', '背景除去 (RMBG 2.0) の処理を開始しました。素材ツールで結果を確認して保存できます。', {
                             timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
                             action: { label: '素材ツールで開く', icon: 'solar:magic-stick-3-linear', onPress: () => navigate(`${projectPath}/materials?path=${encodeURIComponent(imagePath)}`) },
@@ -1212,13 +1299,23 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                             mp4_background: 'GB (Green Background)',
                         },
                     });
-                    if (reportFailure(samResult) === false) return false;
+                    if (isSucceeded(samResult) === false) return false;
                     void showSnackbar('success', 'SAM 3.1 の動画切り抜きを開始しました。素材ツールで結果を確認して保存できます。', {
                         timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
                         action: { label: '素材ツールで開く', icon: 'solar:magic-stick-3-linear', onPress: () => navigate(`${projectPath}/materials?path=${encodeURIComponent(payload.filePath)}`) },
                     });
                     return true;
                 }}
+            />
+            <PromptVersionDiffModal
+                isOpen={isVersionDiffOpen.value}
+                versions={versionDiffEntries}
+                currentDraft={currentDraftDiffEntry}
+                initialTargetVersion={diffTargetVersion.value}
+                onClose={() => {
+                    isVersionDiffOpen.value = false;
+                }}
+                onRestoreVersion={restoreVersion}
             />
             <Modal
                 isOpen={isAutoPolicyOpen.value}
@@ -1257,7 +1354,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             intent: 'assignTakeToVConCuts',
             takeID: takeId,
         });
-        if (reportFailure(result) === false) {
+        if (isSucceeded(result) === false) {
             return;
         }
         const count = result.result.updatedCutIds.length;
@@ -1336,7 +1433,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             onRate={async (takeIds: string[], axis: RatingAxis, value: RatingValue | null) => {
                 overrideTakes(takeIds, take => ({ ratings: { ...take.ratings, [axis]: value } }));
                 const result = await runTakeOperation({ intent: 'rateTakes', takeIDs: takeIds, ratings: { [axis]: value } });
-                if (reportFailure(result) === true) {
+                if (isSucceeded(result) === true) {
                     // 画像は評価が1つだけなので、映像と音声を言い分けない
                     const axisName = session.kind === 'image' ? '' : axis === 'video' ? '映像' : '音声';
                     const label = value === null ? `${axisName}の評価を外しました` : `${axisName === '' ? '評価' : axisName}を「${['', '部分的に使える', '使える', '本命'][value]}」にしました`;
@@ -1359,7 +1456,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             onSetRejected={async (takeIds, isRejected) => {
                 overrideTakes(takeIds, () => ({ isRejected }));
                 const result = await runTakeOperation({ intent: 'setRejected', takeIDs: takeIds, isRejected });
-                if (reportFailure(result) === true) {
+                if (isSucceeded(result) === true) {
                     void showSnackbar('success', isRejected === true
                         ? `${takeNames(takeIds)} を不採用にしました (Rejected フォルダへ移しました)。`
                         : `${takeNames(takeIds)} を不採用から戻しました。`, {
@@ -1390,11 +1487,11 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 }
                 const source = sessionTakes.find(take => take.id === takeId);
                 const result = await generationOperation.run<TakeView>({ intent: 'generate', draftTakeID: takeId, approvedEstimateJpy: finalizeQuote.cost.estimatedJpy });
-                if (reportFailure(result) === false) {
+                if (isSucceeded(result) === false) {
                     return;
                 }
                 revealRequest.value = { takeId: result.result.id, key: (revealRequest.value?.key ?? 0) + 1 };
-                void showSnackbar('success', `${source !== undefined ? takeName(source.number) : '下書き'} を ${finalizeQuote.composition.engine.resolution} で本生成します。${queuedMessage(result.result, finalizeQuote.cost.estimatedJpy)}`);
+                void showSnackbar('success', `${source !== undefined ? formatTakeName({ number: source.number }) : '下書き'} を ${finalizeQuote.composition.engine.resolution} で本生成します。${queuedMessage(result.result, finalizeQuote.cost.estimatedJpy)}`);
             }}
             onRestorePrompt={restoreFromTake}
             onAssignToVCon={session.kind === 'video' && hasLinkedCuts === true ? assignTakeToVCon : undefined}
@@ -1416,22 +1513,22 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 }
                 const take = sessionTakes.find(item => item.id === takeId);
                 // 置き場所の面には、保存する名前の見込みを出す (同じ名前があればサーバーが -02 から付け直す)
-                const name = `${session.name}_${takeName(take?.number ?? 0)}_${seconds.toFixed(2)}s.png`;
+                const name = `${session.name}_${formatTakeName({ number: take?.number ?? 0 })}_${seconds.toFixed(2)}s.png`;
                 pendingFrame.value = { takeId, seconds, file: new File([], name) };
             }}
             onApprove={async (takeId) => {
                 const take = sessionTakes.find(item => item.id === takeId);
                 // 予約したときの見積もりで承認する (金額が変わっていればサーバーが理由付きで断る)
                 const result = await approvalOperation.run({ intent: 'approveReservation', takeID: takeId, approvedEstimateJpy: take?.cost?.estimatedJpy ?? 0 });
-                if (reportFailure(result) === true) {
-                    void showSnackbar('success', `${takeName(take?.number ?? 0)} の投入を承認しました。待ち行列で順番が来たら投入します。`);
+                if (isSucceeded(result) === true) {
+                    void showSnackbar('success', `${formatTakeName({ number: take?.number ?? 0 })} の投入を承認しました。待ち行列で順番が来たら投入します。`);
                 }
             }}
             onCancel={async (takeId) => {
                 const take = sessionTakes.find(item => item.id === takeId);
                 const result = await approvalOperation.run({ intent: 'cancelGeneration', takeID: takeId });
-                if (reportFailure(result) === true) {
-                    void showSnackbar('success', `${takeName(take?.number ?? 0)} を取り消しました。生成はされず、料金もかかりません。`);
+                if (isSucceeded(result) === true) {
+                    void showSnackbar('success', `${formatTakeName({ number: take?.number ?? 0 })} を取り消しました。生成はされず、料金もかかりません。`);
                 }
             }}
         />

@@ -6,7 +6,7 @@ import type { StoredUploadDestination } from '~/stores/uploadDestination';
 
 
 /** UI ステートの部分的な変更 (指定した項目だけを保存する) */
-export interface UIStateChange {
+interface UIStateChange {
     /** 列のキーごとの幅 (px) */
     columnWidths?: Record<string, number>;
     lastUploadDestination?: StoredUploadDestination;

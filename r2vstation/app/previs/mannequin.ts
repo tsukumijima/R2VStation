@@ -7,7 +7,7 @@ export type MannequinPose = 'stand' | 'sit' | 'walk' | 'wave' | 'point';
 export const MANNEQUIN_HEAD_PIVOT_NAME = 'headPivot';
 
 /** 積み木棒人間を生成するための設定 */
-export interface MannequinSpec {
+interface MannequinSpec {
     /** 識別 ID */
     id: string;
     /** キャラクター名 */

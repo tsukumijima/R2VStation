@@ -113,7 +113,7 @@ export function expandPromptDoc(doc: PromptDoc, references: readonly ReferenceIt
  * @param labels refId から表示名への対応
  * @returns 展開した文字列
  */
-export function expandPromptInlines(inlines: readonly PromptInline[], labels: ReadonlyMap<string, string>): string {
+function expandPromptInlines(inlines: readonly PromptInline[], labels: ReadonlyMap<string, string>): string {
     return inlines.map(inline => inline.type === 'text' ? inline.text : `@${labels.get(inline.refId) ?? '参照なし'}`).join('');
 }
 

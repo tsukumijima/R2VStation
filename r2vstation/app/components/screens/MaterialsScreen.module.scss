@@ -220,24 +220,47 @@
     }
 
     &__folder {
+        min-width: 0;
+        overflow: hidden;
         color: rgb(var(--text-normal));
         font-size: 13px;
         font-weight: 700;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     &__count {
+        flex-shrink: 0;
         padding: 1px 8px;
         border-radius: 999px;
         background: rgb(var(--background-light));
         color: rgb(var(--text-light));
         font-size: 11px;
         font-variant-numeric: tabular-nums;
+        white-space: nowrap;
     }
 
     &__hint {
+        min-width: 0;
         margin-left: auto;
+        overflow: hidden;
         color: rgb(var(--text-placeholder));
         font-size: 11.5px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__selection-bar {
+        display: flex;
+        flex-shrink: 0;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 14px;
+        border-bottom: 1px solid rgb(var(--color-primary) / 0.35);
+        background: rgb(var(--color-primary) / 0.1);
+        color: rgb(var(--text-normal));
+        font-size: 12px;
     }
 
     &__empty {
@@ -264,6 +287,7 @@
     }
 
     &__card {
+        position: relative;
         display: flex;
         flex-direction: column;
         gap: 6px;
@@ -273,12 +297,57 @@
         background: rgb(var(--background-dark) / 0.65);
         text-align: left;
         cursor: pointer;
-        transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.14s ease;
+        transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
 
         &:hover {
             border-color: rgb(var(--color-primary) / 0.7);
             background: rgb(var(--background-light) / 0.45);
             transform: translateY(-1px);
+
+            .material-gallery__check {
+                opacity: 1;
+            }
+        }
+
+        &--selected {
+            border-color: rgb(var(--color-primary));
+            background: rgb(var(--color-primary) / 0.14);
+            box-shadow: 0 0 0 1px rgb(var(--color-primary) / 0.55);
+
+            .material-gallery__check {
+                opacity: 1;
+            }
+        }
+    }
+
+    &__check {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        z-index: 2;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        border: 1.5px solid rgb(255 255 255 / 0.8);
+        border-radius: 6px;
+        background: rgb(0 0 0 / 0.58);
+        color: #fff;
+        opacity: 0;
+        cursor: pointer;
+        transition: opacity 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
+
+        &:hover,
+        &:focus-visible {
+            opacity: 1;
+            border-color: rgb(var(--color-primary-light));
+        }
+
+        &--checked {
+            opacity: 1;
+            border-color: rgb(var(--color-primary));
+            background: rgb(var(--color-primary));
         }
     }
 

@@ -58,7 +58,7 @@ export function findCapability(engines: readonly EngineOption[], settings: Engin
  * @param settings 直す前の設定
  * @returns 能力の範囲に収めた設定
  */
-export function normalizeEngineSettings(engines: readonly EngineOption[], settings: EngineSettings): EngineSettings {
+function normalizeEngineSettings(engines: readonly EngineOption[], settings: EngineSettings): EngineSettings {
     const { engine, model } = findCapability(engines, settings);
     return {
         engineId: engine.engineId,

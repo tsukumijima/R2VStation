@@ -201,10 +201,6 @@
     gap: 8px;
     padding: 10px 10px 72px;
 
-    &--tile {
-        grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-    }
-
     .take-panel--mobile & {
         grid-template-columns: repeat(2, minmax(0, 1fr));
         padding: 6px 6px 72px;
@@ -238,8 +234,7 @@
         box-shadow: 0 0 0 2px rgb(var(--color-primary));
     }
 
-    &--rejected &__image,
-    &--rejected &__tile {
+    &--rejected &__image {
         opacity: 0.35;
     }
 
@@ -248,14 +243,6 @@
         width: 100%;
         height: 100%;
         object-fit: cover;
-        pointer-events: none;
-    }
-
-    &__tile {
-        display: block;
-        width: 100%;
-        height: 100%;
-        object-fit: contain;
         pointer-events: none;
     }
 

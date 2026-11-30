@@ -79,7 +79,7 @@ interface ReferenceChipAttributes {
  * @param references 参照欄の並び
  * @returns 参照欄にあればその参照、なければ null
  */
-export function resolveChipReference(attributes: ReferenceChipAttributes, references: readonly ReferenceItem[]): ReferenceItem | null {
+function resolveChipReference(attributes: ReferenceChipAttributes, references: readonly ReferenceItem[]): ReferenceItem | null {
     const byId = attributes.refId === null ? undefined : references.find(reference => reference.refId === attributes.refId);
     if (byId !== undefined) {
         return byId;
@@ -496,7 +496,7 @@ function ReferenceChipView({ node, extension, selected }: NodeViewProps) {
 /**
  * チップの左に出す小さいサムネイル (画像は縮小、動画は代表フレーム、音声はアイコン)
  */
-export function ChipThumbnail({ reference, isMissing }: { reference: ReferenceItem | null; isMissing: boolean }) {
+function ChipThumbnail({ reference, isMissing }: { reference: ReferenceItem | null; isMissing: boolean }) {
     // 参照欄にない参照は、送る前に気づけるように警告のアイコンにする
     if (isMissing === true || reference === null) {
         return <Icon icon="solar:link-broken-linear" width="16" className={styles['reference-chip__icon']} />;
@@ -510,7 +510,7 @@ export function ChipThumbnail({ reference, isMissing }: { reference: ReferenceIt
 /**
  * チップに重ねたときの大きいプレビュー
  */
-export function ChipPreview({ reference, label, isMissing }: { reference: ReferenceItem | null; label: string; isMissing: boolean }) {
+function ChipPreview({ reference, label, isMissing }: { reference: ReferenceItem | null; label: string; isMissing: boolean }) {
     if (isMissing === true || reference === null) {
         return (
             <div className="max-w-64 p-1 text-sm leading-[1.6]">

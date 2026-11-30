@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 
 /** 被写界深度 (DoF) のパラメータ */
-export interface DofParams {
+interface DofParams {
     isEnabled: boolean;
     focalLength: number;
     fStop: number;

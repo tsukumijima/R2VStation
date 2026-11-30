@@ -4,31 +4,13 @@ import Utils from '~/utils';
 
 
 /** 左の一覧の幅として許容する最小値 (px) */
-export const LIST_PANE_WIDTH_MIN_PX = 192;
+const LIST_PANE_WIDTH_MIN_PX = 192;
 
 /** 右の詳細に必ず残す最小の幅 (px) */
-export const DETAIL_PANE_WIDTH_MIN_PX = 640;
-
-/** 左の一覧の幅の既定値 (px) */
-export const LIST_PANE_WIDTH_DEFAULT_PX = 240;
+const DETAIL_PANE_WIDTH_MIN_PX = 640;
 
 /** キーボード操作1回あたりの幅の変更量 (px) */
 const KEYBOARD_STEP_PX = 16;
-
-
-/**
- * 一覧の幅を、最小幅と右の詳細に残す最小幅の間に収める
- *
- * 広い画面で保存した幅を狭い画面で開いたときや、ウィンドウを縮めたときにも、詳細の最小幅を残した一覧の幅を返す。
- * ドラッグ中は一覧の左端からの距離で同じ上限を掛ける。
- *
- * @param widthPx 収めたい幅 (px)
- * @returns 収めた幅 (px)
- */
-export function clampListPaneWidth(widthPx: number): number {
-    const maximumWidth = Math.max(LIST_PANE_WIDTH_MIN_PX, window.innerWidth - DETAIL_PANE_WIDTH_MIN_PX);
-    return Math.round(Utils.clamp(widthPx, LIST_PANE_WIDTH_MIN_PX, maximumWidth));
-}
 
 
 interface ListPaneResizeHandleProps {

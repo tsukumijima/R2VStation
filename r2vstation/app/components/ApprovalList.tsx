@@ -29,10 +29,6 @@ interface ApprovalListProps {
     onCancel: (takeId: string) => void;
     /** 並べ替えた後の待ち行列の並びを通知する */
     onReorderQueue: (takeIds: string[]) => void;
-    /** 操作できない理由 (サーバー側がまだないときなど)。あれば投入・取り消し・並べ替えを押せなくして理由を出す */
-    disabledReason?: string | null;
-    /** 並べ替えできない理由 (全作品の待ち行列が見えない画面など)。あればドラッグを止めて理由を出す */
-    reorderDisabledReason?: string | null;
 }
 
 
@@ -42,8 +38,7 @@ interface ApprovalListProps {
  * 予約は内容と見積もりを見て「約 ¥X で投入」を押す。課金のある予約は生成バーと同じく、もう一度押したときに投入する。
  * 待ち行列はドラッグで並べ替え、取り消せる。
  */
-export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueue, disabledReason = null, reorderDisabledReason = null }: ApprovalListProps) {
-    const isDisabled = disabledReason !== null;
+export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueue }: ApprovalListProps) {
     // 上限の判定には、実績に加えて投入済みでまだ完了していない分の見積もりも含める
     const spentJpy = budget !== null ? budget.usedJpy + budget.committedJpy : 0;
     const reserved = items.filter(item => item.status === 'reserved');
@@ -85,13 +80,6 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
 
     return (
         <div className={`${styles['approval-list']} scrollbar-thin`}>
-            {/* 操作できない間は、何ができないかを先に出す */}
-            {isDisabled === true && (
-                <p className={styles['approval-list__notice']} role="status">
-                    <Icon icon="solar:info-circle-linear" width="16" className="mt-0.5 shrink-0" />
-                    {disabledReason}。内容と見積もりの確認だけできます。
-                </p>
-            )}
             {/* 今月の利用状況 (承認するかを決める材料) */}
             {budget !== null && (
                 <p className={styles['approval-list__budget']}>
@@ -117,7 +105,7 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
                         <article key={item.takeId} className={styles['approval-item']}>
                             <ApprovalSummary item={item} />
                             <div className={styles['approval-item__actions']}>
-                                <Button size="sm" variant="light" isDisabled={isDisabled} startContent={<Icon icon="solar:close-circle-linear" width="18" />} onPress={() => onCancel(item.takeId)}>
+                                <Button size="sm" variant="light" startContent={<Icon icon="solar:close-circle-linear" width="18" />} onPress={() => onCancel(item.takeId)}>
                                     取り消す
                                 </Button>
                                 <Tooltip
@@ -132,7 +120,7 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
                                             label={item.estimateJpy > 0 ? `約 ¥${formatJpy(item.estimateJpy)} で投入` : '追加の料金なしで投入'}
                                             armedLabel={`もう一度押して ¥${formatJpy(item.estimateJpy)} で投入`}
                                             icon="solar:videocamera-record-linear"
-                                            isDisabled={isOverBudget || isDisabled || item.unavailableReason !== null}
+                                            isDisabled={isOverBudget || item.unavailableReason !== null}
                                             onConfirm={() => onApprove(item.takeId)}
                                         />
                                     </span>
@@ -149,7 +137,6 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
                     待ち行列
                     <span className={styles['approval-list__count']}>{queue.value.length}</span>
                 </h2>
-                {queue.value.length > 1 && reorderDisabledReason !== null && <p className={styles['approval-list__empty']}>{reorderDisabledReason}</p>}
                 {queue.value.length === 0 && <p className={styles['approval-list__empty']}>待ち行列は空です。Unlimited の枠が埋まっているときに生成したものがここに並びます。</p>}
                 <DndContext
                     sensors={sensors}
@@ -162,7 +149,7 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
                 >
                     <SortableContext items={queue.value.map(item => item.takeId)} strategy={verticalListSortingStrategy}>
                         {queue.value.map((item, index) => (
-                            <QueueRow key={item.takeId} item={item} position={index + 1} isDisabled={isDisabled} isReorderable={reorderDisabledReason === null} onCancel={() => onCancel(item.takeId)} />
+                            <QueueRow key={item.takeId} item={item} position={index + 1} onCancel={() => onCancel(item.takeId)} />
                         ))}
                     </SortableContext>
                 </DndContext>
@@ -251,8 +238,8 @@ function ApprovalSummary({ item }: { item: ApprovalItem }) {
 /**
  * 待ち行列の1件 (ドラッグで並べ替える)
  */
-function QueueRow({ item, position, isDisabled, isReorderable, onCancel }: { item: ApprovalItem; position: number; isDisabled: boolean; isReorderable: boolean; onCancel: () => void }) {
-    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.takeId, disabled: isDisabled || isReorderable === false });
+function QueueRow({ item, position, onCancel }: { item: ApprovalItem; position: number; onCancel: () => void }) {
+    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.takeId });
     return (
         <article
             ref={setNodeRef}
@@ -265,7 +252,7 @@ function QueueRow({ item, position, isDisabled, isReorderable, onCancel }: { ite
             </button>
             <ApprovalSummary item={item} />
             <div className={styles['approval-item__actions']}>
-                <Button size="sm" variant="light" isDisabled={isDisabled} startContent={<Icon icon="solar:close-circle-linear" width="18" />} onPress={onCancel}>
+                <Button size="sm" variant="light" startContent={<Icon icon="solar:close-circle-linear" width="18" />} onPress={onCancel}>
                     取り消す
                 </Button>
             </div>

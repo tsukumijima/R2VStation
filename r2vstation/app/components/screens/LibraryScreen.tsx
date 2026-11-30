@@ -12,7 +12,7 @@ import { toBlockItem, toCatalogItem } from '~/components/screens/viewModels';
 import { UploadModal } from '~/components/UploadModal';
 import { CharacterSettingsModal } from '~/components/vcon/CharacterSettingsModal';
 import { showSnackbar } from '~/contexts/snackbar';
-import { useOperation } from '~/hooks/useOperation';
+import { isSucceeded, useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
 import { useSaveUIState } from '~/hooks/useUIState';
 import { LIBRARY_REFERENCE_KINDS, adoptStoredUploadDestination, describeUploadDestination, rememberUploadDestination } from '~/stores/uploadDestination';
@@ -21,7 +21,6 @@ import { expandBlockInlines } from '~/utils/PromptDoc';
 import styles from './LibraryScreen.module.scss';
 
 import type { PromptBlockItem, ReferenceItem } from '~/components/GenerateViewModels';
-import type { OperationResult } from '~/hooks/useOperation';
 import type { ResolvedCharacterConfig } from '~/previs/previs-engine';
 import type { LibraryLoaderData } from '~/routes/library';
 import type { StoredUploadDestination, UploadDestination } from '~/stores/uploadDestination';
@@ -94,20 +93,6 @@ export function LibraryScreen() {
     }));
 
     /**
-     * 失敗した操作の理由を出す
-     *
-     * @param result action の結果
-     * @returns 成功していれば true
-     */
-    const isSucceeded = (result: OperationResult): boolean => {
-        if (result.ok === false) {
-            void showSnackbar('error', result.error);
-            return false;
-        }
-        return true;
-    };
-
-    /**
      * 名前を付けて空の定型文ブロックを作り、そのまま編集の面を開く
      */
     const createBlock = async () => {
@@ -115,7 +100,7 @@ export function LibraryScreen() {
         isCreatingBlock.value = true;
         try {
             const result = await blockOperation.run<{ id: string; name: string }>({ intent: 'createBlock', name, content: { paragraphs: [[]] } });
-            if (isSucceeded(result) === false || result.ok === false) {
+            if (isSucceeded(result) === false) {
                 return;
             }
             isNamingBlock.value = false;

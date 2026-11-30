@@ -83,12 +83,23 @@ export function ErrorBoundary() {
                             <p className="text-lg font-bold text-app-normal">問題が発生したため、画面を表示できませんでした</p>
                             <p className="mt-2 text-sm text-app-light">再読み込みしても直らない場合は、R2VStation サーバーのログを確認してください。</p>
                             {errorStatus !== null && (
-                                <p className="mt-3 font-mono text-xs text-app-light/70">HTTP {errorStatus}</p>
+                                <p className="mt-3 inline-block rounded-md bg-app-light/10 px-2.5 py-1 font-mono text-xs font-bold text-app-normal">HTTP {errorStatus}</p>
                             )}
                         </div>
-                        <Button color="primary" startContent={<Icon icon="solar:restart-linear" width="18" />} onPress={() => window.location.reload()}>
-                            再読み込み
-                        </Button>
+                        <div className="flex flex-wrap items-center justify-center gap-3">
+                            <Button
+                                variant="flat"
+                                startContent={<Icon icon="solar:folder-with-files-linear" width="18" />}
+                                onPress={() => {
+                                    window.location.href = '/';
+                                }}
+                            >
+                                作品一覧へ戻る
+                            </Button>
+                            <Button color="primary" startContent={<Icon icon="solar:restart-linear" width="18" />} onPress={() => window.location.reload()}>
+                                再読み込み
+                            </Button>
+                        </div>
                     </div>
                 </HeroUIProvider>
                 <Scripts />

@@ -25,14 +25,13 @@ function formatTakeShortLabel(fileName: string): string {
 }
 
 /** ドロワーに表示するテイクの要約 */
-export interface DrawerTakeSummary {
+interface DrawerTakeSummary {
     id: string;
     fileName: string;
     filePath: string;
     thumbnailUrl?: string;
     durationSec?: number;
     visualRating?: number;
-    status: string;
     isRejected: boolean;
 }
 
@@ -104,6 +103,28 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
     const linkedSessions = sessions.filter((session) => (
         linkedIds.has(session.id) || (selectedCut !== null && session.linkedCutIds.includes(selectedCut.id))
     ));
+    // 現在カットへ当て込まれている動画がどのセッションのどのテイクかを ID またはファイルパス一致で特定する
+    const assignedMatch = (() => {
+        if (selectedCut?.mode !== 'video') return null;
+        if (selectedCut.selectedTakeRef !== undefined) {
+            const matchedSession = sessions.find((item) => item.id === selectedCut.selectedTakeRef?.sessionId);
+            const matchedTake = matchedSession?.takes.find((item) => item.id === selectedCut.selectedTakeRef?.takeId);
+            if (matchedSession !== undefined && matchedTake !== undefined) {
+                return { session: matchedSession, take: matchedTake };
+            }
+        }
+        const sourcePath = selectedCut.videoSource?.filePath;
+        if (sourcePath !== undefined) {
+            for (const session of sessions) {
+                const matchedTake = session.takes.find((item) => item.filePath === sourcePath);
+                if (matchedTake !== undefined) {
+                    return { session, take: matchedTake };
+                }
+            }
+        }
+        return null;
+    })();
+    const assignedSessionId = assignedMatch?.session.id ?? null;
     const displaySessions = activeTab.value === 'linked' ? linkedSessions : sessions;
     // 「当て込み開始秒」は実際に動画を割り当て済みか、現在表示中のタブに候補があるときだけ見せる
     const hasAssignableCandidates = (activeTab.value === 'general' && generalVideos.length > 0)
@@ -112,7 +133,7 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
     const shouldShowTrimBar = selectedCut !== null && (selectedCut.mode === 'video' || hasAssignableCandidates === true);
 
     /**
-     * 「すべて」タブでセッションを展開しているか判定する (明示開閉がなければ紐づけ済みか先頭1件だけ開く)
+     * 「すべて」タブでセッションを展開しているか判定する (明示開閉がなければ当て込み中・紐づけ済み・先頭1件を開く)
      *
      * @param sessionId セッション ID
      * @param index 一覧内の位置
@@ -124,7 +145,9 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
         if (expandedSessionIds.value.size > 0) {
             return expandedSessionIds.value.has(sessionId);
         }
-        return isLinked === true || (linkedSessions.length === 0 && index === 0);
+        return assignedSessionId === sessionId
+            || isLinked === true
+            || (assignedSessionId === null && linkedSessions.length === 0 && index === 0);
     };
 
     /**
@@ -138,7 +161,11 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
         if (next.size === 0) {
             sessions.forEach((item, idx) => {
                 const itemLinked = selectedCut !== null && (linkedIds.has(item.id) || item.linkedCutIds.includes(selectedCut.id));
-                if (itemLinked === true || (linkedSessions.length === 0 && idx === 0)) {
+                if (
+                    assignedSessionId === item.id
+                    || itemLinked === true
+                    || (assignedSessionId === null && linkedSessions.length === 0 && idx === 0)
+                ) {
                     next.add(item.id);
                 }
             });
@@ -308,7 +335,9 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
                     <Icon icon="solar:videocamera-record-linear" width={14} className="shrink-0 text-success" />
                     <Tooltip content={selectedCut.videoSource.filePath} delay={350}>
                         <span className="min-w-0 flex-1 truncate">
-                            {selectedCut.videoSource.filePath.split('/').pop() ?? selectedCut.videoSource.filePath}
+                            {assignedMatch !== null
+                                ? `${assignedMatch.session.name} · ${formatTakeShortLabel(assignedMatch.take.fileName)}`
+                                : (selectedCut.videoSource.filePath.split('/').pop() ?? selectedCut.videoSource.filePath)}
                         </span>
                     </Tooltip>
                     <span className="shrink-0 tabular-nums text-app-placeholder">
@@ -439,7 +468,8 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
                                         <>
                                             <div className={styles['session-drawer__takes']}>
                                                 {visibleTakes.map((take) => {
-                                                    const isCurrentAssigned = selectedCut?.selectedTakeRef?.takeId === take.id;
+                                                    const isCurrentAssigned = selectedCut?.selectedTakeRef?.takeId === take.id
+                                                        || (selectedCut?.mode === 'video' && selectedCut.videoSource?.filePath === take.filePath);
                                                     const isVideoTake = session.kind === 'video' && /\.(mp4|mov|webm|mkv|avi)$/i.test(take.filePath);
                                                     return (
                                                         <div

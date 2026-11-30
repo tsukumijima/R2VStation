@@ -22,16 +22,55 @@ interface ReferencePickerModalProps {
 
 
 /**
+ * 参照パスから絞り込みチップ用のフォルダカテゴリ名を抽出する
+ *
+ * @param filePath 作品ルートからの相対パス
+ * @returns カテゴリラベル (Library / Location / Look / Motion / Other 等)
+ */
+function resolveFolderCategory(filePath: string): string {
+    const parts = filePath.split('/');
+    if (parts[0] === 'Library') return 'Library';
+    if (parts[1] === '02_Reference' && parts[2] !== undefined) return parts[2];
+    if (parts[1] === '04_Media' && parts[2] === 'Generated') return '生成画像';
+    return parts[1] ?? 'その他';
+}
+
+
+/**
  * 作品と Library のフォルダにあるファイルから参照を選ぶ面
  *
- * 押すたびに参照欄へ足す・外すを切り替え、何枚でも続けて選べる。名前と説明文で絞り込める。
+ * 押すたびに参照欄へ足す・外すを切り替え、何枚でも続けて選べる。名前と説明文・フォルダ別チップで絞り込める。
  */
 export function ReferencePickerModal({ isOpen, references, selectedPaths, onToggle, onClose }: ReferencePickerModalProps) {
     const query = useSignal('');
+    const activeCategory = useSignal<string>('all');
+
+    // 実在するフォルダカテゴリだけを優先順 (Look・Location・Motion・Library・その他) でチップ化する
+    const preferredOrder = ['Look', 'Location', 'Motion', 'Other', 'Library', '生成画像'];
+    const categoryCounts = new Map<string, number>();
+    for (const reference of references) {
+        const cat = resolveFolderCategory(reference.path);
+        categoryCounts.set(cat, (categoryCounts.get(cat) ?? 0) + 1);
+    }
+    const categories = [...categoryCounts.keys()].sort((a, b) => {
+        const ia = preferredOrder.indexOf(a);
+        const ib = preferredOrder.indexOf(b);
+        if (ia !== -1 && ib !== -1) return ia - ib;
+        if (ia !== -1) return -1;
+        if (ib !== -1) return 1;
+        return a.localeCompare(b, 'ja');
+    });
+
     const normalized = query.value.trim().toLowerCase();
-    const filtered = normalized === ''
-        ? references
-        : references.filter(reference => `${reference.path}\n${reference.description ?? ''}`.toLowerCase().includes(normalized));
+    const filtered = references.filter((reference) => {
+        if (activeCategory.value !== 'all' && resolveFolderCategory(reference.path) !== activeCategory.value) {
+            return false;
+        }
+        if (normalized === '') {
+            return true;
+        }
+        return `${reference.path}\n${reference.description ?? ''}`.toLowerCase().includes(normalized);
+    });
 
     return (
         <Modal isOpen={isOpen} onOpenChange={isOpenNext => isOpenNext === false && onClose()} size="4xl" scrollBehavior="inside">
@@ -52,6 +91,31 @@ export function ReferencePickerModal({ isOpen, references, selectedPaths, onTogg
                             query.value = value;
                         }}
                     />
+                    {categories.length > 1 && (
+                        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="フォルダで絞り込み">
+                            <Button
+                                size="sm"
+                                variant={activeCategory.value === 'all' ? 'solid' : 'flat'}
+                                color={activeCategory.value === 'all' ? 'primary' : 'default'}
+                                startContent={<Icon icon="solar:folder-with-files-linear" width="14" />}
+                                onPress={() => { activeCategory.value = 'all'; }}
+                            >
+                                すべて ({references.length})
+                            </Button>
+                            {categories.map((cat) => (
+                                <Button
+                                    key={cat}
+                                    size="sm"
+                                    variant={activeCategory.value === cat ? 'solid' : 'flat'}
+                                    color={activeCategory.value === cat ? 'primary' : 'default'}
+                                    startContent={<Icon icon={cat === 'Library' ? 'solar:library-linear' : 'solar:folder-linear'} width="14" />}
+                                    onPress={() => { activeCategory.value = cat; }}
+                                >
+                                    {cat} ({categoryCounts.get(cat) ?? 0})
+                                </Button>
+                            ))}
+                        </div>
+                    )}
                     {filtered.length === 0 && (
                         <p className="py-6 text-center text-sm text-app-placeholder">
                             {references.length === 0

@@ -5,7 +5,7 @@ import { useSignal } from '@preact/signals-react';
 import styles from './AutoPolicyPanel.module.scss';
 
 /** プロバイダごとの自律生成上限 */
-export interface ProviderAutoPolicy {
+interface ProviderAutoPolicy {
     enabled: boolean;
     maxTakes: number | null;
     maxCredits: number | null;
@@ -49,8 +49,6 @@ export function defaultSessionAutoPolicy(): SessionAutoPolicy {
 interface AutoPolicyPanelProps {
     policy: SessionAutoPolicy;
     onChange: (next: SessionAutoPolicy) => void;
-    /** 親側の折りたたみバーで見出しを出す場合は内部見出しを隠す */
-    hideHeader?: boolean;
 }
 
 /**
@@ -59,7 +57,7 @@ interface AutoPolicyPanelProps {
  * 従来の1本ずつの承認待ちに代わり、プロバイダごとの上限本数・上限クレジット・上限円額を宣言的に設定する。
  * LLM エージェント (MCP) はこの枠内で生成 → タイル視覚検品 → 自動リテイクを完結できる。
  */
-export function AutoPolicyPanel({ policy, onChange, hideHeader = false }: AutoPolicyPanelProps) {
+export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
     // 入力途中の空欄で意図せず無制限 (null) が保存されないよう、編集中の文字列だけローカルに保持する
     const editingDrafts = useSignal<Record<string, string>>({});
 
@@ -178,24 +176,23 @@ export function AutoPolicyPanel({ policy, onChange, hideHeader = false }: AutoPo
 
     return (
         <section className={styles['auto-policy']} aria-label="自律生成ポリシー">
-            {hideHeader === false && (
-                <div className={styles['auto-policy__header']}>
-                    <div className={styles['auto-policy__title']}>
-                        <Icon icon="solar:cpu-bolt-linear" width={17} />
-                        <span>LLM 自律生成・リテイク枠</span>
-                    </div>
-                    <button
-                        type="button"
-                        className={[styles['auto-policy__toggle'], policy.enabled === true ? styles['auto-policy__toggle--on'] : ''].join(' ')}
-                        onClick={() => onChange({ ...policy, enabled: !policy.enabled })}
-                    >
-                        <Icon icon={policy.enabled === true ? 'material-symbols:check-circle' : 'material-symbols:pause-circle-outline'} width={15} />
-                        <span>{policy.enabled === true ? '有効 (枠内は自動投入)' : '停止中'}</span>
-                    </button>
+            <div className={styles['auto-policy__header']}>
+                <div className={styles['auto-policy__title']}>
+                    <Icon icon="solar:cpu-bolt-linear" width={17} />
+                    <span>LLM 自律生成・リテイク枠</span>
                 </div>
-            )}
+                <button
+                    type="button"
+                    className={[styles['auto-policy__toggle'], policy.enabled === true ? styles['auto-policy__toggle--on'] : ''].join(' ')}
+                    aria-pressed={policy.enabled}
+                    onClick={() => onChange({ ...policy, enabled: !policy.enabled })}
+                >
+                    <Icon icon={policy.enabled === true ? 'material-symbols:check-circle' : 'material-symbols:pause-circle-outline'} width={15} />
+                    <span>{policy.enabled === true ? '有効 (枠内は自動投入)' : '停止中'}</span>
+                </button>
+            </div>
 
-            {(policy.enabled === true || hideHeader === true) && (
+            {policy.enabled === true && (
                 <div className={styles['auto-policy__grid']}>
                     {PROVIDER_META.map((provider) => {
                         const row = policy.providers[provider.key] ?? { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: null };

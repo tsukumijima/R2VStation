@@ -203,18 +203,8 @@ export interface ProjectItem {
     name: string;
 }
 
-export interface SessionItem {
-    sessionId: string;
-    kind: SessionKind;
-    name: string;
-    createdAt: string;
-    takeCount: number;
-    /** 生成中・待ち行列・承認待ちのテイクがあるか */
-    hasActiveTakes: boolean;
-}
-
 /** テイクの状態 (設計書 2.4 の Take.status。deleted は一覧に渡さない) */
-export type TakeStatus = 'reserved' | 'queued' | 'submitting' | 'generating' | 'completed' | 'failed';
+type TakeStatus = 'reserved' | 'queued' | 'submitting' | 'generating' | 'completed' | 'failed';
 
 /** 評価の段階 (1 = 部分的に使える、2 = 使える、3 = 本命) */
 export type RatingValue = 1 | 2 | 3;

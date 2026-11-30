@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react';
 import { useLoaderData, useNavigate, useSearchParams } from 'react-router';
 
+import { formatTakeName } from '~/components/GenerateViewModels';
 import { mediaUrl } from '~/components/screens/viewModels';
 import { VConStudio } from '~/components/vcon/VConStudio';
 import { UNDO_SNACKBAR_TIMEOUT_SEC } from '~/constants';
@@ -116,20 +117,17 @@ export function VConScreen() {
                 id: session.id,
                 name: session.name,
                 kind: session.kind,
-                linkedCutIds: session.linkedCutIds ?? [],
-                isAutoPolicyEnabled: session.autoPolicy?.enabled === true,
-                takes: session.takes
-                    .filter((take): take is typeof take & { path: string } => take.status === 'completed' && take.path !== undefined)
-                    .map(take => ({
-                        id: take.id,
-                        fileName: `Take${String(take.number).padStart(2, '0')}`,
-                        filePath: toProjectRelativePath(take.path, projectFolder),
-                        thumbnailUrl: mediaUrl('thumbnails', take.path),
-                        durationSec: durationByRootPath.get(take.path) ?? take.engine?.duration,
-                        visualRating: take.ratings.video ?? undefined,
-                        status: take.status,
-                        isRejected: take.isRejected,
-                    })),
+                linkedCutIds: session.linkedCutIds,
+                isAutoPolicyEnabled: session.isAutoPolicyEnabled,
+                takes: session.takes.map(take => ({
+                    id: take.id,
+                    fileName: formatTakeName({ number: take.number }),
+                    filePath: toProjectRelativePath(take.path, projectFolder),
+                    thumbnailUrl: mediaUrl('thumbnails', take.path),
+                    durationSec: durationByRootPath.get(take.path) ?? take.engineDuration,
+                    visualRating: take.videoRating ?? undefined,
+                    isRejected: take.isRejected,
+                })),
             }))
     ), [data.sessions, projectFolder, durationByRootPath]);
 

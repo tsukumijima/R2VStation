@@ -218,13 +218,6 @@
         overflow: hidden;
     }
 
-    &__dur-badge {
-        flex-shrink: 0;
-        color: rgb(var(--text-placeholder));
-        font-size: 10.5px;
-        font-variant-numeric: tabular-nums;
-    }
-
     &__toggle-btn {
         display: inline-flex;
         flex-shrink: 0;
@@ -404,38 +397,5 @@
     &__frame-count {
         color: rgb(var(--text-placeholder));
         font-size: 10.5px;
-    }
-
-    &__foot-actions {
-        display: flex;
-        gap: 4px;
-    }
-
-    &__mini-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 24px;
-        height: 24px;
-        border: 1px solid rgb(var(--color-border));
-        border-radius: 5px;
-        background: transparent;
-        color: rgb(var(--text-light));
-        cursor: pointer;
-
-        &:hover:not(:disabled) {
-            background: rgb(var(--background-light));
-            color: rgb(var(--text-normal));
-        }
-
-        &:disabled {
-            opacity: 0.35;
-            cursor: default;
-        }
-
-        &--danger:hover:not(:disabled) {
-            border-color: rgb(239 68 68 / 0.6);
-            color: #fca5a5;
-        }
     }
 }

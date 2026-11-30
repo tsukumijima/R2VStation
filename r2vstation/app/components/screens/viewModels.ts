@@ -1,6 +1,7 @@
 import { mergeBlockParagraphs } from '~/utils/blockOverrides';
 import { basename, isSameIdentity } from '~/utils/PromptDoc';
 import { stableStringify } from '~/utils/stableStringify';
+import { isSubmissionUnknown } from '~/utils/takeStatus';
 
 import type {
     ApprovalItem,
@@ -14,7 +15,6 @@ import type {
     PromptBlockItem,
     ReferenceItem,
     ReferenceKind,
-    SessionItem,
     TakeItem,
 } from '~/components/GenerateViewModels';
 import type { ProjectLoaderData } from '~/routes/projects.$projectId._index';
@@ -25,14 +25,17 @@ import type { SessionLoaderData } from '~/routes/projects.$projectId.sessions.$s
  * loader のデータ (正本の形) を、部品が受け取る形 (view model) へ詰め替える
  */
 
-export type SessionView = ProjectLoaderData['sessions'][number];
-export type TakeView = SessionView['takes'][number];
-export type DraftReference = SessionView['draft']['references'][number];
+/** セッション一覧の1行 (名前・種類・作成日時・テイクの件数・生成中かどうかだけを持つ) */
+export type SessionListItemView = ProjectLoaderData['sessions'][number];
+/** 開いているセッションの全項目 (下書き・版の履歴・テイクの中身を含む) */
+export type SessionDetailView = SessionLoaderData['session'];
+export type TakeView = SessionDetailView['takes'][number];
+export type DraftReference = SessionDetailView['draft']['references'][number];
 export type ReferenceView = ProjectLoaderData['references'][number];
-export type BlockView = ProjectLoaderData['blocks'][number];
+type BlockView = ProjectLoaderData['blocks'][number];
 export type GenerationData = SessionLoaderData['generation'];
 type CapabilityEntry = GenerationData['capabilities'][number];
-export type ReferenceAvailability = SessionView['referenceAvailability'][number];
+type ReferenceAvailability = SessionDetailView['referenceAvailability'][number];
 export type GenerationEstimate = NonNullable<GenerationData['estimate']>;
 type EstimateCost = GenerationEstimate['cost'];
 
@@ -90,7 +93,7 @@ export function toEngineOptions(capabilities: GenerationData['capabilities']): E
  * @param capabilities サーバーの能力の表
  * @returns エンジンから理由への対応 (投入できるエンジンは含まない)
  */
-export function engineUnavailableReasons(capabilities: readonly CapabilityEntry[]): Map<EngineId, string> {
+function engineUnavailableReasons(capabilities: readonly CapabilityEntry[]): Map<EngineId, string> {
     const reasons = new Map<EngineId, string>();
     for (const engineId of new Set(capabilities.map(entry => entry.engineId))) {
         const entries = capabilities.filter(entry => entry.engineId === engineId);
@@ -183,6 +186,7 @@ export function mediaUrl(api: 'files' | 'thumbnails', path: string): string {
  *
  * @param reference 下書きの参照
  * @param catalog 作品と Library の参照の一覧 (説明文を引くため)
+ * @param availability 保存済みの参照について、サーバーが身元から求めた現在地
  * @returns 参照欄の1件
  */
 export function toReferenceItem(reference: DraftReference, catalog: readonly ReferenceView[], availability: readonly ReferenceAvailability[]): ReferenceItem {
@@ -245,47 +249,6 @@ export function toBlockItem(block: BlockView): PromptBlockItem {
 }
 
 /**
- * セッションに生成中・待ち行列・承認待ちのテイクがあるか
- *
- * @param session セッション
- * @returns あれば true
- */
-function hasActiveTakes(session: SessionView): boolean {
-    // 投入できたか分からずに止まっているテイクは、もう動いていないので「生成中」に数えない
-    return session.takes.some(take => ['reserved', 'queued', 'submitting', 'generating'].includes(take.status) && isSubmissionUnknown(take) === false);
-}
-
-/**
- * 投入の応答が失われ、エンジンが受け付けたか分からないまま止まっているテイクか
- *
- * サーバーは二重課金を避けるため、このテイクを自動では投入し直さず、投入中のまま止める。
- *
- * @param take テイク
- * @returns 止まっていれば true
- */
-export function isSubmissionUnknown(take: Pick<TakeView, 'status' | 'job'>): boolean {
-    return take.status === 'submitting' && take.job?.error?.step === 'submit-unknown';
-}
-
-/**
- * セッションを一覧の1行にする
- *
- * @param session セッション
- * @returns 一覧の1行
- */
-export function toSessionItem(session: SessionView): SessionItem {
-    return {
-        sessionId: session.id,
-        kind: session.kind,
-        name: session.name,
-        createdAt: session.createdAt,
-        // 画像のセッションは、1回の生成 (組) を1テイクとして数える
-        takeCount: new Set(session.takes.filter(take => take.status !== 'deleted').map(take => take.groupID ?? take.id)).size,
-        hasActiveTakes: hasActiveTakes(session),
-    };
-}
-
-/**
  * テイクを部品の形にする
  *
  * @param take テイク
@@ -296,7 +259,7 @@ export function toSessionItem(session: SessionView): SessionItem {
  */
 export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilities: readonly CapabilityEntry[], expectedSeconds: number | null = null): TakeItem {
     // 手で置いた動画でも Runway 履歴から取り込んだ runwaySource があれば、当時のモデル・解像度・尺を表示する
-    const engine = take.engine as TakeView['engine'] | undefined;
+    const engine = take.engine;
     const runwaySource = take.runwaySource;
     // いまの能力の表にない組み合わせ (以前のモデルなど) は、識別子をそのまま出す
     const entry = engine !== undefined ? findCapabilityEntry(capabilities, engine) : undefined;
@@ -354,11 +317,11 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
  * @returns 一覧の1件
  */
 export function toApprovalItem(
-    take: TakeView | (Omit<TakeView, 'isRejected'> & { isRejected?: boolean }),
-    names: { projectName: string; sessionName: string; takePath?: string; referencePaths?: (string | null)[] },
+    take: TakeView,
+    names: { projectName: string; sessionName: string; takePath?: string },
     capabilities: readonly CapabilityEntry[],
 ): ApprovalItem {
-    const engine = take.engine as TakeView['engine'] | undefined;
+    const engine = take.engine;
     const entry = engine !== undefined ? findCapabilityEntry(capabilities, engine) : undefined;
     return {
         unavailableReason: engine !== undefined ? engineUnavailableReasons(capabilities).get(engine.engineId) ?? null : null,
@@ -380,8 +343,8 @@ export function toApprovalItem(
         references: (() => {
             const numbers = { image: 0, video: 0, audio: 0 };
             return (take.sentReferences ?? []).map((reference, index) => {
-                // 画像は身元から求めた今の場所で出す (場所を渡されないときは記録したパス、見つからないときは null)
-                const currentPath = names.referencePaths === undefined ? reference.path : names.referencePaths[index] ?? null;
+                // 参照の画像は、記録したパスではなく実際に送るファイル (サーバーが身元で求めた今の場所) で出す。見つからないときは null
+                const currentPath = take.sentReferencePaths?.[index] ?? null;
                 return {
                     label: `${{ image: 'Image', video: 'Video', audio: 'Audio' }[reference.kind]} ${++numbers[reference.kind]}`,
                     kind: reference.kind,
@@ -417,7 +380,7 @@ interface BlockSnapshot {
  * @param version 版
  * @returns ブロックの識別子から写しへの対応 (写しがない版は null)
  */
-function readBlockSnapshots(version: SessionView['versions'][number]): Map<string, BlockSnapshot> | null {
+function readBlockSnapshots(version: SessionDetailView['versions'][number]): Map<string, BlockSnapshot> | null {
     if (version.blocks === undefined) {
         return null;
     }
@@ -435,7 +398,7 @@ function readBlockSnapshots(version: SessionView['versions'][number]): Map<strin
  * @param currentBlocks いまの定型文ブロック
  * @returns 戻す下書きと、普通の文に戻したブロックの名前と、写しがあったか
  */
-export function restoreVersionComposition(version: SessionView['versions'][number], currentBlocks: readonly BlockView[]) {
+export function restoreVersionComposition(version: SessionDetailView['versions'][number], currentBlocks: readonly BlockView[]) {
     const composition = structuredClone(version.composition);
     const snapshots = readBlockSnapshots(version);
     const inlinedNames: string[] = [];

@@ -1,24 +1,14 @@
 import { useLoaderData } from 'react-router';
 
 import { ApprovalList } from '~/components/ApprovalList';
+import { formatTakeName } from '~/components/GenerateViewModels';
 import { ScreenHeader } from '~/components/screens/ScreenHeader';
 import { toApprovalItem, toMonthlyBudget } from '~/components/screens/viewModels';
 import { showSnackbar } from '~/contexts/snackbar';
-import { useOperation } from '~/hooks/useOperation';
+import { isSucceeded, useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
 
 import type { ApprovalsLoaderData } from '~/routes/approvals';
-
-
-/**
- * テイク番号を「Take03」の形にする
- *
- * @param number テイク番号
- * @returns 表示名
- */
-function takeName(number: number): string {
-    return `Take${String(number).padStart(2, '0')}`;
-}
 
 
 /**
@@ -32,29 +22,14 @@ export function ApprovalsScreen() {
     const operation = useOperation();
     useRevalidateOnChanges();
 
-    // 画像の組は見積もりと承認を組の先頭のテイクに持つので、2枚目以降は並べない
-    const entries = [...data.reserved, ...data.queued].filter(entry => (entry.take.groupIndex ?? 1) === 1);
+    // 画像の組の2枚目以降は、サーバーが一覧から外して返す
+    const entries = [...data.reserved, ...data.queued];
     // 表示名と、つながっていないエンジンの予約を承認できない理由は、サーバーの能力の表から引く
     const items = entries.map(entry => toApprovalItem(entry.take, {
         projectName: entry.projectName,
         sessionName: entry.sessionName,
         takePath: `/projects/${entry.projectID}/sessions/${entry.sessionID}/takes/${entry.take.id}`,
-        referencePaths: entry.referencePaths,
     }, data.capabilities));
-
-    /**
-     * 失敗した操作の理由を出す
-     *
-     * @param result action の結果
-     * @returns 成功していれば true
-     */
-    const isSucceeded = (result: Awaited<ReturnType<typeof operation.run>>): boolean => {
-        if (result.ok === false) {
-            void showSnackbar('error', result.error);
-            return false;
-        }
-        return true;
-    };
 
     return (
         <div className="flex h-full flex-col">
@@ -77,7 +52,7 @@ export function ApprovalsScreen() {
                             approvedEstimateJpy: entry.take.cost?.estimatedJpy ?? 0,
                         });
                         if (isSucceeded(result) === true) {
-                            void showSnackbar('success', `${takeName(entry.take.number)} の投入を承認しました。待ち行列で順番が来たら投入します。`);
+                            void showSnackbar('success', `${formatTakeName({ number: entry.take.number })} の投入を承認しました。待ち行列で順番が来たら投入します。`);
                         }
                     }}
                     onCancel={async (takeId) => {
@@ -87,7 +62,7 @@ export function ApprovalsScreen() {
                         }
                         const result = await operation.run({ intent: 'cancelGeneration', projectID: entry.projectID, sessionID: entry.sessionID, takeID: takeId });
                         if (isSucceeded(result) === true) {
-                            void showSnackbar('success', `${takeName(entry.take.number)} を取り消しました。生成はされず、料金もかかりません。`);
+                            void showSnackbar('success', `${formatTakeName({ number: entry.take.number })} を取り消しました。生成はされず、料金もかかりません。`);
                         }
                     }}
                     onReorderQueue={async (takeIds) => {

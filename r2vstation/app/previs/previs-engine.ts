@@ -12,7 +12,7 @@ import type { SerializedObjectPose } from '~/previs/interpolation';
 import type { MannequinPose } from '~/previs/mannequin';
 
 /** ワールド内の配置オブジェクト定義 (World.json の 1 要素) */
-export interface PrevisWorldObject {
+interface PrevisWorldObject {
     id: string;
     name: string;
     kind: 'glb' | 'box' | 'cylinder' | 'plane' | 'sphere';
@@ -25,7 +25,7 @@ export interface PrevisWorldObject {
 }
 
 /** ワールド内のキャラクター配置定義 */
-export interface PrevisWorldCharacter {
+interface PrevisWorldCharacter {
     id: string;
     characterName: string;
     position: [number, number, number];
@@ -147,7 +147,7 @@ export class PrevisEngine {
     /**
      * @param canvas 描画対象の HTMLCanvasElement
      */
-    constructor(private readonly canvas: HTMLCanvasElement) {
+    constructor(canvas: HTMLCanvasElement) {
         this.renderer = new THREE.WebGLRenderer({
             canvas,
             antialias: true,

@@ -10,7 +10,8 @@ import { useLongPress } from '~/hooks/useLongPress';
 import styles from './SessionList.module.scss';
 
 import type { ContextMenuPosition } from '~/components/ContextMenu';
-import type { ProjectItem, SessionItem, SessionKind } from '~/components/GenerateViewModels';
+import type { ProjectItem, SessionKind } from '~/components/GenerateViewModels';
+import type { SessionListItemView } from '~/components/screens/viewModels';
 
 
 interface SessionListProps {
@@ -21,18 +22,12 @@ interface SessionListProps {
     /** 作品の一覧 (作品を作る・フォルダを作品として開く画面) を開く */
     onOpenProjects: () => void;
     /** 新しい順に並べたセッション */
-    sessions: SessionItem[];
+    sessions: SessionListItemView[];
     currentSessionId: string | null;
-    /** セッションを開く */
-    onSelectSession: (sessionId: string) => void;
     /** 新しいセッションを作る (作った後に開くのは呼び出し側) */
     onCreateSession: (kind: SessionKind) => void | Promise<void>;
     /** セッションの名前を変える。変えられたら true を返す */
     onRenameSession: (sessionId: string, name: string) => Promise<boolean>;
-    /** この作品の Vコンテを開く */
-    onOpenVCon?: () => void;
-    /** この作品の素材ツールを開く */
-    onOpenMaterials: () => void;
     /** 作品の一覧へ戻る (スマホの作品の画面だけ。PC は左端の全体のナビゲーションで戻る) */
     onBack?: () => void;
 }
@@ -45,7 +40,7 @@ const SESSION_KIND_ICONS: Record<SessionKind, { icon: string; label: string }> =
 
 
 /**
- * 作品の画面: 作品の切り替え・セッションの一覧・この作品の素材ツールへの入口
+ * 作品の画面: 作品の切り替えとセッションの一覧
  *
  * PC は左の列に、スマホは作品の画面として全幅で出す。作品をまたぐ場所 (承認待ち・ライブラリ) は全体のナビゲーションに置く。
  *
@@ -58,16 +53,13 @@ export function SessionList({
     onOpenProjects,
     sessions,
     currentSessionId,
-    onSelectSession,
     onCreateSession,
     onRenameSession,
-    onOpenVCon,
-    onOpenMaterials,
     onBack,
 }: SessionListProps) {
     const creatingKind = useSignal<SessionKind | null>(null);
     const menu = useSignal<{ sessionId: string; position: ContextMenuPosition } | null>(null);
-    const renameTarget = useSignal<SessionItem | null>(null);
+    const renameTarget = useSignal<SessionListItemView | null>(null);
     const renameDraft = useSignal('');
     const isRenaming = useSignal(false);
     const currentProject = projects.find(project => project.projectId === currentProjectId);
@@ -102,7 +94,7 @@ export function SessionList({
         }
         isRenaming.value = true;
         try {
-            if (await onRenameSession(target.sessionId, name) === true) {
+            if (await onRenameSession(target.id, name) === true) {
                 renameTarget.value = null;
             }
         } finally {
@@ -197,13 +189,12 @@ export function SessionList({
                 )}
                 {sessions.map(session => (
                     <SessionRow
-                        key={session.sessionId}
+                        key={session.id}
                         projectId={currentProjectId}
                         session={session}
-                        isCurrent={session.sessionId === currentSessionId}
-                        onSelect={() => onSelectSession(session.sessionId)}
+                        isCurrent={session.id === currentSessionId}
                         onOpenMenu={(position) => {
-                            menu.value = { sessionId: session.sessionId, position };
+                            menu.value = { sessionId: session.id, position };
                         }}
                     />
                 ))}
@@ -231,7 +222,7 @@ export function SessionList({
                         label: '名前を変更',
                         icon: 'solar:pen-linear',
                         onAction: () => {
-                            const target = sessions.find(session => session.sessionId === menu.value?.sessionId) ?? null;
+                            const target = sessions.find(session => session.id === menu.value?.sessionId) ?? null;
                             renameDraft.value = target?.name ?? '';
                             renameTarget.value = target;
                         },
@@ -295,9 +286,8 @@ export function SessionList({
 
 interface SessionRowProps {
     projectId: string;
-    session: SessionItem;
+    session: SessionListItemView;
     isCurrent: boolean;
-    onSelect: () => void;
     onOpenMenu: (position: ContextMenuPosition) => void;
 }
 
@@ -310,7 +300,7 @@ function SessionRow({ projectId, session, isCurrent, onOpenMenu }: SessionRowPro
     return (
         <li className={styles['session-list__row']}>
             <Link
-                to={`/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(session.sessionId)}`}
+                to={`/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(session.id)}`}
                 className={[styles['session-list__item'], isCurrent === true ? styles['session-list__item--current'] : ''].join(' ')}
                 aria-current={isCurrent === true ? 'page' : undefined}
                 onContextMenu={(event) => {

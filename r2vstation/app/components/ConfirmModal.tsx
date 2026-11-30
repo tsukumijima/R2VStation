@@ -9,14 +9,10 @@ interface ConfirmModalProps {
     isOpen: boolean;
     /** 見出し (何に対する操作かを短く) */
     title: string;
-    /** 見出しのアイコン */
-    icon?: string;
     /** 本文 (何が消え、元に戻せるかどうか) */
     children: ReactNode;
     /** 実行ボタンの文言 */
     confirmLabel: string;
-    /** 実行ボタンのアイコン */
-    confirmIcon?: string;
     /** 実行中かどうか (ボタンをスピナーにし、二重実行を防ぐ) */
     isConfirming?: boolean;
     /** 実行ボタンを押したときの処理 (閉じるのは呼び出し側が行う) */
@@ -35,10 +31,8 @@ interface ConfirmModalProps {
 export function ConfirmModal({
     isOpen,
     title,
-    icon = 'solar:danger-triangle-linear',
     children,
     confirmLabel,
-    confirmIcon = 'solar:trash-bin-trash-linear',
     isConfirming = false,
     onConfirm,
     onOpenChange,
@@ -53,7 +47,7 @@ export function ConfirmModal({
         >
             <ModalContent>
                 <ModalHeader className="flex items-center gap-2 text-danger">
-                    <Icon icon={icon} width="24" />
+                    <Icon icon="solar:danger-triangle-linear" width="24" />
                     {title}
                 </ModalHeader>
                 <ModalBody>
@@ -66,7 +60,7 @@ export function ConfirmModal({
                     <Button
                         color="danger"
                         isLoading={isConfirming}
-                        startContent={isConfirming === false ? <Icon icon={confirmIcon} width="18" /> : undefined}
+                        startContent={isConfirming === false ? <Icon icon="solar:trash-bin-trash-linear" width="18" /> : undefined}
                         onPress={() => void onConfirm()}
                     >
                         {confirmLabel}

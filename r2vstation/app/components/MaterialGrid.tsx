@@ -12,7 +12,7 @@ import type { DragEndEvent } from '@dnd-kit/core';
 
 
 /** 並べる画像の1件 */
-export interface MaterialGridItem {
+interface MaterialGridItem {
     path: string;
     name: string;
     /** 元の解像度の画像の URL (1マスの大きさを元の幅と高さから決めるため) */

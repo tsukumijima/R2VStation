@@ -141,38 +141,4 @@
         gap: 3px;
         color: rgb(var(--color-primary-light));
     }
-
-    &__footer {
-        display: flex;
-        flex-direction: column;
-        flex-shrink: 0;
-        padding: 6px;
-        border-top: 1px solid rgb(var(--color-border));
-    }
-
-    &__nav {
-        justify-content: flex-start;
-        height: 36px;
-        color: rgb(var(--text-light));
-    }
-
-    &__nav-link {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        width: 100%;
-        height: 36px;
-        padding: 0 10px;
-        border-radius: 8px;
-        color: rgb(var(--text-light));
-        font-size: 13px;
-        font-weight: 600;
-        text-decoration: none;
-        transition: background-color 0.15s ease, color 0.15s ease;
-
-        &:hover {
-            background: rgb(var(--background-light-hover) / 0.65);
-            color: rgb(var(--text-normal));
-        }
-    }
 }

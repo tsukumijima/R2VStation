@@ -181,7 +181,7 @@ export function CharacterSettingsModal({
                                         onClick={() => { saveScope.value = 'library'; }}
                                     >
                                         <Icon icon="solar:library-linear" width={15} />
-                                        <span>ライブラリ正本に保存</span>
+                                        <span>ライブラリに保存</span>
                                     </button>
                                     <button
                                         type="button"
@@ -224,7 +224,7 @@ export function CharacterSettingsModal({
                             }
                         }}
                     >
-                        {allowProjectScope === true ? '保存して3Dへ反映' : 'ライブラリ正本へ保存'}
+                        {allowProjectScope === true ? '保存して3Dへ反映' : 'ライブラリに保存'}
                     </Button>
                 </ModalFooter>
             </ModalContent>

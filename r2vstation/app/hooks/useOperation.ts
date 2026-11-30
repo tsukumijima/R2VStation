@@ -1,11 +1,28 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useFetcher } from 'react-router';
 
+import { showSnackbar } from '~/contexts/snackbar';
+
 import type { SubmitTarget } from 'react-router';
 
 
 /** action が返す結果 (成功なら通知の文言と結果、失敗なら理由) */
 export type OperationResult<T = unknown> = { ok: true; message: string; result: T } | { ok: false; error: string };
+
+
+/**
+ * 失敗した操作の理由をスナックバーで出す
+ *
+ * @param result action の結果
+ * @returns 成功していれば true
+ */
+export function isSucceeded<T>(result: OperationResult<T>): result is Extract<OperationResult<T>, { ok: true }> {
+    if (result.ok === false) {
+        void showSnackbar('error', result.error);
+        return false;
+    }
+    return true;
+}
 
 
 /**

@@ -1,7 +1,6 @@
 import { SessionScreen } from '~/components/screens/SessionScreen';
 
 export { sessionLoader as loader, operationsAction as action } from '~/.server/route-handlers';
-export type { TakeLoaderData } from '~/.server/route-handlers';
 
 /**
  * 生成画面 (テイクを選んだ状態)

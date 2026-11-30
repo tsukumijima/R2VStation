@@ -1556,7 +1556,6 @@ export function VConStudio({
                                     selectedFrameId.value = created.frames[0].id;
                                 }}
                                 onEnterEditMode={(cutId) => enterEditMode(cutId)}
-                                onCollapse={() => { isStoryboardOpen.value = false; }}
                             />
                         </div>
                         {isStoryboardOpen.value === true && (
@@ -2161,7 +2160,9 @@ export function VConStudio({
                                 <span className={styles['vcon-studio__mobile-time']}>
                                     {currentSec.value.toFixed(1)}s / {cutTimeline.totalSec.toFixed(1)}s
                                 </span>
-                                <span className={styles['vcon-studio__mobile-note']}>3D 編集は PC 専用</span>
+                                <span className={styles['vcon-studio__mobile-note']}>
+                                    {activeCut?.mode === '3d' ? '3D 編集は PC 専用' : '編集は PC 専用'}
+                                </span>
                             </div>
                             <div className={styles['vcon-studio__mobile-cuts']}>
                                 {cutTimeline.list.map(({ cut, index, startSec }) => (

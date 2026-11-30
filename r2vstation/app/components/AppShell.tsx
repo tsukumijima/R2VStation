@@ -12,13 +12,13 @@ import type { ReactNode } from 'react';
 
 
 /** 左のセッション一覧の幅の最小値・既定値・最大値 (px) */
-export const SESSION_PANE_MIN_PX = 180;
-export const SESSION_PANE_PX = 240;
-export const SESSION_PANE_MAX_PX = 420;
+const SESSION_PANE_MIN_PX = 180;
+const SESSION_PANE_PX = 240;
+const SESSION_PANE_MAX_PX = 420;
 
 /** フォーム (参照・プロンプト・生成バー) の最小幅と既定値 (px)。プロンプトが読める幅を残す */
 const FORM_PANE_MIN_PX = 360;
-export const FORM_PANE_DEFAULT_PX = 520;
+const FORM_PANE_DEFAULT_PX = 520;
 
 /** 結果の流れと地図に必ず残す幅 (px)。結果の流れを最も広く取るため、フォームより先に確保する */
 const MAIN_PANE_MIN_PX = 620;

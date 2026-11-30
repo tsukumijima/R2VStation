@@ -53,7 +53,6 @@ interface StoryboardPaneProps {
     onDeleteCut: (cutId: string) => void;
     onAddCut: (mode: VConCutItem['mode']) => void;
     onEnterEditMode?: (cutId: string) => void;
-    onCollapse?: () => void;
 }
 
 /**

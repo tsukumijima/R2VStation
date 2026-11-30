@@ -919,6 +919,9 @@ export const VConTimeline = memo(function VConTimeline({
                                             e.preventDefault();
                                             e.stopPropagation();
                                             onSelectCut(cut.id, false);
+                                            // 再生位置依存の操作は、現在の再生ヘッドがこのカット上にあるときだけ有効にして別カット誤爆を防ぐ
+                                            const isPlayheadInsideCut = currentSec >= startSec - 0.001
+                                                && currentSec <= startSec + cut.durationSec + 0.001;
                                             contextMenu.value = {
                                                 position: { x: e.clientX, y: e.clientY },
                                                 ariaLabel: `C${String(index + 1).padStart(2, '0')} ${cut.title || 'カット'} の操作`,
@@ -933,18 +936,21 @@ export const VConTimeline = memo(function VConTimeline({
                                                         key: 'split',
                                                         label: '再生位置でカットを分割',
                                                         icon: 'material-symbols:call-split',
+                                                        isDisabled: isPlayheadInsideCut === false,
                                                         onAction: onSplitCutAtPlayhead,
                                                     },
                                                     {
                                                         key: 'trim',
                                                         label: '再生位置まで尺を切り詰める',
                                                         icon: 'material-symbols:content-cut',
+                                                        isDisabled: isPlayheadInsideCut === false,
                                                         onAction: onTrimCutToPlayhead,
                                                     },
                                                     {
                                                         key: 'add-frame',
                                                         label: '現在位置にキーフレームを追加',
                                                         icon: 'material-symbols:add-diamond-outline',
+                                                        isDisabled: isPlayheadInsideCut === false,
                                                         onAction: onAddFrameAtPlayhead,
                                                     },
                                                     {

@@ -18,7 +18,7 @@ import type { ApprovalItem, FinalizeOption, MonthlyBudget, RatingAxis, RatingVal
 
 
 /** 評価の段階の名前 */
-export const RATING_LABELS: Record<RatingValue, string> = {
+const RATING_LABELS: Record<RatingValue, string> = {
     1: '部分的に使える',
     2: '使える',
     3: '本命',
@@ -43,7 +43,7 @@ export type CardMode = 'tile' | 'player';
 /** プレイヤーで移る時刻 (記録された秒数か、記録のない古いタイルで近似した動画の長さに対する割合) */
 export type SeekTarget = { seconds: number } | { fraction: number };
 
-export interface TakeCardProps {
+interface TakeCardProps {
     /** カードに載せるテイク (動画は1本、画像は同時に作った組の全部) */
     takes: TakeItem[];
     kind: SessionKind;
@@ -111,7 +111,7 @@ function formatSeconds(seconds: number): string {
  * @param now いまの時刻 (ミリ秒)
  * @returns 割合 (0〜1、分からなければ null) と、バーの横に出す文言
  */
-export function generationProgress(take: TakeItem, now: number): { ratio: number | null; label: string } {
+function generationProgress(take: TakeItem, now: number): { ratio: number | null; label: string } {
     // OpenAI と Google の画像は応答を待つ間が生成なので、エンジン側で生成中なら目安の計算へ進む
     if (take.status === 'submitting' && take.engineState !== 'running') {
         return { ratio: null, label: '投入しています' };
@@ -170,7 +170,7 @@ export function takeStatusBadge(take: TakeItem, now: number): { icon: string; la
  * @param ratio 生成の設定の縦横比 (16:9 など。Auto や記録のないものは 16:9 で代用する)
  * @returns 幅 / 高さ
  */
-export function toAspectRatio(ratio: string): number {
+function toAspectRatio(ratio: string): number {
     const match = /^(\d+):(\d+)$/.exec(ratio);
     return match !== null ? Number(match[1]) / Number(match[2]) : 16 / 9;
 }
@@ -272,7 +272,7 @@ function tileFractionAt(image: HTMLImageElement, clientX: number, clientY: numbe
  * 見出しにテイク番号・モデル・設定・送ったプロンプトの版と冒頭・評価・不採用を、本体にタイルかプレイヤー (画像は組の分割) を、
  * 下にこのコマを使う・素材ツールで開く・メモを置く。承認待ちと待ち行列のカードは、下で投入と取り消しができる。
  */
-export function TakeCard(props: TakeCardProps) {
+function TakeCard(props: TakeCardProps) {
     const { takes, kind, focusTake: take, isCurrent, selectedIds, approval, layout, onSelect, onOpenMenu } = props;
     const isPromptOpen = useSignal(false);
     // 長押しは指の位置にある画像 (画像の組では押した1枚) を対象にする

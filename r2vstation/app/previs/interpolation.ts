@@ -7,7 +7,7 @@ import type { MannequinPose } from '~/previs/mannequin';
 export type FrameEasing = 'linear' | 'ease-in-out' | 'ease-in' | 'ease-out' | 'quick';
 
 /** VCon.json 側で保持する 3D カメラデータ */
-export interface SerializedCamera {
+interface SerializedCamera {
     position: [number, number, number];
     target: [number, number, number];
     fovMm: number;
@@ -63,7 +63,7 @@ export interface VConFrameData {
  * @param easing 補間カーブ名
  * @returns 変換後の 0〜1 進捗
  */
-export function applyFrameEasing(t: number, easing: FrameEasing): number {
+function applyFrameEasing(t: number, easing: FrameEasing): number {
     const x = Math.min(Math.max(t, 0), 1);
     switch (easing) {
         case 'ease-in':
@@ -167,7 +167,7 @@ export function previsCameraToSerialized(state: PrevisCameraState): SerializedCa
 }
 
 /** 補間済みのカット時刻状態 */
-export interface EvaluatedFrameState {
+interface EvaluatedFrameState {
     camera: PrevisCameraState;
     objects: Record<string, SerializedObjectPose>;
     layers2d: Layer2D[];

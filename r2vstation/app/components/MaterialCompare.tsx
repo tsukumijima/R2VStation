@@ -9,13 +9,13 @@ import type { ReactNode } from 'react';
 
 
 /** 結果のファイル (保存前の一時結果) */
-export interface MaterialResultFile {
+interface MaterialResultFile {
     name: string;
     url: string;
 }
 
 /** 結果の欄に出すジョブの状態 */
-export interface MaterialResultState {
+interface MaterialResultState {
     status: 'queued' | 'running' | 'cancelling' | 'cancelled' | 'succeeded' | 'failed';
     progress: number;
     message: string;

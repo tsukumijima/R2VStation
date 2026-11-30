@@ -17,27 +17,6 @@
     }
 }
 
-.session-restore-bar {
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 10px;
-    border-bottom: 1px solid rgb(var(--color-border));
-    background: rgb(var(--background-dark) / 0.85);
-
-    &__label {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        min-width: 0;
-        color: rgb(var(--text-light));
-        font-size: 12px;
-        font-weight: 600;
-        white-space: nowrap;
-    }
-}
-
 .auto-policy-bar {
     flex-shrink: 0;
     border-top: 1px solid rgb(var(--color-border));
@@ -95,12 +74,6 @@
             background: rgb(var(--color-primary) / 0.22);
             color: rgb(var(--color-primary-light));
         }
-    }
-
-    &__body {
-        max-height: 220px;
-        padding: 0 10px 8px;
-        overflow-y: auto;
     }
 }
 
