@@ -264,6 +264,11 @@ $grid-gap: 6px;
         object-fit: contain;
     }
 
+    &__video-player {
+        width: 100%;
+        height: min(64vh, 520px);
+    }
+
     &__audio {
         display: flex;
         flex-direction: column;

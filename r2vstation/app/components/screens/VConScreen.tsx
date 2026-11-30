@@ -361,7 +361,7 @@ export function VConScreen() {
         const isVideoInput = asset?.kind === 'video' || /\.(mp4|mov|webm|mkv|avi)$/i.test(payload.filePath);
 
         /**
-         * 対象動画から指定時刻の1コマを原寸 PNG として切り出す (生成テイク・一般動画の両対応)
+         * 対象動画から指定時刻の1フレームを原寸 PNG として切り出す (生成テイク・一般動画の両対応)
          *
          * @returns 保存した PNG の作品ルート相対パスとファイル名。失敗時は null
          */
@@ -376,7 +376,7 @@ export function VConScreen() {
                     destination: { scope: 'project', projectID: projectId, kind: payload.destinationKind },
                 });
                 if (frameRes.ok === false) {
-                    void showSnackbar('error', `コマを切り出せませんでした。${frameRes.error}`);
+                    void showSnackbar('error', `フレームを切り出せませんでした。${frameRes.error}`);
                     return null;
                 }
                 return frameRes.result;
@@ -388,7 +388,7 @@ export function VConScreen() {
                 kind: payload.destinationKind,
             });
             if (videoFrameRes.ok === false) {
-                void showSnackbar('error', `動画のコマを切り出せませんでした。${videoFrameRes.error}`);
+                void showSnackbar('error', `動画のフレームを切り出せませんでした。${videoFrameRes.error}`);
                 return null;
             }
             return videoFrameRes.result;

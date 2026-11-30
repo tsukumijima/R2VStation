@@ -6,6 +6,7 @@ import { memo, useEffect, useRef } from 'react';
 
 import { IMAGE_QUALITY_LABELS, formatTakeName } from '~/components/GenerateViewModels';
 import { TwoStepButton } from '~/components/TwoStepButton';
+import { VideoPlayer } from '~/components/VideoPlayer';
 import { showSnackbar } from '~/contexts/snackbar';
 import { useLongPress } from '~/hooks/useLongPress';
 import { formatJpy } from '~/utils/PromptDoc';
@@ -27,7 +28,7 @@ const RATING_LABELS: Record<RatingValue, string> = {
 /** メモを保存するまでの待ち時間 (ミリ秒) */
 const MEMO_SAVE_DEBOUNCE_MS = 600;
 
-/** タイル画像の1コマの下に付く時刻の帯の、コマの幅に対する比 (サーバーのタイルの描き方と同じ値) */
+/** タイル画像の1フレームの下に付く時刻の帯の、フレームの幅に対する比 (サーバーのタイルの描き方と同じ値) */
 const TILE_CAPTION_RATIO = 0.15;
 
 /** タイル画像の時刻の帯の最小の高さ (px。サーバーのタイルの描き方と同じ値) */
@@ -55,7 +56,7 @@ interface TakeCardProps {
     selectedIds: ReadonlySet<string>;
     /** 本体の見え方 (動画のプレイヤーかタイル) */
     mode: CardMode;
-    /** タイルのコマを押したときに移る時刻。移り終えたら null */
+    /** タイルのフレームを押したときに移る時刻。移り終えたら null */
     seekTarget: SeekTarget | null;
     /** 画像の組で、選んだ1枚だけを大きく見ているか */
     isSingleImage: boolean;
@@ -78,9 +79,9 @@ interface TakeCardProps {
     /** メニューを開く (対象を省くと、カードで選んでいるテイク) */
     onOpenMenu: (position: ContextMenuPosition, takeId?: string) => void;
     onOpenInMaterials: () => void;
-    /** ページ遷移なしでクイック素材加工モーダル (コマ切り出し＋背景除去 / SAM 3.1) を開く */
+    /** ページ遷移なしでクイック素材加工モーダル (フレーム切り出し＋背景除去 / SAM 3.1) を開く */
     onQuickMaterial?: (seconds: number) => void;
-    /** いまの時刻のコマを切り出す (isChoosing なら置き場所を選んでから) */
+    /** いまの時刻のフレームを切り出す (isChoosing なら置き場所を選んでから) */
     onCaptureFrame: (seconds: number, isChoosing: boolean) => void | Promise<void>;
     onMemoChange: (takeId: string, memo: string) => void;
     onFinalize: (resolution: string) => void | Promise<void>;
@@ -187,13 +188,13 @@ function menuTargetAt(target: EventTarget | null, fallbackId: string): string {
 }
 
 /**
- * タイル画像の押した位置にあるコマの時刻を、サーバーが記録したコマの位置から求める
+ * タイル画像の押した位置にあるフレームの時刻を、サーバーが記録したフレームの位置から求める
  *
  * @param image 押したタイル画像 (縮小版でもよい)
  * @param clientX 押した位置 (横)
  * @param clientY 押した位置 (縦)
- * @param frames 元のタイル画像の寸法と、各コマの矩形と時刻
- * @returns 動画の先頭からの秒数 (コマの外なら null)
+ * @param frames 元のタイル画像の寸法と、各フレームの矩形と時刻
+ * @returns 動画の先頭からの秒数 (フレームの外なら null)
  */
 function tileSecondsAt(image: HTMLImageElement, clientX: number, clientY: number, frames: TileFrames): number | null {
     // object-fit: contain で縮めて描いているので、余白を除いた画像の範囲を元のタイル画像の座標へ戻す
@@ -206,16 +207,16 @@ function tileSecondsAt(image: HTMLImageElement, clientX: number, clientY: number
 }
 
 /**
- * タイル画像の押した位置が、動画のどのあたりのコマかを求める (コマの記録がない古いタイル画像のとき)
+ * タイル画像の押した位置が、動画のどのあたりのフレームかを求める (フレームの記録がない古いタイル画像のとき)
  *
- * タイル画像はコマを左上から右へ並べ、各コマの下に時刻の帯を付けた格子なので、画像の寸法から格子の列と行を割り出す。
- * 寸法の比だけでは 3×2 と 6×4 のような相似の格子を区別できないので、サーバーと同じ式でコマの幅を求め直し、一致する最も少ない列を採る。
- * コマの実際の時刻は画像に描かれているだけで画面には届いていないので、コマの順番から動画の長さに対する割合を近似する。
+ * タイル画像はフレームを左上から右へ並べ、各フレームの下に時刻の帯を付けた格子なので、画像の寸法から格子の列と行を割り出す。
+ * 寸法の比だけでは 3×2 と 6×4 のような相似の格子を区別できないので、サーバーと同じ式でフレームの幅を求め直し、一致する最も少ない列を採る。
+ * フレームの実際の時刻は画像に描かれているだけで画面には届いていないので、フレームの順番から動画の長さに対する割合を近似する。
  *
  * @param image 押したタイル画像
  * @param clientX 押した位置 (横)
  * @param clientY 押した位置 (縦)
- * @param aspect コマの縦横比 (幅 / 高さ)
+ * @param aspect フレームの縦横比 (幅 / 高さ)
  * @param resolution 生成の解像度 (720p など。手で置いた動画は空)
  * @returns 動画の長さに対する割合 (格子を割り出せなければ null)
  */
@@ -234,7 +235,7 @@ function tileFractionAt(image: HTMLImageElement, clientX: number, clientY: numbe
     if (x < 0 || y < 0 || x >= naturalWidth || y >= naturalHeight) {
         return null;
     }
-    // 列の数を1から順に試し、コマの幅と時刻の帯の高さから行の数がちょうど割り切れるものを探す
+    // 列の数を1から順に試し、フレームの幅と時刻の帯の高さから行の数がちょうど割り切れるものを探す
     for (let columns = 1; columns <= 16; columns += 1) {
         const cellWidth = naturalWidth / columns;
         if (Number.isInteger(cellWidth) === false) {
@@ -245,7 +246,7 @@ function tileFractionAt(image: HTMLImageElement, clientX: number, clientY: numbe
         if (Math.abs(rows - Math.round(rows)) > 0.02 || Math.round(rows) < 1) {
             continue;
         }
-        // 元の動画の幅 (解像度は短い辺の画素数) を上限に、サーバーと同じ式でコマの幅を求め直して確かめる
+        // 元の動画の幅 (解像度は短い辺の画素数) を上限に、サーバーと同じ式でフレームの幅を求め直して確かめる
         const shortSide = Number(/^(\d+)p$/.exec(resolution)?.[1] ?? 0);
         const sourceWidth = shortSide > 0 ? Math.round(aspect >= 1 ? shortSide * aspect : shortSide) : Number.POSITIVE_INFINITY;
         const cellRatio = 1 / aspect + TILE_CAPTION_RATIO;
@@ -270,10 +271,10 @@ function tileFractionAt(image: HTMLImageElement, clientX: number, clientY: numbe
  * 結果の流れの1枚のカード (1回の生成)
  *
  * 見出しにテイク番号・モデル・設定・送ったプロンプトの版と冒頭・評価・不採用を、本体にタイルかプレイヤー (画像は組の分割) を、
- * 下にこのコマを使う・素材ツールで開く・メモを置く。承認待ちと待ち行列のカードは、下で投入と取り消しができる。
+ * 下にこのフレームを使う・素材ツールで開く・メモを置く。承認待ちと待ち行列のカードは、下で投入と取り消しができる。
  */
 function TakeCard(props: TakeCardProps) {
-    const { takes, kind, focusTake: take, isCurrent, selectedIds, approval, layout, onSelect, onOpenMenu } = props;
+    const { takes, kind, focusTake: take, isCurrent, selectedIds, mode, approval, layout, onSelect, onOpenMenu } = props;
     const isPromptOpen = useSignal(false);
     // 長押しは指の位置にある画像 (画像の組では押した1枚) を対象にする
     const longPressHandlers = useLongPress(position => onOpenMenu(position, menuTargetAt(document.elementFromPoint(position.x, position.y), take.takeId)));
@@ -283,6 +284,7 @@ function TakeCard(props: TakeCardProps) {
     const selectionCount = selectedIds.has(take.takeId) === true ? selectedIds.size : 1;
     const countSuffix = selectionCount > 1 ? ` (${selectionCount} 件)` : '';
     const isCompleted = take.status === 'completed';
+    const isVideoPlayer = isImage === false && mode === 'player' && isCompleted === true && take.fileUrl !== null;
 
     return (
         <article
@@ -331,7 +333,11 @@ function TakeCard(props: TakeCardProps) {
                 </div>
             )}
             {/* 長押しのメニューは本体の上だけで受ける (ボタンの長押しと取り合わないため) */}
-            <div className={styles['take-card__body']} style={{ '--card-aspect': bodyAspect(props) } as React.CSSProperties} {...longPressHandlers}>
+            <div
+                className={[styles['take-card__body'], isVideoPlayer === true ? styles['take-card__body--player'] : ''].join(' ')}
+                style={{ '--card-aspect': bodyAspect(props) } as React.CSSProperties}
+                {...longPressHandlers}
+            >
                 {isImage === true ? <ImageBody {...props} /> : <VideoBody {...props} />}
             </div>
             {approval !== null
@@ -350,7 +356,7 @@ function TakeCard(props: TakeCardProps) {
  */
 function isSameTake(left: TakeItem, right: TakeItem): boolean {
     return (Object.keys(left) as (keyof TakeItem)[]).every((key) => {
-        // タイルは描くたびに入れ物を作り直すので、URL とコマの記録で比べる
+        // タイルは描くたびに入れ物を作り直すので、URL とフレームの記録で比べる
         if (key === 'tile') {
             return left.tile?.url === right.tile?.url && left.tile?.frames === right.tile?.frames;
         }
@@ -541,7 +547,7 @@ function RatingStars({ take, axis, label, countSuffix, isDisabled, onRate }: { t
 function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approval, onModeChange, onSeekDone }: TakeCardProps) {
     const videoRef = useRef<HTMLVideoElement | null>(null);
 
-    // タイルのコマを押してプレイヤーに切り替えたときは、読み込めたらその時刻で止めて見せる
+    // タイルのフレームを押してプレイヤーに切り替えたときは、読み込めたらその時刻で止めて見せる
     useEffect(() => {
         const video = videoRef.current;
         if (video === null || seekTarget === null) {
@@ -572,7 +578,7 @@ function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approva
     if (mode === 'tile') {
         if (take.tile !== null) {
             return (
-                <Tooltip content="コマを押すと、プレイヤーでその時刻を開きます" delay={600} closeDelay={0}>
+                <Tooltip content="フレームを押すと、プレイヤーでその時刻を開きます" delay={600} closeDelay={0}>
                     <img
                         src={take.tile.url}
                         alt={`${formatTakeName(take)} のタイル画像`}
@@ -580,7 +586,7 @@ function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approva
                         draggable={false}
                         className={`${styles['take-card__media']} ${styles['take-card__media--tile']}`}
                         onClick={(event) => {
-                            // コマの位置と時刻の記録があればそれを使い、古いタイルは格子を割り出して近似する
+                            // フレームの位置と時刻の記録があればそれを使い、古いタイルは格子を割り出して近似する
                             if (take.tile !== null && take.tile.frames !== null) {
                                 const seconds = tileSecondsAt(event.currentTarget, event.clientX, event.clientY, take.tile.frames);
                                 onModeChange('player', { seconds: seconds ?? 0 });
@@ -614,17 +620,13 @@ function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approva
         return <StageMessage icon="solar:danger-triangle-linear" title="動画のファイルが見つかりません" />;
     }
     return (
-        <video
-            ref={videoRef}
+        <VideoPlayer
             key={take.fileUrl}
-            data-take-video={take.takeId}
             src={take.fileUrl}
             poster={take.thumbnailUrl ?? undefined}
+            videoRef={videoRef}
+            dataTakeVideo={take.takeId}
             preload="metadata"
-            controls
-            loop
-            playsInline
-            className={styles['take-card__media']}
         />
     );
 }
@@ -800,7 +802,7 @@ export function GenerationProgress({ take, now, isCompact = false }: { take: Tak
 // ***** 下の操作 *****
 
 /**
- * カードの下の操作 (このコマを使う・素材ツールで開く・本生成・メモ)
+ * カードの下の操作 (このフレームを使う・素材ツールで開く・本生成・メモ)
  */
 function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCompleted, onCaptureFrame, onOpenInMaterials, onQuickMaterial, onMemoChange, onFinalize, onModeChange }: TakeCardProps & { isCompleted: boolean }) {
     const finalizeResolution = useSignal(finalizeOptions[0]?.resolution ?? '');
@@ -832,7 +834,7 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
     };
 
     /**
-     * いま再生か一時停止しているコマの時刻を、このカードのプレイヤーから読む
+     * いま再生か一時停止しているフレームの時刻を、このカードのプレイヤーから読む
      *
      * @param target 押したボタン
      * @returns 時刻 (秒)。プレイヤーがなければ null
@@ -843,21 +845,7 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
     };
 
     /**
-     * プレイヤーを相対秒数だけ早送り・巻き戻しする
-     *
-     * @param target 押したボタン
-     * @param deltaSec 移動する秒数 (-5 や +5)
-     */
-    const seekBy = (target: EventTarget, deltaSec: number) => {
-        const video = findVideo(target);
-        if (video === null || Number.isFinite(video.duration) === false) {
-            return;
-        }
-        video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + deltaSec));
-    };
-
-    /**
-     * コマ切り出しを loading 表示付きで実行する
+     * フレーム切り出しを loading 表示付きで実行する
      *
      * @param actionKey 読み込み中にする操作種別
      * @param seconds 切り出す時刻 (秒)
@@ -880,29 +868,7 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
         <div className={styles['card-footer']}>
             {isVideo === true && mode === 'player' && (
                 <ButtonGroup size="sm" variant="flat" className="shrink-0">
-                    <Tooltip content="5秒巻き戻し">
-                        <Button
-                            isIconOnly
-                            aria-label="5秒巻き戻し"
-                            onPress={event => seekBy(event.target, -5)}
-                        >
-                            <Icon icon="solar:rewind-5-seconds-back-linear" width="16" />
-                        </Button>
-                    </Tooltip>
-                    <Tooltip content="5秒早送り">
-                        <Button
-                            isIconOnly
-                            aria-label="5秒早送り"
-                            onPress={event => seekBy(event.target, 5)}
-                        >
-                            <Icon icon="solar:rewind-5-seconds-forward-linear" width="16" />
-                        </Button>
-                    </Tooltip>
-                </ButtonGroup>
-            )}
-            {isVideo === true && mode === 'player' && (
-                <ButtonGroup size="sm" variant="flat" className="shrink-0">
-                    <Tooltip content="再生か一時停止しているコマを、元の解像度の画像として直前の置き場所に保存します">
+                    <Tooltip content="再生か一時停止しているフレームを、元の解像度の画像として直前の置き場所に保存します">
                         <Button
                             isLoading={runningAction.value === 'capture'}
                             isDisabled={runningAction.value === 'choose'}
@@ -915,7 +881,7 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                                 void runCapture('capture', seconds, false);
                             }}
                         >
-                            このコマを使う
+                            このフレームを使う
                         </Button>
                     </Tooltip>
                     <Dropdown placement="bottom-start">
@@ -924,13 +890,13 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                                 isIconOnly
                                 isLoading={runningAction.value === 'choose'}
                                 isDisabled={runningAction.value === 'capture'}
-                                aria-label="置き場所を選んでこのコマを使う"
+                                aria-label="置き場所を選んでこのフレームを使う"
                             >
                                 {runningAction.value !== 'choose' && <Icon icon="solar:alt-arrow-down-linear" width="14" />}
                             </Button>
                         </DropdownTrigger>
                         <DropdownMenu
-                            aria-label="このコマの使い方"
+                            aria-label="このフレームの使い方"
                             onAction={(key) => {
                                 const video = findVideo();
                                 if (key === 'quick-material' && onQuickMaterial !== undefined) {
@@ -939,7 +905,7 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                                 }
                                 if (video === null) {
                                     onModeChange('player');
-                                    void showSnackbar('info', 'プレイヤーへ切り替えました。使いたいコマで止めて、もう一度選んでください。');
+                                    void showSnackbar('info', 'プレイヤーへ切り替えました。使いたいフレームで止めて、もう一度選んでください。');
                                     return;
                                 }
                                 void runCapture('choose', video.currentTime, true);

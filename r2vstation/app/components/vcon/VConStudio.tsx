@@ -1334,7 +1334,7 @@ export function VConStudio({
         }] : []),
         ...(activeCut?.mode === 'video' && activeCut.videoSource !== undefined ? [{
             key: 'quick-mat',
-            label: 'このコマを切り出し・加工',
+            label: 'このフレームを切り出し・加工',
             icon: 'solar:magic-stick-3-linear',
             onAction: () => {
                 quickMaterialTarget.value = {
@@ -1769,7 +1769,7 @@ export function VConStudio({
                                             }}
                                         >
                                             <Icon icon="solar:magic-stick-3-linear" width={16} />
-                                            <span>このコマを切り出し・加工</span>
+                                            <span>このフレームを切り出し・加工</span>
                                         </button>
                                     )}
                                 </div>

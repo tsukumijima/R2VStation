@@ -6,6 +6,7 @@ import { useEffect, useRef } from 'react';
 import { ContextMenu } from '~/components/ContextMenu';
 import { formatTakeName } from '~/components/GenerateViewModels';
 import { GenerationProgress, MemoTakeCard, isRunning, takeStatusBadge } from '~/components/TakeCard';
+import { VideoPlayer } from '~/components/VideoPlayer';
 import { useLongPress } from '~/hooks/useLongPress';
 import { DEFAULT_TAKE_FILTER, setTakeFilter, takeFilters } from '~/stores/takeFilter';
 import EntryListSelection from '~/utils/EntryListSelection';
@@ -108,7 +109,7 @@ interface TakePanelProps {
     onOpenInMaterials: (takeId: string) => void;
     /** ページ遷移なしでクイック素材加工モーダルを開く */
     onQuickMaterial?: (takeId: string, seconds: number) => void;
-    /** 動画のいまの時刻のコマを切り出す (isChoosing なら置き場所を選んでから) */
+    /** 動画のいまの時刻のフレームを切り出す (isChoosing なら置き場所を選んでから) */
     onCaptureFrame: (takeId: string, seconds: number, isChoosing: boolean) => void | Promise<void>;
     /** 承認待ちの予約を投入する */
     onApprove: (takeId: string) => void | Promise<void>;
@@ -217,7 +218,7 @@ export function TakePanel(props: TakePanelProps) {
     const selectedIds = useSignal<ReadonlySet<string>>(new Set(initialTakeId !== null ? [initialTakeId] : []));
     const anchorIndex = useSignal<number | null>(null);
     const currentId = useSignal<string | null>(initialTakeId);
-    // カードごとの見え方 (既定はタイル) と、タイルのコマを押したときに移る時刻
+    // カードごとの見え方 (既定はタイル) と、タイルのフレームを押したときに移る時刻
     const cardModes = useSignal<ReadonlyMap<string, CardMode>>(new Map());
     const seekTargets = useSignal<ReadonlyMap<string, SeekTarget>>(new Map());
     const singleImageCards = useSignal<ReadonlySet<string>>(new Set());
@@ -1139,17 +1140,12 @@ function GridItem({ take, kind, displayMode, isPlaying, isOnScreen, now, isSelec
             {...longPressHandlers}
         >
             {isShowingVideo === true ? (
-                <video
+                <VideoPlayer
                     src={take.fileUrl!}
                     poster={take.thumbnailUrl ?? undefined}
-                    preload="metadata"
-                    controls
                     autoPlay
-                    muted
-                    loop
-                    playsInline
-                    className={styles['grid-item__video']}
-                    onClick={(event) => event.stopPropagation()}
+                    defaultMuted
+                    compact
                 />
             ) : imageSrc !== null ? (
                 <img

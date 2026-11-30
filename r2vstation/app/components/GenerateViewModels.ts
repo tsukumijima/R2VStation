@@ -108,7 +108,7 @@ export interface EngineSettings {
 /** セッションの種類 */
 export type SessionKind = 'video' | 'image';
 
-/** タイル画像の寸法と、各コマの矩形 (元のタイル画像の座標) と動画の中の時刻 (秒) */
+/** タイル画像の寸法と、各フレームの矩形 (元のタイル画像の座標) と動画の中の時刻 (秒) */
 export interface TileFrames {
     width: number;
     height: number;
@@ -237,7 +237,7 @@ export interface TakeItem {
     /** 生成した動画か画像のファイルそのもの */
     fileUrl: string | null;
     thumbnailUrl: string | null;
-    /** タイル画像 (コマの位置と時刻の記録があれば、カードの幅の縮小版と記録。なければ元の画像) */
+    /** タイル画像 (フレームの位置と時刻の記録があれば、カードの幅の縮小版と記録。なければ元の画像) */
     tile: { url: string; frames: TileFrames | null } | null;
     ratings: { video: RatingValue | null; audio: RatingValue | null };
     memo: string;

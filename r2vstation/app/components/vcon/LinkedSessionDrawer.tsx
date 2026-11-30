@@ -248,7 +248,7 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
             }] : []),
             {
                 key: 'quick-material',
-                label: 'コマ切り出し・背景除去',
+                label: 'フレーム切り出し・背景除去',
                 icon: 'solar:magic-stick-3-linear',
                 onAction: () => onOpenQuickMaterial(take.filePath, trimInSec.value),
             },
@@ -373,7 +373,7 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
                                             },
                                             {
                                                 key: 'quick-material',
-                                                label: 'コマ切り出し・背景除去',
+                                                label: 'フレーム切り出し・背景除去',
                                                 icon: 'solar:magic-stick-3-linear',
                                                 onAction: () => onOpenQuickMaterial(video.filePath, trimInSec.value),
                                             },

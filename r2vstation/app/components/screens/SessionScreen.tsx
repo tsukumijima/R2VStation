@@ -306,7 +306,7 @@ interface SessionWorkspaceProps {
     onRememberUpload: (destination: UploadDestination) => void;
 }
 
-/** 置き場所を選んでから切り出すコマ */
+/** 置き場所を選んでから切り出すフレーム */
 interface PendingFrame {
     takeId: string;
     seconds: number;
@@ -577,7 +577,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     };
 
     /**
-     * 動画のコマを切り出して画像として保存し、参照欄へ足すか素材ツールで開くかをその場で選べるようにする
+     * 動画のフレームを切り出して画像として保存し、参照欄へ足すか素材ツールで開くかをその場で選べるようにする
      *
      * @param takeId 切り出すテイク
      * @param seconds 切り出す時刻 (秒)
@@ -1200,9 +1200,9 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     uploadFiles.value = [];
                 }}
             />
-            {/* このコマを使うで置き場所を選ぶときも、参照のアップロードと同じ選択の面を使う */}
+            {/* このフレームを使うで置き場所を選ぶときも、参照のアップロードと同じ選択の面を使う */}
             <UploadModal
-                title="このコマの置き場所を選ぶ"
+                title="このフレームの置き場所を選ぶ"
                 files={pendingFrame.value !== null ? [pendingFrame.value.file] : []}
                 canUseProject={true}
                 characters={characters}
@@ -1265,7 +1265,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     }
                     if (payload.tool === 'rmbg-image') {
                         let imagePath = payload.filePath;
-                        // 動画テイクは先に指定時刻の原寸コマを切り出してから背景除去へ渡す
+                        // 動画テイクは先に指定時刻の原寸フレームを切り出してから背景除去へ渡す
                         if (session.kind === 'video') {
                             const frameResult = await frameOperation.run<{ path: string; name: string }>({
                                 intent: 'captureFrame',

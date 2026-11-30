@@ -38,6 +38,11 @@
         overflow: hidden;
         border-radius: 6px;
         background: rgb(0 0 0 / 0.45);
+
+        // 動画プレイヤー表示時は映像直下のコントロールバー分 (47px) を加算し、映像の縦横比を保ったまま全体を見せる
+        &--player {
+            height: calc(min(62dvh, calc((100cqw - 20px) / var(--card-aspect))) + 47px);
+        }
     }
 
     &__media {

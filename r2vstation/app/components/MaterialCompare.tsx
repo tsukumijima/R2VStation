@@ -1,7 +1,9 @@
 import { Button, ButtonGroup, Progress, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
+
+import { VideoPlayer } from '~/components/VideoPlayer';
 
 import styles from './MaterialCompare.module.scss';
 
@@ -78,8 +80,6 @@ interface MaterialCompareProps {
 export function MaterialCompare({ input, resultState, resultFiles, resultLabel, showResultPane = false, headerActions, resultHeaderActions }: MaterialCompareProps) {
     const files = displayableFiles(resultFiles);
     const shownName = useSignal<string | null>(files[0]?.name ?? null);
-    const inputVideoRef = useRef<HTMLVideoElement | null>(null);
-    const resultVideoRef = useRef<HTMLVideoElement | null>(null);
 
     // 結果が替わったら、主な結果を出す
     const fileKey = files.map(file => file.name).join('|');
@@ -89,20 +89,6 @@ export function MaterialCompare({ input, resultState, resultFiles, resultLabel, 
 
     const shown = files.find(file => file.name === shownName.value) ?? files[0] ?? null;
     const isComparing = showResultPane === true || resultState !== null;
-
-    /**
-     * 動画プレイヤーを相対秒数だけシークする
-     *
-     * @param ref 対象の video 要素 ref
-     * @param deltaSec 移動秒数 (-5 や +5)
-     */
-    const seekVideo = (ref: React.RefObject<HTMLVideoElement | null>, deltaSec: number) => {
-        const video = ref.current;
-        if (video === null || Number.isFinite(video.duration) === false) {
-            return;
-        }
-        video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + deltaSec));
-    };
 
     return (
         // 外側の箱は、見比べの幅で左右か上下かを決める (コンテナークエリ) ための入れ物
@@ -117,22 +103,8 @@ export function MaterialCompare({ input, resultState, resultFiles, resultLabel, 
                                 <span className={styles['compare-panel__name']}>{input.name}</span>
                             </Tooltip>
                         )}
-                        {input?.kind === 'video' && (
-                            <ButtonGroup size="sm" variant="flat" className="ml-auto shrink-0">
-                                <Tooltip content="5秒巻き戻し">
-                                    <Button isIconOnly aria-label="5秒巻き戻し" onPress={() => seekVideo(inputVideoRef, -5)}>
-                                        <Icon icon="solar:rewind-5-seconds-back-linear" width="15" />
-                                    </Button>
-                                </Tooltip>
-                                <Tooltip content="5秒早送り">
-                                    <Button isIconOnly aria-label="5秒早送り" onPress={() => seekVideo(inputVideoRef, 5)}>
-                                        <Icon icon="solar:rewind-5-seconds-forward-linear" width="15" />
-                                    </Button>
-                                </Tooltip>
-                            </ButtonGroup>
-                        )}
                         {headerActions !== undefined && (
-                            <div className={input?.kind === 'video' ? 'flex shrink-0 items-center gap-1.5' : 'ml-auto flex shrink-0 items-center gap-1.5'}>
+                            <div className="ml-auto flex shrink-0 items-center gap-1.5">
                                 {headerActions}
                             </div>
                         )}
@@ -141,7 +113,7 @@ export function MaterialCompare({ input, resultState, resultFiles, resultLabel, 
                         {input === null ? (
                             <p className={styles['compare-panel__message']}>左の一覧から画像や動画を選ぶと、ここで大きく確認・再生できます。</p>
                         ) : input.kind === 'video' ? (
-                            <video ref={inputVideoRef} key={input.url} src={input.url} controls loop playsInline className={styles['compare-panel__media']} />
+                            <VideoPlayer key={input.url} src={input.url} />
                         ) : (
                             <img key={input.url} src={input.url} alt={input.name} className={styles['compare-panel__media']} />
                         )}
@@ -154,20 +126,6 @@ export function MaterialCompare({ input, resultState, resultFiles, resultLabel, 
                             <Icon icon="solar:magic-stick-3-linear" width="16" className="shrink-0" />
                             <span>結果</span>
                             {resultState !== null && <span className={styles['compare-panel__name']}>{resultLabel}</span>}
-                            {shown !== null && resultState?.status === 'succeeded' && isVideoFile(shown.name) === true && (
-                                <ButtonGroup size="sm" variant="flat" className="ml-auto shrink-0">
-                                    <Tooltip content="結果を5秒巻き戻し">
-                                        <Button isIconOnly aria-label="結果を5秒巻き戻し" onPress={() => seekVideo(resultVideoRef, -5)}>
-                                            <Icon icon="solar:rewind-5-seconds-back-linear" width="15" />
-                                        </Button>
-                                    </Tooltip>
-                                    <Tooltip content="結果を5秒早送り">
-                                        <Button isIconOnly aria-label="結果を5秒早送り" onPress={() => seekVideo(resultVideoRef, 5)}>
-                                            <Icon icon="solar:rewind-5-seconds-forward-linear" width="15" />
-                                        </Button>
-                                    </Tooltip>
-                                </ButtonGroup>
-                            )}
                             {/* 結果が複数あるとき (マスクの確認など) は切り替える */}
                             {files.length > 1 && (
                                 <ButtonGroup size="sm" variant="flat" className="ml-auto shrink-0">
@@ -187,13 +145,13 @@ export function MaterialCompare({ input, resultState, resultFiles, resultLabel, 
                                 </ButtonGroup>
                             )}
                             {resultHeaderActions !== undefined && (
-                                <div className={files.length > 1 || (shown !== null && resultState?.status === 'succeeded' && isVideoFile(shown.name) === true) ? 'flex shrink-0 items-center gap-1.5' : 'ml-auto flex shrink-0 items-center gap-1.5'}>
+                                <div className={files.length > 1 ? 'flex shrink-0 items-center gap-1.5' : 'ml-auto flex shrink-0 items-center gap-1.5'}>
                                     {resultHeaderActions}
                                 </div>
                             )}
                         </header>
                         <div className={`${styles['compare-panel__stage']} ${styles['compare-panel__stage--checker']}`}>
-                            <ResultStage state={resultState} file={resultState?.status === 'succeeded' ? shown : null} videoRef={resultVideoRef} />
+                            <ResultStage state={resultState} file={resultState?.status === 'succeeded' ? shown : null} />
                         </div>
                     </section>
                 )}
@@ -205,7 +163,7 @@ export function MaterialCompare({ input, resultState, resultFiles, resultLabel, 
 /**
  * 結果の欄の中身 (状態ごとの表示)
  */
-function ResultStage({ state, file, videoRef }: { state: MaterialResultState | null; file: MaterialResultFile | null; videoRef: React.RefObject<HTMLVideoElement | null> }) {
+function ResultStage({ state, file }: { state: MaterialResultState | null; file: MaterialResultFile | null }) {
     if (state === null) {
         return <p className={styles['compare-panel__message']}>右のパネルから処理を実行すると、ここに結果が出ます。良ければ保存し、だめなら破棄します。</p>;
     }
@@ -237,6 +195,6 @@ function ResultStage({ state, file, videoRef }: { state: MaterialResultState | n
         return <p className={styles['compare-panel__message']}>結果を受け取っています。</p>;
     }
     return isVideoFile(file.name)
-        ? <video ref={videoRef} key={file.url} src={file.url} controls loop playsInline className={styles['compare-panel__media']} />
+        ? <VideoPlayer key={file.url} src={file.url} />
         : <img key={file.url} src={file.url} alt="処理した結果" className={styles['compare-panel__media']} />;
 }

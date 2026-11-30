@@ -25,7 +25,7 @@ interface MaterialQuickModalProps {
 /**
  * テイクや Vコンテのプレビューからページ遷移なしで素材下ごしらえを行うクイックモーダル
  *
- * コマ切り出し → 背景除去 (RMBG 2.0) / 動画切り抜き (SAM 3.1) を行い、そのまま 02_Reference へ保存する。
+ * フレーム切り出し → 背景除去 (RMBG 2.0) / 動画切り抜き (SAM 3.1) を行い、そのまま 02_Reference へ保存する。
  * 詳細な比較や並べて1枚ツールを使いたいときは1クリックで素材タブへ渡せる。
  */
 export function MaterialQuickModal({
@@ -76,7 +76,7 @@ export function MaterialQuickModal({
             <ModalContent>
                 <ModalHeader className={styles['quick-mat__header']}>
                     <Icon icon="solar:magic-stick-3-linear" width={20} />
-                    <span>コマ切り出し・素材クイック加工</span>
+                    <span>フレーム切り出し・素材クイック加工</span>
                 </ModalHeader>
                 <ModalBody>
                     <p className={styles['quick-mat__path']}>
@@ -90,7 +90,7 @@ export function MaterialQuickModal({
                         >
                             <Icon icon="solar:scissors-square-linear" width={20} />
                             <strong>背景除去 (透過)</strong>
-                            <span>RMBG 2.0 でコマ切り出し＋透過 PNG</span>
+                            <span>RMBG 2.0 でフレーム切り出し＋透過 PNG</span>
                         </button>
                         <button
                             type="button"
@@ -98,7 +98,7 @@ export function MaterialQuickModal({
                             onClick={() => { tool.value = 'frame-only'; }}
                         >
                             <Icon icon="material-symbols:photo-camera" width={20} />
-                            <strong>原寸コマのみ切り出し</strong>
+                            <strong>原寸フレームのみ切り出し</strong>
                             <span>現在時刻の PNG をそのまま保存</span>
                         </button>
                         <button

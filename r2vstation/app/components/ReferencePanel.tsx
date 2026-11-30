@@ -22,6 +22,7 @@ import { useComputed, useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
 import { ContextMenu } from '~/components/ContextMenu';
+import { VideoPlayer } from '~/components/VideoPlayer';
 import { computeReferenceLabels, getReferenceLimitProblems } from '~/utils/PromptDoc';
 import { sortableAccessibility } from '~/utils/sortableAccessibility';
 
@@ -104,7 +105,6 @@ export function ReferencePanel({
     const lightboxRefId = useSignal<string | null>(null);
     const isDropTarget = useSignal(false);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
-    const lightboxVideoRef = useRef<HTMLVideoElement | null>(null);
 
     useEffect(() => {
         orderedReferences.value = references;
@@ -202,19 +202,6 @@ export function ReferencePanel({
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [isLightboxOpen]);
-
-    /**
-     * ライトボックス内の動画を相対秒数だけシークする
-     *
-     * @param deltaSec 移動する秒数 (-5 や +5)
-     */
-    const seekLightboxVideo = (deltaSec: number) => {
-        const video = lightboxVideoRef.current;
-        if (video === null || Number.isFinite(video.duration) === false) {
-            return;
-        }
-        video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + deltaSec));
-    };
 
     return (
         <div
@@ -441,16 +428,12 @@ export function ReferencePanel({
                                         />
                                     )}
                                     {lightboxReference.kind === 'video' && lightboxReference.previewUrl !== null && lightboxReference.previewUrl !== undefined && (
-                                        <video
-                                            ref={lightboxVideoRef}
+                                        <VideoPlayer
                                             key={lightboxReference.previewUrl}
                                             src={lightboxReference.previewUrl}
                                             poster={lightboxReference.thumbnailUrl ?? undefined}
-                                            controls
                                             autoPlay
-                                            loop
-                                            playsInline
-                                            className={styles['reference-lightbox__media']}
+                                            className={styles['reference-lightbox__video-player']}
                                         />
                                     )}
                                     {lightboxReference.kind === 'audio' && lightboxReference.previewUrl !== null && lightboxReference.previewUrl !== undefined && (
@@ -500,16 +483,6 @@ export function ReferencePanel({
                                                 </Button>
                                             </Tooltip>
                                         </div>
-                                    )}
-                                    {lightboxReference.kind === 'video' && (
-                                        <>
-                                            <Button size="sm" variant="flat" startContent={<Icon icon="solar:rewind-5-seconds-back-linear" width="16" />} onPress={() => seekLightboxVideo(-5)}>
-                                                5秒戻す
-                                            </Button>
-                                            <Button size="sm" variant="flat" startContent={<Icon icon="solar:rewind-5-seconds-forward-linear" width="16" />} onPress={() => seekLightboxVideo(5)}>
-                                                5秒進む
-                                            </Button>
-                                        </>
                                     )}
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1.5">

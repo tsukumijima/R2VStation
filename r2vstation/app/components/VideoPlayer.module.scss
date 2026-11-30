@@ -1,0 +1,187 @@
+.video-player {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: #000;
+
+    &--fullscreen {
+        width: 100vw;
+        height: 100vh;
+    }
+
+    // 映像本体はバーと独立した領域に収め、1ピクセルもコントロールを重ねない
+    &__stage {
+        position: relative;
+        display: flex;
+        flex: 1 1 auto;
+        align-items: center;
+        justify-content: center;
+        min-width: 0;
+        min-height: 0;
+        overflow: hidden;
+        cursor: pointer;
+    }
+
+    &__video {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+    }
+
+    // 動画の直下にくっつく一体型コントロールバー
+    &__bar {
+        display: flex;
+        flex-direction: column;
+        flex-shrink: 0;
+        border-top: 1px solid rgb(var(--color-border));
+        background: rgb(var(--background-dark));
+        user-select: none;
+    }
+
+    &__seek {
+        position: relative;
+        display: flex;
+        align-items: center;
+        height: 14px;
+        padding: 0 8px;
+        cursor: pointer;
+        touch-action: none;
+
+        &:hover,
+        &:focus-visible,
+        &--scrubbing {
+            .video-player__track {
+                height: 5px;
+            }
+
+            .video-player__thumb {
+                opacity: 1;
+                transform: translate(-50%, -50%) scale(1);
+            }
+        }
+    }
+
+    &__track {
+        position: relative;
+        width: 100%;
+        height: 3px;
+        border-radius: 999px;
+        background: rgb(255 255 255 / 0.2);
+        transition: height 0.12s ease;
+    }
+
+    &__fill {
+        height: 100%;
+        border-radius: 999px;
+        background: rgb(var(--color-primary));
+    }
+
+    &__thumb {
+        position: absolute;
+        top: 50%;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: rgb(var(--color-primary-light));
+        box-shadow: 0 0 0 2px rgb(var(--background-dark));
+        opacity: 0;
+        transform: translate(-50%, -50%) scale(0.75);
+        transition: opacity 0.12s ease, transform 0.12s ease;
+        pointer-events: none;
+
+        // タッチ端末ではホバーできないためシークつまみを常時見せて掴みやすくする
+        @media (hover: none) {
+            opacity: 1;
+            transform: translate(-50%, -50%) scale(1);
+        }
+    }
+
+    &__controls {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        height: 32px;
+        padding: 0 6px 2px;
+    }
+
+    &__group {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    &__btn {
+        display: inline-flex;
+        flex-shrink: 0;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 6px;
+        color: rgb(var(--text-light));
+        cursor: pointer;
+        transition: background-color 0.12s ease, color 0.12s ease;
+
+        &:hover {
+            background: rgb(255 255 255 / 0.1);
+            color: rgb(var(--text-normal));
+        }
+
+        &--primary {
+            color: rgb(var(--text-normal));
+        }
+    }
+
+    &__time {
+        margin-left: 4px;
+        color: rgb(var(--text-light));
+        font-size: 11.5px;
+        white-space: nowrap;
+    }
+
+    &__time-sep {
+        margin: 0 3px;
+        color: rgb(var(--text-placeholder));
+    }
+
+    &__volume {
+        width: 56px;
+        height: 4px;
+        margin-right: 4px;
+        accent-color: rgb(var(--color-primary));
+        cursor: pointer;
+
+        @media (max-width: 520px) {
+            display: none;
+        }
+    }
+
+    // グリッドの小枠内などではスリムな高さに抑える
+    &--compact {
+        .video-player__seek {
+            height: 10px;
+            padding: 0 6px;
+        }
+
+        .video-player__controls {
+            height: 26px;
+            padding: 0 4px;
+        }
+
+        .video-player__btn {
+            width: 24px;
+            height: 24px;
+        }
+
+        .video-player__time {
+            font-size: 10.5px;
+        }
+    }
+}
