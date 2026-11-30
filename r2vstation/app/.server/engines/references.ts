@@ -205,7 +205,8 @@ export class ReferenceDelivery {
         const app = express();
         app.disable('x-powered-by');
         // express のファイル配信を使い、登録したパス以外はすべて 404 にする
-        files.forEach((filePath, index) => app.get(`/${this.token}/${index}`, (_request, response) => response.sendFile(filePath)));
+        // 作品の置き場や一時フォルダの途中にドット始まりのフォルダがあっても配信できるよう dotfiles を許可する
+        files.forEach((filePath, index) => app.get(`/${this.token}/${index}`, (_request, response) => response.sendFile(filePath, { dotfiles: 'allow' })));
         app.use((_request, response) => { response.sendStatus(404); });
         try {
             this.server = app.listen(0, '127.0.0.1');
