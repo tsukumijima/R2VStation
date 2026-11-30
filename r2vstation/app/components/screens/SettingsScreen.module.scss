@@ -189,3 +189,48 @@
         margin-top: 24px;
     }
 }
+
+// GPU Worker URL の入力欄と、疎通確認の結果
+.worker-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.worker-health {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid;
+    border-radius: 8px;
+    font-size: 12px;
+    line-height: 1.6;
+
+    iconify-icon {
+        margin-top: 2px;
+    }
+
+    &--ok {
+        border-color: rgb(var(--color-success) / 0.45);
+        background: rgb(var(--color-success-tint));
+        color: rgb(var(--color-success-light));
+    }
+
+    &--error {
+        border-color: rgb(var(--color-danger) / 0.45);
+        background: rgb(var(--color-danger) / 0.12);
+        color: rgb(var(--color-danger-light));
+    }
+
+    &__title {
+        font-weight: 700;
+    }
+
+    &__detail {
+        color: rgb(var(--text-light));
+        font-variant-numeric: tabular-nums;
+        word-break: break-word;
+    }
+}

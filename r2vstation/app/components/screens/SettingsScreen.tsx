@@ -7,6 +7,7 @@ import { useLoaderData } from 'react-router';
 import { ScreenHeader } from '~/components/screens/ScreenHeader';
 import { showSnackbar } from '~/contexts/snackbar';
 import { isSucceeded, useOperation } from '~/hooks/useOperation';
+import { formatGenerationDuration } from '~/utils/dateTime';
 
 import styles from './SettingsScreen.module.scss';
 
@@ -48,10 +49,22 @@ const SETTINGS_INPUT_CLASS_NAMES = {
     inputWrapper: 'bg-app-dark border-app-light/50 data-[hover=true]:border-app-light group-data-[focus=true]:border-app-primary',
 };
 
-const RESTART_FIELD_LABELS: Record<RestartRequiredField, string> = {
+// GPU Worker URL は保存するとすぐ反映されるので、再起動が要る項目には含めない
+const RESTART_FIELD_LABELS: Record<string, string> = {
     projectsRoot: '作品の置き場',
-    workerUrl: 'GPU Worker URL',
 };
+
+/** GPU Worker の疎通確認の結果 (サーバーの checkWorkerHealth の応答) */
+interface WorkerHealthResult {
+    ok: boolean;
+    url: string;
+    latencyMs: number;
+    version: string | null;
+    hasGpu: boolean | null;
+    loadedModels: string[];
+    uptimeSeconds: number | null;
+    error: string | null;
+}
 
 const PROVIDER_SPECS: ProviderSpec[] = [
     {
@@ -194,6 +207,10 @@ function mergeIncomingConfig(current: EditableConfig, incoming: EditableConfig, 
 export function SettingsScreen() {
     const data = useLoaderData() as SettingsLoaderData;
     const operation = useOperation();
+    // 疎通確認は自動保存と結果を取り合わないよう、別の操作として送る
+    const healthOperation = useOperation();
+    const isCheckingWorker = useSignal(false);
+    const workerHealth = useSignal<WorkerHealthResult | null>(null);
     const draft = useSignal<EditableConfig>(structuredClone(data.config));
     const monthlyLimitInput = useSignal(data.config.budget.monthlyLimitJpy === null ? '' : String(data.config.budget.monthlyLimitJpy));
     const defaultRateInput = useSignal(String(data.config.budget.defaultUsdJpy));
@@ -406,8 +423,40 @@ export function SettingsScreen() {
         }
     };
 
+    /**
+     * GPU Worker へ接続できるかを確認し、結果をスナックバーと入力欄の下に出す
+     */
+    const checkWorkerHealth = async () => {
+        if (isCheckingWorker.value === true) {
+            return;
+        }
+        // 入力途中の URL も保存してから確認する (保存すればサーバー再起動なしで反映される)
+        flushSave();
+        isCheckingWorker.value = true;
+        try {
+            const typedUrl = draft.peek().worker.url.trim();
+            const url = typedUrl !== '' ? typedUrl : DEFAULT_WORKER_URL;
+            const response = await healthOperation.run<WorkerHealthResult>({ intent: 'checkWorkerHealth', url }, '/settings');
+            // 操作そのものが失敗したときは isSucceeded がスナックバーで理由を出すので、入力欄の下にも同じ理由を残す
+            if (isSucceeded(response) === false) {
+                workerHealth.value = { ok: false, url, latencyMs: 0, version: null, hasGpu: null, loadedModels: [], uptimeSeconds: null, error: response.error };
+                return;
+            }
+            workerHealth.value = response.result;
+            // 応答はあっても Worker に届かなかったときは、理由を添えて失敗として伝える
+            if (response.result.ok === true) {
+                void showSnackbar('success', `GPU Worker (${response.result.url}) に接続できました。応答時間は ${Math.round(response.result.latencyMs)} ms です。`);
+            } else {
+                void showSnackbar('error', `GPU Worker (${response.result.url}) に接続できませんでした。${response.result.error ?? 'Worker が起動しているか、URL とポートを確認してください。'}`);
+            }
+        } finally {
+            isCheckingWorker.value = false;
+        }
+    };
+
     const current = draft.value;
-    const restartFieldSummary = pendingRestartFields.value.map(field => RESTART_FIELD_LABELS[field]).join('・');
+    const restartFields = pendingRestartFields.value.filter(field => (field as string) !== 'workerUrl');
+    const restartFieldSummary = restartFields.map(field => RESTART_FIELD_LABELS[field] ?? field).join('・');
 
     return (
         <div className={styles['settings-screen']}>
@@ -444,7 +493,7 @@ export function SettingsScreen() {
                             <span>{saveError.value}</span>
                         </div>
                     )}
-                    {pendingRestartFields.value.length > 0 && (
+                    {restartFields.length > 0 && (
                         <div className={styles['settings-screen__banner--warning']} role="status">
                             <Icon icon="solar:danger-triangle-linear" width="18" className="shrink-0" />
                             <span>{restartFieldSummary} の変更を保存しました。これらの設定はサーバー再起動後に反映されます。</span>
@@ -643,33 +692,56 @@ export function SettingsScreen() {
                                     onValueChange={value => queueFieldUpdate('projectsRoot', { projectsRoot: value }, prev => ({ ...prev, projectsRoot: value }))}
                                     onBlur={flushSave}
                                 />
-                                <div className={styles['field-with-reset']}>
-                                    <Input
-                                        size="sm"
-                                        variant="bordered"
-                                        classNames={SETTINGS_INPUT_CLASS_NAMES}
-                                        label="GPU Worker URL"
-                                        labelPlacement="outside"
-                                        placeholder={DEFAULT_WORKER_URL}
-                                        description={`稼働中: ${data.resolvedWorkerUrl} (変更後はサーバー再起動で反映)`}
-                                        value={current.worker.url}
-                                        onValueChange={value => queueFieldUpdate('worker.url', { worker: { url: value } }, prev => ({ ...prev, worker: { ...prev.worker, url: value } }))}
-                                        onBlur={flushSave}
-                                    />
-                                    {current.worker.url !== DEFAULT_WORKER_URL && (
-                                        <Tooltip content={`既定の URL (${DEFAULT_WORKER_URL}) に戻す`}>
+                                <div className={styles['worker-field']}>
+                                    <div className={styles['field-with-reset']}>
+                                        <Input
+                                            size="sm"
+                                            variant="bordered"
+                                            classNames={SETTINGS_INPUT_CLASS_NAMES}
+                                            label="GPU Worker URL"
+                                            labelPlacement="outside"
+                                            placeholder={DEFAULT_WORKER_URL}
+                                            description={`稼働中: ${data.resolvedWorkerUrl} (保存するとサーバー再起動なしですぐ反映されます)`}
+                                            value={current.worker.url}
+                                            onValueChange={(value) => {
+                                                // URL を変えたら前の確認結果は当てはまらないので消す
+                                                workerHealth.value = null;
+                                                queueFieldUpdate('worker.url', { worker: { url: value } }, prev => ({ ...prev, worker: { ...prev.worker, url: value } }));
+                                            }}
+                                            onBlur={flushSave}
+                                        />
+                                        {current.worker.url !== DEFAULT_WORKER_URL && (
+                                            <Tooltip content={`既定の URL (${DEFAULT_WORKER_URL}) に戻す`}>
+                                                <Button
+                                                    isIconOnly
+                                                    size="sm"
+                                                    variant="flat"
+                                                    className={styles['field-with-reset__btn']}
+                                                    aria-label="GPU Worker URL を既定値に戻す"
+                                                    onPress={() => {
+                                                        workerHealth.value = null;
+                                                        queueFieldUpdate('worker.url', { worker: { url: DEFAULT_WORKER_URL } }, prev => ({ ...prev, worker: { ...prev.worker, url: DEFAULT_WORKER_URL } }), true);
+                                                    }}
+                                                >
+                                                    <Icon icon="solar:restart-linear" width="16" />
+                                                </Button>
+                                            </Tooltip>
+                                        )}
+                                        <Tooltip content="この URL の GPU Worker に接続できるかを確認します">
                                             <Button
-                                                isIconOnly
                                                 size="sm"
                                                 variant="flat"
+                                                color="primary"
                                                 className={styles['field-with-reset__btn']}
-                                                aria-label="GPU Worker URL を既定値に戻す"
-                                                onPress={() => queueFieldUpdate('worker.url', { worker: { url: DEFAULT_WORKER_URL } }, prev => ({ ...prev, worker: { ...prev.worker, url: DEFAULT_WORKER_URL } }), true)}
+                                                isLoading={isCheckingWorker.value}
+                                                startContent={isCheckingWorker.value === false ? <Icon icon="solar:plug-circle-linear" width="16" /> : undefined}
+                                                onPress={() => void checkWorkerHealth()}
                                             >
-                                                <Icon icon="solar:restart-linear" width="16" />
+                                                接続を確認
                                             </Button>
                                         </Tooltip>
-                                    )}
+                                    </div>
+                                    {workerHealth.value !== null && <WorkerHealthStatus health={workerHealth.value} />}
                                 </div>
                                 <div className={styles['field-with-reset']}>
                                     <Input
@@ -703,6 +775,44 @@ export function SettingsScreen() {
                         </div>
                     </section>
                 </div>
+            </div>
+        </div>
+    );
+}
+
+
+/**
+ * GPU Worker の疎通確認の結果 (接続できたら応答時間・バージョン・GPU・読み込み済みのモデル、できなければ理由)
+ *
+ * @param props.health 疎通確認の結果
+ */
+function WorkerHealthStatus({ health }: { health: WorkerHealthResult }) {
+    if (health.ok === false) {
+        return (
+            <div className={[styles['worker-health'], styles['worker-health--error']].join(' ')} role="status">
+                <Icon icon="solar:close-circle-linear" width="16" className="shrink-0" />
+                <div className="min-w-0">
+                    <p className={styles['worker-health__title']}>接続できませんでした ({health.url})</p>
+                    <p className={styles['worker-health__detail']}>{health.error ?? 'Worker が起動しているか、URL とポートを確認してください。'}</p>
+                </div>
+            </div>
+        );
+    }
+    const items = [
+        `応答 ${Math.round(health.latencyMs)} ms`,
+        ...(health.version !== null ? [`バージョン ${health.version}`] : []),
+        ...(health.hasGpu !== null ? [health.hasGpu === true ? 'GPU あり' : 'GPU なし'] : []),
+        ...(health.uptimeSeconds !== null ? [`起動から ${formatGenerationDuration(health.uptimeSeconds)}`] : []),
+    ];
+    return (
+        <div className={[styles['worker-health'], styles['worker-health--ok']].join(' ')} role="status">
+            <Icon icon="solar:check-circle-linear" width="16" className="shrink-0" />
+            <div className="min-w-0">
+                <p className={styles['worker-health__title']}>接続できました ({health.url})</p>
+                <p className={styles['worker-health__detail']}>{items.join(' · ')}</p>
+                <p className={styles['worker-health__detail']}>
+                    読み込み済みのモデル: {health.loadedModels.length > 0 ? health.loadedModels.join('・') : 'なし (最初に使うときに読み込みます)'}
+                </p>
             </div>
         </div>
     );
