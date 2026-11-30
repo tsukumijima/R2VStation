@@ -31,7 +31,11 @@ yarn dev
 
 `http://localhost:10600/` を開きます。
 
-Worker は Python 3.13 と uv が必要で、使うときだけ起動します。
+本番では `yarn build` に続けて `yarn start` を実行し、`http://localhost:10601/` を開きます。
+
+本番と開発が同じ作品を開いている間は、実行中のジョブが終わると本番サーバーが生成の投入と取得を引き継ぎます。
+
+Worker は Python 3.13 と uv が必要で、使うときだけ起動します。既定のポートは 10602 です。
 
 ```bash
 cd r2vstation-worker
