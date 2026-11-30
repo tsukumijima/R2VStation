@@ -1,4 +1,4 @@
-import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, ModalBody, ModalContent, ModalHeader, Tooltip } from '@heroui/react';
+import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Input, ModalBody, ModalContent, ModalFooter, ModalHeader, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
@@ -33,6 +33,7 @@ import { MaterialQuickModal } from '~/components/vcon/MaterialQuickModal';
 import { VerticalResizeHandle } from '~/components/VerticalResizeHandle';
 import { UNDO_SNACKBAR_TIMEOUT_SEC } from '~/constants';
 import { showSnackbar } from '~/contexts/snackbar';
+import { useGenerationApproval } from '~/hooks/useGenerationApproval';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
 import { isSucceeded, useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
@@ -331,17 +332,20 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     const draftOperation = useOperation(editingSessionPath);
     const takeOperation = useOperation(editingSessionPath);
     const blockOperation = useOperation(editingSessionPath);
-    const generationOperation = useOperation(editingSessionPath);
+    const approveGeneration = useGenerationApproval();
     const finalizeEstimateOperation = useOperation(editingSessionPath);
     const referenceOperation = useOperation(editingSessionPath);
     const frameOperation = useOperation(editingSessionPath);
     const approvalOperation = useOperation(editingSessionPath);
+    const recoveryOperation = useOperation(editingSessionPath);
     const policyOperation = useOperation(editingSessionPath);
     const materialOperation = useOperation(editingSessionPath);
     const libraryOperation = useOperation('/library');
     const editorHandleRef = useRef<PromptEditorHandle | null>(null);
 
     const draft = useSignal<Composition>(session.draft);
+    const recoveryTarget = useSignal<TakeItem | null>(null);
+    const providerJobId = useSignal('');
     const referenceHeight = useSignal<number>(shellLayout.referenceHeightPx ?? 174);
     const autoPolicy = useSignal<SessionAutoPolicy>(session.autoPolicy ?? defaultSessionAutoPolicy());
 
@@ -697,7 +701,9 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
         if (quote === null) {
             return;
         }
-        const result = await generationOperation.run<TakeView>({ intent: 'generate', composition: draft.value, approvedEstimateJpy: quote.cost.estimatedJpy });
+        const result = await approveGeneration<TakeView>({
+            intent: 'generate', projectID: project.id, sessionID: session.id, composition: draft.value, approvedEstimateJpy: quote.cost.estimatedJpy,
+        });
         if (isSucceeded(result) === false) {
             return;
         }
@@ -1612,7 +1618,9 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     return;
                 }
                 const source = sessionTakes.find(take => take.id === takeId);
-                const result = await generationOperation.run<TakeView>({ intent: 'generate', draftTakeID: takeId, approvedEstimateJpy: finalizeQuote.cost.estimatedJpy });
+                const result = await approveGeneration<TakeView>({
+                    intent: 'generate', projectID: project.id, sessionID: session.id, draftTakeID: takeId, approvedEstimateJpy: finalizeQuote.cost.estimatedJpy,
+                });
                 if (isSucceeded(result) === false) {
                     return;
                 }
@@ -1620,6 +1628,10 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 void showSnackbar('success', `${source !== undefined ? formatTakeName({ number: source.number }) : '下書き'} を ${finalizeQuote.composition.engine.resolution} で本生成します。${queuedMessage(result.result, finalizeQuote.cost.estimatedJpy)}`);
             }}
             onRestorePrompt={restoreFromTake}
+            onRecoverGeneration={(takeId) => {
+                recoveryTarget.value = takes.find(take => take.takeId === takeId) ?? null;
+                providerJobId.value = '';
+            }}
             isTakeMatchingDraft={isTakeMatchingDraft}
             onAssignToVCon={session.kind === 'video' && hasLinkedCuts === true ? assignTakeToVCon : undefined}
             onOpenInMaterials={(takeId) => {
@@ -1646,7 +1658,9 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             onApprove={async (takeId) => {
                 const take = sessionTakes.find(item => item.id === takeId);
                 // 予約したときの見積もりで承認する (金額が変わっていればサーバーが理由付きで断る)
-                const result = await approvalOperation.run({ intent: 'approveReservation', takeID: takeId, approvedEstimateJpy: take?.cost?.estimatedJpy ?? 0 });
+                const result = await approveGeneration({
+                    intent: 'approveReservation', projectID: project.id, sessionID: session.id, takeID: takeId, approvedEstimateJpy: take?.cost?.estimatedJpy ?? 0,
+                });
                 if (isSucceeded(result) === true) {
                     void showSnackbar('success', `${formatTakeName({ number: take?.number ?? 0 })} の投入を承認しました。待ち行列で順番が来たら投入します。`);
                 }
@@ -1832,6 +1846,46 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 {...shellLayout}
             />
             {modals}
+            {recoveryTarget.value !== null && (
+                <AppModal isOpen onOpenChange={isOpen => { if (isOpen === false) recoveryTarget.value = null; }} size="md">
+                    <ModalContent>
+                        <ModalHeader>{formatTakeName(recoveryTarget.value)} の取得を再開</ModalHeader>
+                        <ModalBody>
+                            <p className="text-sm leading-[1.6]">
+                                {recoveryTarget.value.recovery === 'attach'
+                                    ? (recoveryTarget.value.engineLabel.startsWith('Runway')
+                                        ? 'Runway の履歴から、このテイクの生成 ID またはアセット ID を入力してください。'
+                                        : '提供元の履歴から、このテイクのジョブ ID を入力してください。')
+                                    : '受付済みのジョブから結果の取得を再開します。'}
+                                新たな生成料金はかかりません。
+                            </p>
+                            {recoveryTarget.value.recovery === 'attach' && (
+                                <Input label="提供元のジョブ ID" variant="bordered" autoFocus value={providerJobId.value} onValueChange={value => { providerJobId.value = value; }} />
+                            )}
+                        </ModalBody>
+                        <ModalFooter>
+                            <Button variant="light" onPress={() => { recoveryTarget.value = null; }} startContent={<Icon icon="solar:close-circle-linear" width="18" />}>閉じる</Button>
+                            <Button
+                                color="primary" startContent={<Icon icon="solar:restart-linear" width="18" />}
+                                isLoading={recoveryOperation.isRunning}
+                                isDisabled={recoveryTarget.value.recovery === 'attach' && providerJobId.value.trim() === ''}
+                                onPress={async () => {
+                                    const target = recoveryTarget.peek();
+                                    if (!target) return;
+                                    const result = await recoveryOperation.run({
+                                        intent: 'resumeGeneration', takeID: target.takeId,
+                                        providerJobId: target.recovery === 'attach' ? providerJobId.peek().trim() : undefined,
+                                    });
+                                    if (isSucceeded(result)) {
+                                        recoveryTarget.value = null;
+                                        void showSnackbar('success', `${formatTakeName(target)} の取得を再開しました。結果が届くと一覧に表示します。`);
+                                    }
+                                }}
+                            >取得を再開する</Button>
+                        </ModalFooter>
+                    </ModalContent>
+                </AppModal>
+            )}
         </>
     );
 }

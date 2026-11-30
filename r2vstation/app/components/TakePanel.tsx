@@ -107,6 +107,7 @@ interface TakePanelProps {
     onFinalize: (takeId: string, resolution: string) => void | Promise<void>;
     /** セッションのプロンプトと参照を、このテイクを送ったときの版に戻す */
     onRestorePrompt: (takeId: string) => void;
+    onRecoverGeneration?: (takeId: string) => void;
     /** このテイクを復元しても現在のフォーム内容と一致するか */
     isTakeMatchingDraft?: (takeId: string) => boolean;
     onOpenInMaterials: (takeId: string) => void;
@@ -702,6 +703,12 @@ export function TakePanel(props: TakePanelProps) {
         const count = targetIdsFor(take.takeId).length;
         const suffix = count > 1 ? ` (${count} 件)` : '';
         return [
+            ...(take.recovery ? [{
+                key: 'recover-generation',
+                label: take.recovery === 'attach' ? '提供元のジョブ ID を紐付ける' : '取得を再開する',
+                icon: 'solar:restart-linear',
+                onAction: () => propsRef.current.onRecoverGeneration?.(take.takeId),
+            }] : []),
             ...([3, 2] as const).map(value => ({
                 key: `rate-${value}`,
                 label: `${kind === 'image' ? '評価' : '映像'}を「${value === 3 ? '本命' : '使える'}」にする${suffix}`,

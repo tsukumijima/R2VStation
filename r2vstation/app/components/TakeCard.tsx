@@ -115,6 +115,7 @@ function formatSeconds(seconds: number): string {
  * @returns 割合 (0〜1、分からなければ null) と、バーの横に出す文言
  */
 function generationProgress(take: TakeItem, now: number): { ratio: number | null; label: string } {
+    if (take.status === 'preparing') return { ratio: null, label: '参照と入力を準備しています' };
     // OpenAI と Google の画像は応答を待つ間が生成なので、エンジン側で生成中なら目安の計算へ進む
     if (take.status === 'submitting' && take.engineState !== 'running') {
         return { ratio: null, label: '投入しています' };
@@ -144,7 +145,7 @@ function generationProgress(take: TakeItem, now: number): { ratio: number | null
  * @returns 生成中なら true
  */
 export function isRunning(take: TakeItem): boolean {
-    return (take.status === 'generating' || take.status === 'submitting') && take.isSubmissionUnknown === false;
+    return (take.status === 'preparing' || take.status === 'generating' || take.status === 'submitting') && take.isSubmissionUnknown === false;
 }
 
 /**
@@ -158,11 +159,12 @@ export function takeStatusBadge(take: TakeItem, now: number): { icon: string; la
     switch (take.status) {
         case 'reserved': return { icon: 'solar:checklist-minimalistic-linear', label: '承認待ち' };
         case 'queued': return { icon: 'solar:hourglass-linear', label: '待ち行列' };
+        case 'preparing': return { icon: 'svg-spinners:ring-resize', label: '投入準備中' };
         case 'submitting': return take.isSubmissionUnknown === true
             ? { icon: 'solar:question-circle-linear', label: '投入不明' }
             : { icon: 'svg-spinners:ring-resize', label: '投入中' };
         case 'generating': return { icon: 'svg-spinners:ring-resize', label: take.submittedAt !== null ? formatSeconds(dayjs(now).diff(dayjs(take.submittedAt), 'second')) : '生成中' };
-        case 'failed': return { icon: 'solar:danger-triangle-linear', label: '失敗' };
+        case 'failed': return { icon: 'solar:danger-triangle-linear', label: take.recovery ? '取得失敗' : '失敗' };
         default: return null;
     }
 }
@@ -721,11 +723,11 @@ function takeStateMessage(take: TakeItem, now: number, approval: ApprovalItem | 
             />
         );
     }
-    if (take.status === 'submitting' || take.status === 'generating') {
+    if (take.status === 'preparing' || take.status === 'submitting' || take.status === 'generating') {
         return (
             <StageMessage
                 icon="svg-spinners:ring-resize"
-                title={take.status === 'submitting' ? '投入しています' : '生成中'}
+                title={take.status === 'preparing' ? '投入を準備しています' : take.status === 'submitting' ? '投入しています' : '生成中'}
                 description={take.submittedAt !== null ? `${formatSeconds(dayjs(now).diff(dayjs(take.submittedAt), 'second'))}経過` : undefined}
             >
                 <GenerationProgress take={take} now={now} />
@@ -737,7 +739,7 @@ function takeStateMessage(take: TakeItem, now: number, approval: ApprovalItem | 
             <StageMessage
                 icon="solar:danger-triangle-linear"
                 tone="danger"
-                title="生成に失敗しました"
+                title={take.recovery ? '生成結果を取得できませんでした' : '生成に失敗しました'}
                 description={take.error !== null ? take.error.message : '失敗の理由は記録されていません。'}
             />
         );

@@ -41,7 +41,7 @@ interface ProviderSpec {
     defaultBaseUrl: string;
 }
 
-const DEFAULT_WORKER_URL = 'http://127.0.0.1:10601';
+const DEFAULT_WORKER_URL = 'http://127.0.0.1:10602';
 const DEFAULT_CLOUDFLARED_PATH = 'cloudflared';
 const DEFAULT_USD_JPY = 150;
 const SETTINGS_INPUT_CLASS_NAMES = {
@@ -428,6 +428,7 @@ export function SettingsScreen() {
 
             <div className={`${styles['settings-screen__scroll']} scrollbar-thin`}>
                 <div className={styles['settings-screen__container']}>
+                    {data.isGenerationLeader === false && <p className="text-xs text-muted">生成の投入と取得は、同じ作品を開いている別のサーバーが処理しています。</p>}
                     {saveError.value !== null && (
                         <div className={styles['settings-screen__banner--error']} role="alert">
                             <Icon icon="solar:danger-triangle-linear" width="18" className="shrink-0" />

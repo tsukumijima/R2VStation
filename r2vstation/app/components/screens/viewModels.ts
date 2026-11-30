@@ -1,7 +1,7 @@
 import { mergeBlockParagraphs } from '~/utils/blockOverrides';
 import { basename, isSameIdentity } from '~/utils/PromptDoc';
 import { stableStringify } from '~/utils/stableStringify';
-import { isSubmissionUnknown } from '~/utils/takeStatus';
+import { isRetrievalFailure, isSubmissionUnknown, supportsManualReceipt } from '~/utils/takeStatus';
 
 import type {
     ApprovalItem,
@@ -286,6 +286,9 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
         isDraft: engine?.draft ?? false,
         isManual: engine === undefined && runwaySource === undefined,
         isSubmissionUnknown: isSubmissionUnknown(take),
+        recovery: (isSubmissionUnknown(take) && supportsManualReceipt(engine?.engineId)) ||
+            (isRetrievalFailure(take) && engine?.engineId.startsWith('runway-') && take.job?.engineJobId?.includes(':'))
+            ? 'attach' : isRetrievalFailure(take) ? 'resume' : undefined,
         isRejected: take.isRejected,
         fileUrl: take.path !== undefined ? mediaUrl('files', take.path) : null,
         thumbnailUrl: take.path !== undefined ? mediaUrl('thumbnails', take.path) : null,

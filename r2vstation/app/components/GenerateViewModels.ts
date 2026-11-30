@@ -204,7 +204,7 @@ export interface ProjectItem {
 }
 
 /** テイクの状態 (設計書 2.4 の Take.status。deleted は一覧に渡さない) */
-type TakeStatus = 'reserved' | 'queued' | 'submitting' | 'generating' | 'completed' | 'failed';
+type TakeStatus = 'reserved' | 'queued' | 'preparing' | 'submitting' | 'generating' | 'completed' | 'failed';
 
 /** 評価の段階 (1 = 部分的に使える、2 = 使える、3 = 本命) */
 export type RatingValue = 1 | 2 | 3;
@@ -232,6 +232,7 @@ export interface TakeItem {
     isManual: boolean;
     /** 投入の応答が失われ、エンジンが受け付けたか分からないまま止まっているか (自動では投入し直さない) */
     isSubmissionUnknown: boolean;
+    recovery?: 'attach' | 'resume';
     /** Rejected フォルダにあるか */
     isRejected: boolean;
     /** 生成した動画か画像のファイルそのもの */

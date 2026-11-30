@@ -5,6 +5,7 @@ import { formatTakeName } from '~/components/GenerateViewModels';
 import { ScreenHeader } from '~/components/screens/ScreenHeader';
 import { toApprovalItem, toMonthlyBudget } from '~/components/screens/viewModels';
 import { showSnackbar } from '~/contexts/snackbar';
+import { useGenerationApproval } from '~/hooks/useGenerationApproval';
 import { isSucceeded, useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
 
@@ -20,6 +21,7 @@ import type { ApprovalsLoaderData } from '~/routes/approvals';
 export function ApprovalsScreen() {
     const data = useLoaderData() as ApprovalsLoaderData;
     const operation = useOperation();
+    const approveGeneration = useGenerationApproval();
     useRevalidateOnChanges();
 
     // 画像の組の2枚目以降は、サーバーが一覧から外して返す
@@ -44,7 +46,7 @@ export function ApprovalsScreen() {
                             return;
                         }
                         // 予約したときの見積もりで承認する (金額が変わっていればサーバーが理由付きで断る)
-                        const result = await operation.run({
+                        const result = await approveGeneration({
                             intent: 'approveReservation',
                             projectID: entry.projectID,
                             sessionID: entry.sessionID,
