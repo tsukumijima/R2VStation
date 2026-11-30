@@ -853,7 +853,7 @@ export class RunwayBrowser {
             if (job.outputKind === 'image') await result.getByRole('button').filter({ has: page.locator('svg.lucide-refresh-cw') }).click();
             else await result.getByRole('button', { name: 'Reuse settings', exact: true }).click();
             const prompt = await this.readPrompt(page);
-            if (prompt !== job.inputPrompt) throw new Error('Runway の結果に記録されたプロンプトが、送信した全文と一致しません。履歴を確認してください。');
+            if (!this.matchesRecordedPrompt(prompt, job.inputPrompt)) throw new Error('Runway の結果に記録されたプロンプトが、送信した全文と一致しません。履歴を確認してください。');
             // プロンプト本文で使わなかった参照も含め、番号とアセット ID を照合する
             const references = await this.readReferenceAssetIDs(page);
             if (references.length !== job.inputReferences.length || job.inputReferences.some((reference) =>
@@ -896,14 +896,24 @@ export class RunwayBrowser {
         else if (job.recoveryId) matching = matching.filter((row) => row.key === job.recoveryId || row.assets.includes(job.recoveryId!));
         else if (job.previousGenerationKeys) matching = matching.filter((row) => !job.previousGenerationKeys!.includes(row.key));
         else if (job.inputPrompt === undefined || !job.expectedModel) return undefined;
-        else matching = matching.filter((row) => row.prompt === job.inputPrompt && row.model === job.expectedModel);
+        else matching = matching.filter((row) => this.matchesRecordedPrompt(row.prompt, job.inputPrompt!) && row.model === job.expectedModel);
         if (matching.length !== 1) return undefined;
         const candidate = matching[0];
         if (job.expectedModel && candidate.model !== job.expectedModel) throw new Error('Runway の結果のモデルが、記録したモデルと一致しません。');
-        if (job.inputPrompt !== undefined && candidate.prompt !== job.inputPrompt) throw new Error('Runway の結果のプロンプトが、記録した全文と一致しません。');
+        if (job.inputPrompt !== undefined && !this.matchesRecordedPrompt(candidate.prompt, job.inputPrompt)) throw new Error('Runway の結果のプロンプトが、記録した全文と一致しません。');
         // セレクタへ渡す前に UUID として検証し、同じ生成グループの出力だけを扱う
         const key = z.string().uuid().parse(candidate.key);
         return rows.and(page.locator(`[data-generation-key="${key}"]`));
+    }
+
+    /** Runway の履歴に表示されたプロンプトと記録済みの全文を照合する。
+     * @param actual Runway の画面から読み取ったプロンプト
+     * @param expected 投入前に記録したプロンプト全文
+     * @returns 本文が一致すれば true
+     */
+    private matchesRecordedPrompt(actual: string, expected: string): boolean {
+        // 貼り付けた各行が段落になると、Runway 側の履歴文字列では段落区切りが改行2つとして保存される
+        return actual === expected || actual === expected.replace(/\n/g, '\n\n');
     }
 
     /** 未確定の投入を再送せず、同じセッションに結果が現れた場合だけ再開する。
