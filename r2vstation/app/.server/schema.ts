@@ -75,7 +75,7 @@ export const takeSchema = z.object({
     sentPrompt: z.string().optional(), sentReferences: z.array(referenceSchema).optional(),
     file: fileSchema.optional(), tile: fileSchema.optional(),
     pendingImport: z.object({
-        name: z.string().regex(/^Take\d+[^/\\]*\.(mp4|png|jpg|webp)$/i),
+        name: z.string().regex(/^Take\d+[^/\\]*\.(mp4|mov|png|jpg|webp)$/i),
         temporary: z.string().regex(/^\.r2vtmp-[0-9a-f-]{36}\.(mp4|image)$/i),
         sha256: z.string().regex(/^[0-9a-f]{64}$/), size: z.number().int().positive(),
     }).optional(),
