@@ -242,6 +242,7 @@ signals はグローバルストア専用ではなく、コンポーネント内
 ```bash
 yarn lint       # ESLint + Stylelint (自動修正)
 yarn typecheck  # TypeScript 型チェック
+yarn test       # Vitest テストスイート
 ```
 
 ### Worker (`r2vstation-worker/`)
