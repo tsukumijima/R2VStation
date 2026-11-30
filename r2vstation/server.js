@@ -1,4 +1,5 @@
-import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import compression from 'compression';
 import express from 'express';
@@ -6,7 +7,8 @@ import morgan from 'morgan';
 import { tsImport } from 'tsx/esm/api';
 
 
-const BUILD_PATH = './dist/server/index.js';
+// 検証用の本番サーバーは環境変数 R2VSTATION_BUILD_DIRECTORY で、稼働中の本番サーバーが配信する dist から分離する
+const BUILD_DIRECTORY = path.resolve(fileURLToPath(new URL('.', import.meta.url)), process.env.R2VSTATION_BUILD_DIRECTORY ?? 'dist');
 const IS_DEVELOPMENT = process.env.NODE_ENV === 'development';
 // 検証用のサーバーは環境変数 PORT で既定のポートから分離する
 const PORT = Number(process.env.PORT ?? (IS_DEVELOPMENT ? 10600 : 10601));
@@ -50,10 +52,10 @@ if (IS_DEVELOPMENT) {
     });
 } else {
     console.log('Starting production server');
-    app.use('/assets', express.static('dist/client/assets', { immutable: true, maxAge: '1y' }));
+    app.use('/assets', express.static(path.join(BUILD_DIRECTORY, 'client/assets'), { immutable: true, maxAge: '1y' }));
     app.use(morgan('tiny'));
-    app.use(express.static('dist/client', { maxAge: '1h' }));
-    app.use(await import(BUILD_PATH).then((module) => module.app));
+    app.use(express.static(path.join(BUILD_DIRECTORY, 'client'), { maxAge: '1h' }));
+    app.use(await import(pathToFileURL(path.join(BUILD_DIRECTORY, 'server/index.js')).href).then((module) => module.app));
 }
 // 画面の読み込みに失敗した状態で、生成の再開だけが先に始まるのを防ぐ
 const backgroundServices = await startServices(fileURLToPath(new URL('.', import.meta.url)), IS_DEVELOPMENT);
