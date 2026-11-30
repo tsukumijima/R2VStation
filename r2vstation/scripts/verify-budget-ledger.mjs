@@ -145,7 +145,7 @@ try {
                 const take = data.takes[0]; take.engine = engine;
                 if (kind === 'image') {
                     take.groupID = take.id; take.groupIndex = 1; take.groupSize = 2;
-                    const name = 'Take01a_GPTImage2.5Flare.png'; await writeFile(path.join(folder, name), png);
+                    const name = 'Take01a_GPTImage2.6Flare.png'; await writeFile(path.join(folder, name), png);
                     take.file = { name, identity: await identify(path.join(folder, name)) };
                     data.takes.push({ ...structuredClone(take), id: randomUUID(), groupIndex: 2, file: undefined, cost: undefined });
                 }

@@ -42,7 +42,7 @@ const defaultComposition: Composition = {
     references: [], prompt: { segments: [] },
 };
 export const defaultImageComposition: Composition = {
-    engine: { engineId: 'openai', model: 'gpt-image-2.5-flare', resolution: '2K', ratio: '16:9', imageCount: 1, quality: 'medium', duration: 0, generateAudio: false, draft: false },
+    engine: { engineId: 'openai', model: 'gpt-image-2.6-flare', resolution: '2K', ratio: '16:9', imageCount: 1, quality: 'medium', duration: 0, generateAudio: false, draft: false },
     references: [], prompt: { segments: [] },
 };
 

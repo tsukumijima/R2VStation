@@ -35,7 +35,7 @@ const server = createServer(async (request, response) => {
         } else if (request.url === '/v1/images/generations') body = JSON.parse(bytes.toString());
         else { response.writeHead(404); response.end('{}'); return; }
         const [width, height] = String(body.size).split('x').map(Number);
-        if (!['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'].includes(body.model) || ![1, 2, 4].includes(body.n) ||
+        if (!['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'].includes(body.model) || ![1, 2, 4].includes(body.n) ||
             !['low', 'medium', 'high', 'xhigh', 'max'].includes(body.quality) || body.output_format !== 'png' || typeof body.prompt !== 'string' ||
             width % 16 || height % 16 || Math.max(width, height) > 3840 || width * height < 655360 || width * height > 8294400 || width / height < 1 / 3 || width / height > 3) throw new Error('Invalid Images API request');
         await appendFile(path.join(directory, 'requests.jsonl'), JSON.stringify({ path: request.url, body, references: refs }) + '\n');

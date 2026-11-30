@@ -66,7 +66,7 @@ try {
     const project = await operations.createProject('Sample Project');
     const session = await operations.createSession(project.id, 'Image studies', undefined, 'image');
     assert.equal(session.kind, 'image'); assert.match(session.path, /Generated\/Images\//);
-    assert.equal(session.draft.engine.model, 'gpt-image-2.5-flare');
+    assert.equal(session.draft.engine.model, 'gpt-image-2.6-flare');
     const args = { params: { projectId: project.id, sessionId: session.id }, context: { get: () => ({ operations }) }, request: new Request('http://localhost:10620/') };
     const loaded = await sessionLoader(args);
     assert.equal(loaded.session.kind, 'image'); assert.equal(loaded.generation.capabilities.length, 12);
