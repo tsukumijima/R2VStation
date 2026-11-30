@@ -12,6 +12,7 @@ const { Operations } = await loader.import('../app/.server/operations.ts', impor
 const { FileSync } = await loader.import('../app/.server/sync.ts', import.meta.url);
 const { GenerationRunner } = await loader.import('../app/.server/generation.ts', import.meta.url);
 const { RunwayBrowser, RunwayError } = await loader.import('../app/.server/engines/runway.ts', import.meta.url);
+const { HeadlessBrowser } = await loader.import('../app/.server/headless-browser.ts', import.meta.url);
 const { TransientPollError } = await loader.import('../app/.server/engines/adapter.ts', import.meta.url);
 const { FalAdapter, falRequestMaxBytes } = await loader.import('../app/.server/engines/providers/fal/adapter.ts', import.meta.url);
 const { ReferenceDelivery } = await loader.import('../app/.server/engines/references.ts', import.meta.url);
@@ -136,7 +137,7 @@ try {
     // 本文にない音声も既存の参照チップから読み、照合後のプロンプトを復元する
     const assetIDs = { '@Image 1': randomUUID(), '@Audio 1': randomUUID() };
     let prompt = 'Only @Image 1 is mentioned';
-    const browser = new RunwayBrowser(refresh.config, refresh.data);
+    const browser = new RunwayBrowser(refresh.config, refresh.data, new HeadlessBrowser(refresh.data));
     browser.readPrompt = async () => prompt;
     const referenceChip = { evaluateAll: async () => [{ label: '@Image 1', assetID: assetIDs['@Image 1'] }], last: () => ({ evaluate: async () => {} }) };
     const chipPage = {
@@ -187,7 +188,7 @@ try {
     };
     const uploadPage = { url: () => 'https://example.test/assets', goto: async () => {}, waitForURL: async () => {}, getByRole: (_role, options) => locator(options?.name === 'Upload'), getByText: () => locator(),
         waitForEvent: async () => ({ setFiles: async () => { if (shouldFailUpload) throw Error('Simulated chooser failure'); isUploaded = true; } }) };
-    const uploader = new RunwayBrowser(upload.config, upload.data);
+    const uploader = new RunwayBrowser(upload.config, upload.data, new HeadlessBrowser(upload.data));
     uploader.assetIDs = async () => isUploaded ? [assetID] : [];
     for (const isAlreadyUploaded of [false, true]) {
         await writeFile(cachePath, JSON.stringify(cache)); isUploaded = false; shouldFailUpload = true; uploadCount = 0;
@@ -200,9 +201,10 @@ try {
     record('upload-recovery', { missingAssetUploaded: true, existingAssetReused: true });
 
     // 完了確認中の時間切れは再試行し、DOM の不一致や受付不明のエラーも区別する
-    const polling = new RunwayBrowser(refresh.config, refresh.data);
-    polling.context = {}; polling.page = { isClosed: () => false, screenshot: async () => {},
+    const pollingHeadless = new HeadlessBrowser(refresh.data);
+    pollingHeadless.context = {}; pollingHeadless.page = { isClosed: () => false, screenshot: async () => {},
         context: () => ({ newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) }) };
+    const polling = new RunwayBrowser(refresh.config, refresh.data, pollingHeadless);
     for (const error of [new Error('page.goto: net::ERR_INTERNET_DISCONNECTED'), new errors.TimeoutError('page.goto: Timeout 30000ms exceeded.')]) {
         await assert.rejects(polling.operate(new AbortController().signal, async (_page, setStep) => { setStep('poll'); throw error; }), TransientPollError);
     }
@@ -225,8 +227,9 @@ try {
         await context.route('**/*', route => route.fulfill({ contentType: 'text/html', body: html }));
         const mockPage = await context.newPage();
         await mockPage.goto('https://example.test/?sessionId=other');
-        const loading = new RunwayBrowser(refresh.config, refresh.data);
-        loading.context = context; loading.page = mockPage;
+        const loadingHeadless = new HeadlessBrowser(refresh.data);
+        loadingHeadless.context = context; loadingHeadless.page = mockPage;
+        const loading = new RunwayBrowser(refresh.config, refresh.data, loadingHeadless);
         const recordedJob = { sessionUrl: 'https://example.test/?sessionId=recorded', state: 'accepted', previousIndexes: [], resultIndex: 0 };
         loading.readJob = async () => recordedJob;
         await assert.rejects(loading.poll(pendingTake.job.engineJobId, new AbortController().signal), TransientPollError);
@@ -271,7 +274,7 @@ try {
     // 起動失敗の後始末がブラウザを閉じても、生成中の状態は再起動へ引き継がれる
     const shutdown = await fixture('shutdown');
     const originalStart = GenerationRunner.prototype.start;
-    const originalClose = RunwayBrowser.prototype.close;
+    const originalClose = HeadlessBrowser.prototype.close;
     const originalDataDir = process.env.R2VSTATION_DATA_DIR;
     let releasePoll;
     const state = { id: randomUUID(), engine: { ...engine, engineId: 'runway-credits', model: 'seedance-2.5' }, status: 'generating', job: { engineJobId: randomUUID() } };
@@ -285,11 +288,11 @@ try {
             this.running.set(state.id, work);
             throw Error('Simulated startup failure');
         };
-        RunwayBrowser.prototype.close = async () => { releasePoll(); };
+        HeadlessBrowser.prototype.close = async () => { releasePoll(); };
         await assert.rejects(startServices(path.join(directory, 'shutdown')), /Simulated startup failure/);
         assert.equal(state.status, 'generating');
     } finally {
-        GenerationRunner.prototype.start = originalStart; RunwayBrowser.prototype.close = originalClose;
+        GenerationRunner.prototype.start = originalStart; HeadlessBrowser.prototype.close = originalClose;
         if (originalDataDir === undefined) delete process.env.R2VSTATION_DATA_DIR;
         else process.env.R2VSTATION_DATA_DIR = originalDataDir;
     }

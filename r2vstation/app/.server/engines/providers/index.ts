@@ -12,17 +12,17 @@ import type { EngineSettings, ModelDefinition, ProviderContext, ProviderDefiniti
 
 /**
  * 登録済みの提供元。新しい提供元やモデルは、ProviderDefinition を実装したモジュールをここへ足すだけで画面・見積もり・投入に現れる。
- * 並び順は画面の選択肢の順になる (動画は ModelArk・Runway・各 API、画像は公式 API・Runway の順に出る)
+ * 並び順は画面の選択肢の順になる。Runway の2つを先に置き、API の提供元は動画の ModelArk・fal.ai・WaveSpeedAI・Higgsfield、画像の OpenAI・Google の順にする
  */
 export const providers: readonly ProviderDefinition[] = [
-    modelArkProvider,
-    openAIProvider,
-    googleProvider,
     runwayUnlimitedProvider,
     runwayCreditsProvider,
+    modelArkProvider,
     falProvider,
-    higgsfieldProvider,
     waveSpeedProvider,
+    higgsfieldProvider,
+    openAIProvider,
+    googleProvider,
 ];
 
 /**

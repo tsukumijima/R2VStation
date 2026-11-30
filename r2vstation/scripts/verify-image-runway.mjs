@@ -10,6 +10,7 @@ import { register } from 'tsx/esm/api';
 
 const loader = register({ namespace: 'runway-image-verification' });
 const { RunwayAdapter, RunwayBrowser } = await loader.import('../app/.server/engines/runway.ts', import.meta.url);
+const { HeadlessBrowser } = await loader.import('../app/.server/headless-browser.ts', import.meta.url);
 const { imageModelSpecs } = await loader.import('../app/.server/engines/providers/shared.ts', import.meta.url);
 const imageModels = Object.fromEntries(Object.entries(imageModelSpecs).map(([model, spec]) => [model, spec.label]));
 const { configSchema } = await loader.import('../app/.server/config.ts', import.meta.url);
@@ -27,8 +28,11 @@ try {
     });
     const page = await context.newPage();
     await page.goto('https://example.test/?sessionId=images');
-    const runway = new RunwayBrowser(configSchema.parse({ projectsRoot: directory }), directory);
-    runway.context = context; runway.page = page;
+    // 一時フォルダをデータの保存先にして、本番のプロファイルとは別の場所を使う
+    const headless = new HeadlessBrowser(directory);
+    assert.equal(headless.profileDirectory, path.join(directory, 'headless-chrome-profile'));
+    headless.context = context; headless.page = page;
+    const runway = new RunwayBrowser(configSchema.parse({ projectsRoot: directory }), directory, headless);
     // 生成直前までの準備は実 Runway で別途検証し、ここでは受付と結果の行の対応を検証する
     runway.prepareOnPage = async (_page, take) => {
         await page.getByRole('textbox').fill(take.sentPrompt);

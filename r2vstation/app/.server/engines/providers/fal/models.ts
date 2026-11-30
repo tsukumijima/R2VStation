@@ -120,7 +120,7 @@ function h3Max(options: { id: string; label: string; fileLabel: string; referenc
 
 export const falModels: FalModel[] = [
     {
-        id: 'minimax/h3/reference-to-video', label: 'H3 R2V', fileLabel: 'H3',
+        id: 'minimax/h3/reference-to-video', label: 'H3', fileLabel: 'H3',
         capabilities: videoCapabilities({
             resolutions: ['480p', '768p', '2K', '4K'], ratios: ['Auto', ...videoRatios], durations: { min: 5, max: 15 },
             isAudioAlwaysOn: true, promptMaxChars: 50000, referenceLimits: falReferenceLimits, allowsAudioOnlyReferences: true, requiresPrompt: true,
@@ -143,9 +143,9 @@ export const falModels: FalModel[] = [
         buildRequest: (engine, prompt, references) => referenceRequest(engine, prompt, references, 'disabled'),
     },
     // 展開済みのプロンプトをそのまま送り、サービス側の書き換えを無効にする
-    h3Max({ id: 'minimax/h3-max/reference-to-video', label: 'H3 Max R2V', fileLabel: 'H3Max', referenceUsdPer1000: 0.02, promptExpansionMode: 'disabled' }),
+    h3Max({ id: 'minimax/h3-max/reference-to-video', label: 'H3 Max', fileLabel: 'H3Max', referenceUsdPer1000: 0.02, promptExpansionMode: 'disabled' }),
     // Turbo は参照トークンの超過単価が H3 Max より20%低い。プロンプトの書き換えは公式の既定値 balanced で送る
     // https://fal.ai/models/minimax/h3-max-turbo/reference-to-video
     // https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max-turbo/reference-to-video
-    h3Max({ id: 'minimax/h3-max-turbo/reference-to-video', label: 'H3 Max Turbo R2V', fileLabel: 'H3MaxTurbo', referenceUsdPer1000: 0.016, promptExpansionMode: 'balanced' }),
+    h3Max({ id: 'minimax/h3-max-turbo/reference-to-video', label: 'H3 Max Turbo', fileLabel: 'H3MaxTurbo', referenceUsdPer1000: 0.016, promptExpansionMode: 'balanced' }),
 ];

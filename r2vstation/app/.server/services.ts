@@ -6,6 +6,7 @@ import { applyConfigInPlace, readConfig } from '~/.server/config';
 import { RunwayAdapter, RunwayBrowser } from '~/.server/engines/runway';
 import { tryFileLock } from '~/.server/fs';
 import { GenerationRunner } from '~/.server/generation';
+import { HeadlessBrowser } from '~/.server/headless-browser';
 import { Operations } from '~/.server/operations';
 import { FileSync } from '~/.server/sync';
 
@@ -31,7 +32,7 @@ export async function startServices(appRoot: string, isDevelopment = false) {
     let releaseProduction: (() => Promise<void>) | undefined;
     let releaseLeader: (() => Promise<void>) | undefined;
     let generation: GenerationRunner | undefined;
-    let runway: RunwayBrowser | undefined;
+    let browser: HeadlessBrowser | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let tick: Promise<void> | undefined;
     shutdown.signal.addEventListener('abort', () => {
@@ -45,7 +46,7 @@ export async function startServices(appRoot: string, isDevelopment = false) {
         try {
             await sync.setReconciliation(false);
             // 受付の記録を確定する猶予の後に、保留中のブラウザ操作を解消する
-            await generation?.close(async () => { await runway?.close(); });
+            await generation?.close(async () => { await browser?.close(); });
         } finally {
             operations.isGenerationLeader = false;
             sync.notify();
@@ -54,7 +55,7 @@ export async function startServices(appRoot: string, isDevelopment = false) {
                 if (operations.adapters[index].id.startsWith('runway-')) operations.adapters.splice(index, 1);
             }
             generation = undefined;
-            runway = undefined;
+            browser = undefined;
             await releaseLeader();
             releaseLeader = undefined;
         }
@@ -83,7 +84,9 @@ export async function startServices(appRoot: string, isDevelopment = false) {
         if (releaseLeader || shutdown.signal.aborted) return;
         releaseLeader = await tryFileLock(lockPath);
         if (!releaseLeader) return;
-        runway = new RunwayBrowser(config, dataDirectory, operations);
+        // 自動操作の Chrome はリーダーだけが起動し、Web サービスごとの操作クラスで共有する
+        browser = new HeadlessBrowser(dataDirectory);
+        const runway = new RunwayBrowser(config, dataDirectory, browser, operations);
         operations.adapters.push(new RunwayAdapter('runway-unlimited', runway), new RunwayAdapter('runway-credits', runway));
         generation = new GenerationRunner(operations, dataDirectory);
         try {
