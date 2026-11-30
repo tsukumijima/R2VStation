@@ -11,6 +11,7 @@ import { MaterialBrowser } from '~/components/MaterialBrowser';
 import { MaterialCompare } from '~/components/MaterialCompare';
 import { MaterialGrid, gridColumnsFor } from '~/components/MaterialGrid';
 import { MATERIAL_DEFAULTS, MATERIAL_TOOLS, MaterialSettings } from '~/components/MaterialSettings';
+import { ProjectSwitcherButton } from '~/components/ProjectSwitcherButton';
 import { ScreenHeader } from '~/components/screens/ScreenHeader';
 import { mediaUrl } from '~/components/screens/viewModels';
 import { UploadModal } from '~/components/UploadModal';
@@ -442,10 +443,10 @@ export function MaterialsScreen() {
     };
 
     const header = (
-        // 素材画面は作品内の素材ビューワー兼・必要時の加工場。左ナビと重複する戻る矢印は置かず作品名で文脈を示す
+        // 素材画面は作品内の素材ビューワー兼・必要時の加工場。左上に全画面共通の作品切替ボタンを置く
         <ScreenHeader
-            icon="solar:gallery-wide-linear"
-            context={data.project.name}
+            leading={<ProjectSwitcherButton projectId={data.project.id} projectName={data.project.name} compact={isDesktop === false} />}
+            icon={isDesktop === true ? 'solar:gallery-wide-linear' : undefined}
             title="素材"
             // スマホは素材の一覧とプレビュー/処理を同じ対象の2つの面として、上端で切り替える
             facets={isDesktop === false ? {

@@ -1,5 +1,7 @@
-import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
+import { Button, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
+
+import { AppModal } from '~/components/AppModal';
 
 import styles from './VConProjectSettingsModal.module.scss';
 
@@ -65,7 +67,7 @@ export function VConProjectSettingsModal({
     const currentId = resolveAspectPresetId(resolution);
 
     return (
-        <Modal
+        <AppModal
             isOpen={isOpen}
             onOpenChange={(open) => {
                 if (open === false) {
@@ -133,6 +135,6 @@ export function VConProjectSettingsModal({
                     </Button>
                 </ModalFooter>
             </ModalContent>
-        </Modal>
+        </AppModal>
     );
 }

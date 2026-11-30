@@ -1,10 +1,19 @@
-import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
+import { Button, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router';
 
+import { AppModal } from '~/components/AppModal';
+
 import styles from './MaterialQuickModal.module.scss';
+
+/** クイック加工で選べる処理の種類と、選択肢に出す説明 */
+const QUICK_TOOLS: { key: 'frame-only' | 'rmbg-image' | 'sam3-video'; icon: string; label: string; description: string }[] = [
+    { key: 'rmbg-image', icon: 'solar:scissors-square-linear', label: '背景除去 (透過)', description: 'RMBG 2.0 でフレーム切り出し＋透過 PNG' },
+    { key: 'frame-only', icon: 'material-symbols:photo-camera', label: '原寸フレームのみ切り出し', description: '現在時刻の PNG をそのまま保存' },
+    { key: 'sam3-video', icon: 'solar:videocamera-record-linear', label: '動画ごと対象切り抜き', description: 'SAM 3.1 で動画マスクを作成' },
+];
 
 interface MaterialQuickModalProps {
     isOpen: boolean;
@@ -71,45 +80,48 @@ export function MaterialQuickModal({
         }
     };
 
+    // 長いパスはファイル名とフォルダに分け、ファイル名を主役にして読ませる
+    const sourceSlashIndex = sourceFilePath?.lastIndexOf('/') ?? -1;
+    const sourceFileName = sourceFilePath === null ? null : sourceFilePath.slice(sourceSlashIndex + 1);
+    const sourceFolder = sourceFilePath === null || sourceSlashIndex < 0 ? '' : sourceFilePath.slice(0, sourceSlashIndex);
+
     return (
-        <Modal isOpen={isOpen} onOpenChange={(open) => { if (open === false && isSubmitting.value === false) onClose(); }} size="lg" backdrop="blur">
+        <AppModal isOpen={isOpen} onOpenChange={(open) => { if (open === false && isSubmitting.value === false) onClose(); }} size="lg" backdrop="blur">
             <ModalContent>
                 <ModalHeader className={styles['quick-mat__header']}>
-                    <Icon icon="solar:magic-stick-3-linear" width={20} />
-                    <span>フレーム切り出し・素材クイック加工</span>
+                    <Icon icon="solar:magic-stick-3-linear" width={20} className="shrink-0" />
+                    <span className="min-w-0 truncate">フレーム切り出し・素材クイック加工</span>
                 </ModalHeader>
                 <ModalBody>
-                    <p className={styles['quick-mat__path']}>
-                        対象ファイル: <code>{sourceFilePath ?? '未選択'}</code>
-                    </p>
-                    <div className={styles['quick-mat__tools']}>
-                        <button
-                            type="button"
-                            className={[styles['quick-mat__tool'], tool.value === 'rmbg-image' ? styles['quick-mat__tool--on'] : ''].join(' ')}
-                            onClick={() => { tool.value = 'rmbg-image'; }}
-                        >
-                            <Icon icon="solar:scissors-square-linear" width={20} />
-                            <strong>背景除去 (透過)</strong>
-                            <span>RMBG 2.0 でフレーム切り出し＋透過 PNG</span>
-                        </button>
-                        <button
-                            type="button"
-                            className={[styles['quick-mat__tool'], tool.value === 'frame-only' ? styles['quick-mat__tool--on'] : ''].join(' ')}
-                            onClick={() => { tool.value = 'frame-only'; }}
-                        >
-                            <Icon icon="material-symbols:photo-camera" width={20} />
-                            <strong>原寸フレームのみ切り出し</strong>
-                            <span>現在時刻の PNG をそのまま保存</span>
-                        </button>
-                        <button
-                            type="button"
-                            className={[styles['quick-mat__tool'], tool.value === 'sam3-video' ? styles['quick-mat__tool--on'] : ''].join(' ')}
-                            onClick={() => { tool.value = 'sam3-video'; }}
-                        >
-                            <Icon icon="solar:videocamera-record-linear" width={20} />
-                            <strong>動画ごと対象切り抜き</strong>
-                            <span>SAM 3.1 で動画マスクを作成</span>
-                        </button>
+                    <div className={styles['quick-mat__source']}>
+                        <Icon icon="solar:clapperboard-play-linear" width={18} className="shrink-0 text-app-light" />
+                        <div className="min-w-0 flex-1">
+                            <p className={styles['quick-mat__source-name']}>{sourceFileName ?? '対象のファイルが選ばれていません'}</p>
+                            {sourceFolder !== '' && <p className={styles['quick-mat__source-folder']}>{sourceFolder}</p>}
+                        </div>
+                    </div>
+                    <div className={styles['quick-mat__tools']} role="radiogroup" aria-label="加工の種類">
+                        {QUICK_TOOLS.map(item => (
+                            <button
+                                key={item.key}
+                                type="button"
+                                role="radio"
+                                aria-checked={tool.value === item.key}
+                                className={[styles['quick-mat__tool'], tool.value === item.key ? styles['quick-mat__tool--on'] : ''].join(' ')}
+                                onClick={() => { tool.value = item.key; }}
+                            >
+                                <Icon icon={item.icon} width={20} className={styles['quick-mat__tool-icon']} />
+                                <span className={styles['quick-mat__tool-text']}>
+                                    <strong>{item.label}</strong>
+                                    <span>{item.description}</span>
+                                </span>
+                                <Icon
+                                    icon={tool.value === item.key ? 'solar:check-circle-bold' : 'solar:record-linear'}
+                                    width={20}
+                                    className={styles['quick-mat__tool-check']}
+                                />
+                            </button>
+                        ))}
                     </div>
 
                     <div className={styles['quick-mat__row']}>
@@ -150,23 +162,8 @@ export function MaterialQuickModal({
                         </label>
                     )}
                 </ModalBody>
-                <ModalFooter className={styles['quick-mat__footer']}>
-                    <Button
-                        variant="light"
-                        startContent={<Icon icon="material-symbols:open-in-new" width={16} />}
-                        onPress={() => {
-                            onClose();
-                            const targetPath = sourceFilePath !== null
-                                ? (projectFolderPath !== undefined && sourceFilePath.startsWith(`${projectFolderPath}/`) === false
-                                    ? `${projectFolderPath}/${sourceFilePath}`
-                                    : sourceFilePath)
-                                : null;
-                            const query = targetPath !== null ? `?path=${encodeURIComponent(targetPath)}` : '';
-                            navigate(`/projects/${encodeURIComponent(projectId)}/materials${query}`);
-                        }}
-                    >
-                        素材タブで詳しく開く
-                    </Button>
+                <ModalFooter className={`${styles['quick-mat__footer']} flex-col items-stretch gap-1 md:flex-row md:items-center md:gap-2`}>
+                    {/* スマホでは実行ボタンの行を先に置き、素材タブへの導線はその下の1行にする */}
                     <div className={styles['quick-mat__footer-right']}>
                         <Button variant="flat" isDisabled={isSubmitting.value === true} startContent={<Icon icon="material-symbols:close" width={16} />} onPress={onClose}>
                             閉じる
@@ -181,8 +178,25 @@ export function MaterialQuickModal({
                             実行して保存
                         </Button>
                     </div>
+                    <Button
+                        variant="light"
+                        className={styles['quick-mat__open-materials']}
+                        startContent={<Icon icon="material-symbols:open-in-new" width={16} />}
+                        onPress={() => {
+                            onClose();
+                            const targetPath = sourceFilePath !== null
+                                ? (projectFolderPath !== undefined && sourceFilePath.startsWith(`${projectFolderPath}/`) === false
+                                    ? `${projectFolderPath}/${sourceFilePath}`
+                                    : sourceFilePath)
+                                : null;
+                            const query = targetPath !== null ? `?path=${encodeURIComponent(targetPath)}` : '';
+                            navigate(`/projects/${encodeURIComponent(projectId)}/materials${query}`);
+                        }}
+                    >
+                        素材タブで詳しく開く
+                    </Button>
                 </ModalFooter>
             </ModalContent>
-        </Modal>
+        </AppModal>
     );
 }

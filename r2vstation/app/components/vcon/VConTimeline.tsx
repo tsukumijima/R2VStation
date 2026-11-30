@@ -600,7 +600,7 @@ export const VConTimeline = memo(function VConTimeline({
     return (
         <section className={styles['timeline']} style={{ height: heightPx }} aria-label="Vコンテ タイムライン">
             <div className={styles['timeline__toolbar']}>
-                {/* 左: トランスポート (5秒巻き戻し・再生/停止・5秒早送り・先頭へ + 等幅タイムコード) */}
+                {/* 左: トランスポート (先頭へ・5秒/1秒巻き戻し・再生/停止・1秒/5秒早送り + 等幅タイムコード) */}
                 <div className={styles['timeline__group']}>
                     <Tooltip content="先頭へ戻る (Home)">
                         <button type="button" className={styles['timeline__icon-btn']} aria-label="先頭へ" onClick={() => onSeek(0)}>
@@ -617,10 +617,32 @@ export const VConTimeline = memo(function VConTimeline({
                             <Icon icon="solar:rewind-5-seconds-back-linear" width={16} />
                         </button>
                     </Tooltip>
+                    <Tooltip content="1秒巻き戻し">
+                        <button
+                            type="button"
+                            className={[styles['timeline__icon-btn'], styles['timeline__icon-btn--step']].join(' ')}
+                            aria-label="1秒巻き戻し"
+                            onClick={() => onSeek(Math.max(0, Math.round((currentSec - 1) * 24) / 24))}
+                        >
+                            <Icon icon="solar:rewind-back-linear" width={13} />
+                            <span>1s</span>
+                        </button>
+                    </Tooltip>
                     <Tooltip content="再生 / 一時停止 (Space)">
                         <button type="button" className={[styles['timeline__btn'], styles['timeline__btn--primary']].join(' ')} onClick={onTogglePlay}>
                             <Icon icon={isPlaying === true ? 'material-symbols:pause' : 'material-symbols:play-arrow'} width={18} />
                             <span>{isPlaying === true ? '停止' : '再生'}</span>
+                        </button>
+                    </Tooltip>
+                    <Tooltip content="1秒早送り">
+                        <button
+                            type="button"
+                            className={[styles['timeline__icon-btn'], styles['timeline__icon-btn--step']].join(' ')}
+                            aria-label="1秒早送り"
+                            onClick={() => onSeek(Math.min(cursor, Math.round((currentSec + 1) * 24) / 24))}
+                        >
+                            <Icon icon="solar:rewind-forward-linear" width={13} />
+                            <span>1s</span>
                         </button>
                     </Tooltip>
                     <Tooltip content="5秒早送り (L)">
@@ -857,10 +879,10 @@ export const VConTimeline = memo(function VConTimeline({
                                     }}
                                 >
                                     <svg className={styles['timeline__fade-svg']} viewBox={`0 0 ${widthPx} 36`} preserveAspectRatio="none" aria-hidden="true">
-                                        {fadeInPx > 1 && <polygon points={`0,0 ${fadeInPx},0 0,36`} fill="rgba(10, 14, 20, 0.55)" />}
-                                        {fadeInPx > 1 && <line x1={0} y1={36} x2={fadeInPx} y2={0} stroke="rgba(130, 201, 255, 0.9)" strokeWidth={1.6} />}
-                                        {fadeOutPx > 1 && <polygon points={`${widthPx - fadeOutPx},0 ${widthPx},0 ${widthPx},36`} fill="rgba(10, 14, 20, 0.55)" />}
-                                        {fadeOutPx > 1 && <line x1={widthPx - fadeOutPx} y1={0} x2={widthPx} y2={36} stroke="rgba(130, 201, 255, 0.9)" strokeWidth={1.6} />}
+                                        {fadeInPx > 1 && <polygon points={`0,0 ${fadeInPx},0 0,36`} fill="rgb(var(--background-deep) / 0.55)" />}
+                                        {fadeInPx > 1 && <line x1={0} y1={36} x2={fadeInPx} y2={0} stroke="rgb(var(--color-primary-light) / 0.9)" strokeWidth={1.6} />}
+                                        {fadeOutPx > 1 && <polygon points={`${widthPx - fadeOutPx},0 ${widthPx},0 ${widthPx},36`} fill="rgb(var(--background-deep) / 0.55)" />}
+                                        {fadeOutPx > 1 && <line x1={widthPx - fadeOutPx} y1={0} x2={widthPx} y2={36} stroke="rgb(var(--color-primary-light) / 0.9)" strokeWidth={1.6} />}
                                     </svg>
                                     <Tooltip content={`フェードイン: ${track.fadeInSec.toFixed(2)}s (左右ドラッグで調整)`}>
                                         <div

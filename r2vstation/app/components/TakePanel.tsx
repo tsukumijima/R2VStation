@@ -1,8 +1,9 @@
-import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownSection, DropdownTrigger, Kbd, Modal, ModalBody, ModalContent, ModalHeader, Tooltip } from '@heroui/react';
+import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownSection, DropdownTrigger, Kbd, ModalBody, ModalContent, ModalHeader, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useComputed, useSignal, useSignalEffect } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
+import { AppModal } from '~/components/AppModal';
 import { ContextMenu } from '~/components/ContextMenu';
 import { formatTakeName } from '~/components/GenerateViewModels';
 import { GenerationProgress, MemoTakeCard, isRunning, takeStatusBadge } from '~/components/TakeCard';
@@ -1062,7 +1063,7 @@ export function TakePanel(props: TakePanelProps) {
                 }}
             />
 
-            <Modal isOpen={isHelpOpen.value} onOpenChange={(isOpen) => {
+            <AppModal isOpen={isHelpOpen.value} onOpenChange={(isOpen) => {
                 isHelpOpen.value = isOpen;
             }}>
                 <ModalContent>
@@ -1081,7 +1082,7 @@ export function TakePanel(props: TakePanelProps) {
                         </dl>
                     </ModalBody>
                 </ModalContent>
-            </Modal>
+            </AppModal>
         </div>
     );
 }

@@ -7,13 +7,16 @@
     }
 
     &__count {
+        flex-shrink: 0;
         padding: 2px 8px;
+        white-space: nowrap;
         border-radius: 999px;
         background: rgb(var(--background-light));
         color: rgb(var(--text-light));
         font-size: 12px;
         font-weight: 700;
         font-variant-numeric: tabular-nums;
+        line-height: 1.5;
     }
 
     &__body {
@@ -34,6 +37,53 @@
             height: min(72dvh, 620px);
             min-height: 400px;
         }
+
+        // スマホのボトムシートでは、シートの高さいっぱいを差分本文に使う
+        @media (max-width: 767px) {
+            flex: 1 1 auto;
+            height: 100%;
+            min-height: 0;
+        }
+    }
+
+    // スマホの版セレクタと差分の操作 (2行で固定し、残りを本文へ回す)
+    &__mobile-controls {
+        display: flex;
+        flex-shrink: 0;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px 12px;
+        border-bottom: 1px solid rgb(var(--color-border));
+        background: rgb(var(--background-dark) / 0.35);
+    }
+
+    &__mobile-selects {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+        align-items: center;
+        gap: 6px;
+    }
+
+    &__mobile-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 32px;
+    }
+
+    &__changed-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 999px;
+        background: rgb(var(--color-highlight) / 0.25);
+        color: rgb(var(--color-highlight));
+        font-size: 11px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
     }
 
     &__sidebar {
@@ -192,11 +242,11 @@
     }
 
     &__stat-add {
-        color: #5cd69a;
+        color: rgb(var(--color-success));
     }
 
     &__stat-del {
-        color: #ff7a85;
+        color: rgb(var(--color-danger));
     }
 
     &__stat-same {
@@ -213,6 +263,13 @@
         padding: 8px 14px;
         border-bottom: 1px solid rgb(var(--color-border));
         background: rgb(var(--background-normal) / 0.7);
+
+        // スマホで開いたときも本文を押し出しすぎないよう、帯の中でスクロールさせる
+        @media (max-width: 767px) {
+            max-height: 30%;
+            padding: 8px 12px;
+            overflow-y: auto;
+        }
     }
 
     &__chip {
@@ -234,26 +291,26 @@
         }
 
         &--added {
-            border-color: rgb(92 214 154 / 0.5);
-            background: rgb(92 214 154 / 0.14);
-            color: #96efc0;
+            border-color: rgb(var(--color-success) / 0.5);
+            background: rgb(var(--color-success) / 0.14);
+            color: rgb(var(--color-success-light));
         }
 
         &--removed {
-            border-color: rgb(255 122 133 / 0.5);
-            background: rgb(255 122 133 / 0.14);
-            color: #ffadb4;
+            border-color: rgb(var(--color-danger) / 0.5);
+            background: rgb(var(--color-danger) / 0.14);
+            color: rgb(var(--color-danger-light));
             text-decoration: line-through;
         }
     }
 
     &__chip-old {
-        color: #ff9ba3;
+        color: rgb(var(--color-danger-light));
         text-decoration: line-through;
     }
 
     &__chip-new {
-        color: #7ee8b2;
+        color: rgb(var(--color-success-light));
         font-weight: 700;
     }
 
@@ -261,7 +318,7 @@
         flex: 1 1 auto;
         min-height: 0;
         overflow: auto;
-        background: rgb(16 19 24);
+        background: rgb(var(--background-deep));
     }
 
     &__diff-table {
@@ -273,15 +330,15 @@
 
     &__diff-row {
         &--added {
-            background: rgb(46 160 104 / 0.16);
+            background: rgb(var(--color-success) / 0.16);
         }
 
         &--removed {
-            background: rgb(224 72 88 / 0.16);
+            background: rgb(var(--color-danger) / 0.16);
         }
 
         &--skip {
-            background: rgb(255 255 255 / 0.03);
+            background: rgb(var(--background-white) / 0.03);
             color: rgb(var(--text-placeholder));
             font-size: 11.5px;
             text-align: center;
@@ -297,6 +354,11 @@
         text-align: right;
         user-select: none;
         vertical-align: top;
+
+        @media (max-width: 767px) {
+            width: 28px;
+            padding: 1px 2px 1px 4px;
+        }
     }
 
     &__sign {
@@ -308,11 +370,11 @@
         vertical-align: top;
 
         &--added {
-            color: #5cd69a;
+            color: rgb(var(--color-success));
         }
 
         &--removed {
-            color: #ff7a85;
+            color: rgb(var(--color-danger));
         }
     }
 
@@ -326,15 +388,15 @@
     &__seg-add {
         padding: 0 2px;
         border-radius: 3px;
-        background: rgb(62 196 130 / 0.36);
-        color: #d7ffea;
+        background: rgb(var(--color-success) / 0.34);
+        color: rgb(var(--text-normal));
     }
 
     &__seg-del {
         padding: 0 2px;
         border-radius: 3px;
-        background: rgb(240 84 100 / 0.38);
-        color: #ffd6da;
+        background: rgb(var(--color-danger) / 0.36);
+        color: rgb(var(--text-normal));
         text-decoration: line-through;
     }
 
@@ -354,13 +416,23 @@
     }
 
     &__footer-note {
+        min-width: 0;
         color: rgb(var(--text-placeholder));
         font-size: 12px;
+        line-height: 1.5;
     }
 
     &__footer-actions {
         display: flex;
         align-items: center;
         gap: 8px;
+
+        // スマホは復元ボタンを残りの幅いっぱいにして押しやすくする
+        @media (max-width: 767px) {
+            > button:last-child {
+                flex: 1 1 auto;
+                min-width: 0;
+            }
+        }
     }
 }

@@ -85,8 +85,8 @@ $grid-gap: 6px;
         display: flex;
         gap: 6px;
         padding: 6px 12px;
-        background: rgb(255 82 82 / 0.14);
-        color: #ffb4b4;
+        background: rgb(var(--color-danger) / 0.14);
+        color: rgb(var(--color-danger-light));
         font-size: 12px;
         line-height: 1.5;
     }
@@ -188,11 +188,11 @@ $grid-gap: 6px;
 
         &--muted {
             background: rgb(var(--color-highlight) / 0.88);
-            color: #16181c;
+            color: rgb(var(--background-deep));
 
             &:hover {
                 background: rgb(var(--color-highlight));
-                color: #16181c;
+                color: rgb(var(--background-deep));
             }
         }
     }
@@ -256,17 +256,31 @@ $grid-gap: 6px;
         overflow: hidden;
         border-radius: 10px;
         background: rgb(0 0 0 / 0.55);
+
+        @media (max-width: 767px) {
+            min-height: 200px;
+            max-height: 56dvh;
+        }
     }
 
     &__media {
         max-width: 100%;
         max-height: 68vh;
         object-fit: contain;
+
+        // スマホのシートでは見出しと操作の行を残せる高さに収める
+        @media (max-width: 767px) {
+            max-height: 56dvh;
+        }
     }
 
     &__video-player {
         width: 100%;
         height: min(64vh, 520px);
+
+        @media (max-width: 767px) {
+            height: min(50dvh, 420px);
+        }
     }
 
     &__audio {

@@ -365,24 +365,26 @@ export function VideoPlayer({
                         </Tooltip>
                         {compact === false && (
                             <>
-                                <Tooltip content="5秒巻き戻し" delay={400} closeDelay={0}>
+                                <Tooltip content="1秒巻き戻し" delay={400} closeDelay={0}>
                                     <button
                                         type="button"
-                                        className={styles['video-player__btn']}
-                                        aria-label="5秒巻き戻し"
-                                        onClick={() => seekBy(-5)}
+                                        className={[styles['video-player__btn'], styles['video-player__btn--step']].join(' ')}
+                                        aria-label="1秒巻き戻し"
+                                        onClick={() => seekBy(-1)}
                                     >
-                                        <Icon icon="solar:rewind-5-seconds-back-linear" width={16} />
+                                        <Icon icon="solar:rewind-back-linear" width={13} />
+                                        <span className={styles['video-player__step-label']}>1s</span>
                                     </button>
                                 </Tooltip>
-                                <Tooltip content="5秒早送り" delay={400} closeDelay={0}>
+                                <Tooltip content="1秒早送り" delay={400} closeDelay={0}>
                                     <button
                                         type="button"
-                                        className={styles['video-player__btn']}
-                                        aria-label="5秒早送り"
-                                        onClick={() => seekBy(5)}
+                                        className={[styles['video-player__btn'], styles['video-player__btn--step']].join(' ')}
+                                        aria-label="1秒早送り"
+                                        onClick={() => seekBy(1)}
                                     >
-                                        <Icon icon="solar:rewind-5-seconds-forward-linear" width={16} />
+                                        <Icon icon="solar:rewind-forward-linear" width={13} />
+                                        <span className={styles['video-player__step-label']}>1s</span>
                                     </button>
                                 </Tooltip>
                             </>

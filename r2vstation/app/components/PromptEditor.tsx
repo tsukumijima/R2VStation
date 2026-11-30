@@ -1,4 +1,4 @@
-import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Tooltip } from '@heroui/react';
+import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Input, ModalBody, ModalContent, ModalFooter, ModalHeader, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useComputed, useSignal } from '@preact/signals-react';
 import { Document } from '@tiptap/extension-document';
@@ -10,6 +10,7 @@ import { Text } from '@tiptap/extension-text';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useEffect, useImperativeHandle, useRef } from 'react';
 
+import { AppModal } from '~/components/AppModal';
 import { ContextMenu } from '~/components/ContextMenu';
 import {
     PromptBlock,
@@ -293,7 +294,8 @@ export function PromptEditor({
                         )}
                     </DropdownMenu>
                 </Dropdown>
-                {footerActions !== undefined && <div className="flex min-w-0 items-center gap-1">{footerActions}</div>}
+                {/* スマホは幅が足りないので、追加の操作 (設定の復元など) を2段目の1行に分ける */}
+                {footerActions !== undefined && <div className="flex min-w-0 items-center gap-1 max-md:order-last max-md:basis-full">{footerActions}</div>}
                 <Tooltip content="送信時の文字数 (チップを「@Image 1」に、定型文ブロックを中身に展開した後)" placement="top-end">
                     <span className={[styles['prompt-editor__count'], isOverLimit === true ? styles['prompt-editor__count--over'] : ''].join(' ')}>
                         {charCount.value.toLocaleString('ja-JP')}{maxChars !== null && `/${maxChars.toLocaleString('ja-JP')}`}
@@ -340,7 +342,7 @@ export function PromptEditor({
                 }]}
             />
 
-            <Modal isOpen={isNamingBlock.value} onOpenChange={(isOpen) => {
+            <AppModal isOpen={isNamingBlock.value} onOpenChange={(isOpen) => {
                 isNamingBlock.value = isOpen;
             }}>
                 <ModalContent>
@@ -389,7 +391,7 @@ export function PromptEditor({
                         </Button>
                     </ModalFooter>
                 </ModalContent>
-            </Modal>
+            </AppModal>
 
             <BlockSourceModal
                 block={blocksSignal.value.find(block => block.blockId === editingBlockId.value) ?? null}
@@ -509,11 +511,11 @@ interface BlockSourceModalProps {
  */
 function BlockSourceModal({ block, context, onUpdate, onClose }: BlockSourceModalProps) {
     return (
-        <Modal isOpen={block !== null} size="2xl" scrollBehavior="inside" onOpenChange={isOpen => isOpen === false && onClose()}>
+        <AppModal isOpen={block !== null} size="2xl" scrollBehavior="inside" onOpenChange={isOpen => isOpen === false && onClose()}>
             <ModalContent>
                 {block !== null && <BlockSourceEditor key={block.blockId} block={block} context={context} onUpdate={onUpdate} onClose={onClose} />}
             </ModalContent>
-        </Modal>
+        </AppModal>
     );
 }
 

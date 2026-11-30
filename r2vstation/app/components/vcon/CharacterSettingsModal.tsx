@@ -1,7 +1,9 @@
-import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
+import { Button, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useEffect } from 'react';
+
+import { AppModal } from '~/components/AppModal';
 
 import styles from './CharacterSettingsModal.module.scss';
 
@@ -74,11 +76,11 @@ export function CharacterSettingsModal({
     }, [isOpen, characters, selectedName, draftName, draftHeight, draftHeadRatio, draftColor, draftDesc]);
 
     return (
-        <Modal isOpen={isOpen} onOpenChange={(open) => { if (open === false && isSaving.value === false) onClose(); }} size="2xl" backdrop="blur">
+        <AppModal isOpen={isOpen} onOpenChange={(open) => { if (open === false && isSaving.value === false) onClose(); }} size="2xl" backdrop="blur">
             <ModalContent>
                 <ModalHeader className={styles['char-modal__header']}>
-                    <Icon icon="solar:user-id-linear" width={20} />
-                    <span>キャラクター設定 (積み木棒人間の身長・頭身・色)</span>
+                    <Icon icon="solar:user-id-linear" width={20} className="shrink-0" />
+                    <span className="min-w-0 truncate">キャラクター設定 (積み木棒人間の身長・頭身・色)</span>
                 </ModalHeader>
                 <ModalBody>
                     <div className={styles['char-modal__layout']}>
@@ -228,6 +230,6 @@ export function CharacterSettingsModal({
                     </Button>
                 </ModalFooter>
             </ModalContent>
-        </Modal>
+        </AppModal>
     );
 }

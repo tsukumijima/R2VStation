@@ -1,12 +1,14 @@
-import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Modal, ModalBody, ModalContent, ModalHeader, Tooltip } from '@heroui/react';
+import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, ModalBody, ModalContent, ModalHeader, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 import { useLoaderData, useNavigate } from 'react-router';
 
+import { AppModal } from '~/components/AppModal';
 import { AppShell, resolveSessionPaneCollapsed, useWindowWidth } from '~/components/AppShell';
 import { GenerateBar, findCapability } from '~/components/GenerateBar';
 import { formatTakeName } from '~/components/GenerateViewModels';
+import { ProjectSwitcherButton } from '~/components/ProjectSwitcherButton';
 import { PromptEditor } from '~/components/PromptEditor';
 import { PromptVersionDiffModal } from '~/components/PromptVersionDiffModal';
 import { ReferencePanel } from '~/components/ReferencePanel';
@@ -135,12 +137,8 @@ export function SessionScreen() {
 
     const sessionPane = (
         <SessionList
-            projects={data.projects.map(project => ({ projectId: project.id, name: project.name }))}
             currentProjectId={projectId}
-            onProjectChange={nextProjectId => navigate(`/projects/${nextProjectId}`)}
-            onOpenProjects={() => navigate('/')}
-            // スマホの作品の画面では、上端から作品の一覧へ戻れるようにする
-            onBack={isDesktop === false ? () => navigate('/') : undefined}
+            currentProjectName={data.project.name}
             sessions={sessions}
             currentSessionId={data.session?.id ?? null}
             onCreateSession={createSession}
@@ -376,7 +374,16 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     const lastSavedKeyRef = useRef(stableStringify(session.draft));
     // テイクの操作は順に送る (同じ口で続けて送ると前の要求が打ち切られるため)
     const takeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
-    const sheetTouchStartRef = useRef<number | null>(null);
+    // スマホのフォームボトムシートのドラッグ追従状態 (null なら静止、数値なら全開位置からの Y オフセット px)
+    const sheetDragOffsetPx = useSignal<number | null>(null);
+    const sheetRef = useRef<HTMLElement | null>(null);
+    const sheetDragRef = useRef<{
+        pointerId: number;
+        startY: number;
+        startOffset: number;
+        maxOffset: number;
+        moved: boolean;
+    } | null>(null);
 
     const projectPath = `/projects/${project.id}`;
     const sessionPath = `${projectPath}/sessions/${session.id}`;
@@ -1317,7 +1324,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 }}
                 onRestoreVersion={restoreVersion}
             />
-            <Modal
+            <AppModal
                 isOpen={isAutoPolicyOpen.value}
                 onOpenChange={(isOpen) => {
                     isAutoPolicyOpen.value = isOpen;
@@ -1340,7 +1347,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                         />
                     </ModalBody>
                 </ModalContent>
-            </Modal>
+            </AppModal>
         </>
     );
 
@@ -1389,11 +1396,14 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     <Icon icon="solar:sidebar-minimalistic-linear" width="20" />
                 </Button>
             </Tooltip>
-            {/* 一覧を畳んでいる間は、いまどの作品のどのセッションかを帯に出す */}
+            {/* 一覧を畳んでいる間は、左上に作品切替ボタンと現在のセッション名を出して操作性を保つ */}
             {isCollapsed === true && (
-                <Tooltip content={`${project.name} / ${session.name}`} placement="bottom">
-                    <span className={styles['session-heading__name']}>{session.name}</span>
-                </Tooltip>
+                <>
+                    <ProjectSwitcherButton projectId={project.id} projectName={project.name} compact />
+                    <Tooltip content={`${project.name} / ${session.name}`} placement="bottom">
+                        <span className={styles['session-heading__name']}>{session.name}</span>
+                    </Tooltip>
+                </>
             )}
             {hasLinkedCuts === true && (
                 <Tooltip content="このセッションが紐づく Vコンテ画面へ戻ります">
@@ -1537,15 +1547,78 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     // ***** スマホ *****
 
     const promptFirstLine = promptText.split('\n').find(line => line.trim() !== '') ?? '';
+    const isSheetDragging = sheetDragOffsetPx.value !== null;
+    const sheetCurrentOffset = sheetDragOffsetPx.value;
+    const SHEET_PEEK_PX = 124;
+    const sheetMaxDrag = sheetRef.current !== null ? Math.max(1, sheetRef.current.clientHeight - SHEET_PEEK_PX) : 520;
+    const sheetProgress = sheetCurrentOffset !== null
+        ? Math.max(0, Math.min(1, 1 - sheetCurrentOffset / sheetMaxDrag))
+        : (isSheetOpen.value === true ? 1 : 0);
+
+    // つまみと畳んだ状態のサマリー帯のどちらからでもドラッグ追従で開閉できるようにする
+    const sheetDragHandlers = {
+        onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
+            const sheet = sheetRef.current;
+            if (sheet === null) {
+                return;
+            }
+            const maxOffset = Math.max(120, sheet.clientHeight - SHEET_PEEK_PX);
+            const startOffset = isSheetOpen.peek() === true ? 0 : maxOffset;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            sheetDragRef.current = {
+                pointerId: event.pointerId,
+                startY: event.clientY,
+                startOffset,
+                maxOffset,
+                moved: false,
+            };
+            sheetDragOffsetPx.value = startOffset;
+        },
+        onPointerMove: (event: React.PointerEvent<HTMLElement>) => {
+            const drag = sheetDragRef.current;
+            if (drag === null || drag.pointerId !== event.pointerId) {
+                return;
+            }
+            const dy = event.clientY - drag.startY;
+            if (Math.abs(dy) >= 6) {
+                drag.moved = true;
+            }
+            sheetDragOffsetPx.value = Math.max(0, Math.min(drag.maxOffset, drag.startOffset + dy));
+        },
+        onPointerUp: (event: React.PointerEvent<HTMLElement>) => {
+            const drag = sheetDragRef.current;
+            if (drag === null || drag.pointerId !== event.pointerId) {
+                return;
+            }
+            sheetDragRef.current = null;
+            const finalOffset = sheetDragOffsetPx.peek() ?? drag.startOffset;
+            sheetDragOffsetPx.value = null;
+            if (drag.moved === false) {
+                isSheetOpen.value = !isSheetOpen.peek();
+                return;
+            }
+            const dy = event.clientY - drag.startY;
+            if (Math.abs(dy) >= SHEET_SWIPE_THRESHOLD_PX) {
+                isSheetOpen.value = dy < 0;
+            } else {
+                isSheetOpen.value = finalOffset < drag.maxOffset * 0.5;
+            }
+        },
+        onPointerCancel: () => {
+            sheetDragRef.current = null;
+            sheetDragOffsetPx.value = null;
+        },
+    };
+
     const mobileContent = (
         <>
             <header className={styles['mobile-header']}>
                 <Button size="sm" variant="light" isIconOnly className="-ml-1 shrink-0" aria-label={`${project.name} のセッションの一覧に戻る`} onPress={() => navigate(projectPath)}>
                     <Icon icon="solar:alt-arrow-left-linear" width="22" />
                 </Button>
-                <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs leading-tight text-app-light">{project.name}</p>
-                    <h1 className="truncate font-bold leading-snug">{session.name}</h1>
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <ProjectSwitcherButton projectId={project.id} projectName={project.name} compact />
+                    <h1 className="truncate text-xs font-bold leading-snug text-app-light">{session.name}</h1>
                 </div>
                 <Button
                     size="sm"
@@ -1561,14 +1634,29 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 </Button>
             </header>
             <div className={styles['mobile-feed']}>{takePanel}</div>
-            {/* 引き出していないときは、シートの後ろの結果の流れを押せるように覆いを出さない */}
-            {isSheetOpen.value === true && (
-                <button type="button" className={styles['form-sheet__backdrop']} aria-label="フォームを畳む" onClick={() => {
+            {/* バックドロップは常にマウントし、シートの開度・ドラッグ位置に合わせて滑らかにフェードする */}
+            <button
+                type="button"
+                className={[
+                    styles['form-sheet__backdrop'],
+                    isSheetOpen.value === true ? styles['form-sheet__backdrop--visible'] : '',
+                    isSheetDragging === true ? styles['form-sheet__backdrop--dragging'] : '',
+                ].join(' ')}
+                style={isSheetDragging === true ? { opacity: sheetProgress, pointerEvents: sheetProgress > 0.05 ? 'auto' : 'none' } : undefined}
+                aria-label="フォームを畳む"
+                tabIndex={isSheetOpen.value === true ? 0 : -1}
+                onClick={() => {
                     isSheetOpen.value = false;
-                }} />
-            )}
+                }}
+            />
             <section
-                className={[styles['form-sheet'], isSheetOpen.value === true ? styles['form-sheet--open'] : ''].join(' ')}
+                ref={sheetRef}
+                className={[
+                    styles['form-sheet'],
+                    isSheetOpen.value === true ? styles['form-sheet--open'] : '',
+                    isSheetDragging === true ? styles['form-sheet--dragging'] : '',
+                ].join(' ')}
+                style={sheetCurrentOffset !== null ? { transform: `translateY(${sheetCurrentOffset}px)` } : undefined}
                 aria-label="プロンプトと参照のフォーム"
                 // 畳んだシートは下端の帯なので、スナックバーをその上に出す (引き出したときは中の生成バーの上)
                 data-snackbar-anchor={isSheetOpen.value === false ? '' : undefined}
@@ -1578,45 +1666,38 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     className={styles['form-sheet__handle']}
                     aria-label={isSheetOpen.value === true ? 'フォームを畳む' : 'フォームを引き出す'}
                     aria-expanded={isSheetOpen.value}
-                    onClick={() => {
-                        isSheetOpen.value = !isSheetOpen.value;
-                    }}
-                    onTouchStart={(event) => {
-                        sheetTouchStartRef.current = event.touches[0].clientY;
-                    }}
-                    onTouchEnd={(event) => {
-                        const startY = sheetTouchStartRef.current;
-                        sheetTouchStartRef.current = null;
-                        if (startY === null) {
-                            return;
-                        }
-                        // 上へ引けば引き出し、下へ引けば畳む
-                        const dy = event.changedTouches[0].clientY - startY;
-                        if (Math.abs(dy) > SHEET_SWIPE_THRESHOLD_PX) {
-                            event.preventDefault();
-                            isSheetOpen.value = dy < 0;
-                        }
-                    }}
+                    {...sheetDragHandlers}
                 >
                     <span className={styles['form-sheet__grabber']} />
                 </button>
                 {/* 畳んだ状態: プロンプトの1行目と、モデル・見積もり・生成ボタンの1段 */}
-                {isSheetOpen.value === false && (
-                    <>
-                        <button type="button" className={styles['form-sheet__summary']} onClick={() => {
-                            isSheetOpen.value = true;
-                        }}>
-                            <Icon icon="solar:pen-new-square-linear" width="18" className="shrink-0 text-app-light" />
-                            <span className={promptFirstLine === '' ? 'truncate text-app-placeholder' : 'truncate'}>
-                                {promptFirstLine === '' ? 'プロンプトを書く' : promptFirstLine}
-                            </span>
-                            {references.length > 0 && <span className={styles['form-sheet__count']}>参照 {references.length}</span>}
-                        </button>
-                        <GenerateBar {...generateBarProps} variant="compact" />
-                    </>
-                )}
-                {/* フォームの部品は畳んでも作り直さない (保存待ちの入力と、エディタの状態を失わないため) */}
-                <div className={styles['form-sheet__form']} hidden={isSheetOpen.value === false}>
+                <div
+                    className={[
+                        styles['form-sheet__collapsed-bar'],
+                        isSheetOpen.value === true || sheetProgress > 0.35 ? styles['form-sheet__collapsed-bar--hidden'] : '',
+                    ].join(' ')}
+                >
+                    <button
+                        type="button"
+                        className={styles['form-sheet__summary']}
+                        {...sheetDragHandlers}
+                    >
+                        <Icon icon="solar:pen-new-square-linear" width="18" className="shrink-0 text-app-light" />
+                        <span className={promptFirstLine === '' ? 'truncate text-app-placeholder' : 'truncate'}>
+                            {promptFirstLine === '' ? 'プロンプトを書く' : promptFirstLine}
+                        </span>
+                        {references.length > 0 && <span className={styles['form-sheet__count']}>参照 {references.length}</span>}
+                    </button>
+                    <GenerateBar {...generateBarProps} variant="compact" />
+                </div>
+                {/* フォームの部品は畳んでも作り直さない (ドラッグ中も滑らかに表示し、保存待ちの入力やエディタの状態を保つ) */}
+                <div
+                    className={[
+                        styles['form-sheet__form'],
+                        isSheetOpen.value === true || sheetProgress > 0.12 ? styles['form-sheet__form--visible'] : '',
+                    ].join(' ')}
+                    aria-hidden={isSheetOpen.value === false && isSheetDragging === false}
+                >
                     {formContent}
                 </div>
             </section>

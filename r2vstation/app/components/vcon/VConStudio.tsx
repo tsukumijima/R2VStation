@@ -2,10 +2,10 @@ import { Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Tooltip } from '
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { Link } from 'react-router';
 
 import { ContextMenu } from '~/components/ContextMenu';
 import { ListPaneResizeHandle } from '~/components/ListPaneResizeHandle';
+import { ProjectSwitcherButton } from '~/components/ProjectSwitcherButton';
 import { Canvas2DEditor } from '~/components/vcon/Canvas2DEditor';
 import { CharacterSettingsModal } from '~/components/vcon/CharacterSettingsModal';
 import { LinkedSessionDrawer } from '~/components/vcon/LinkedSessionDrawer';
@@ -1375,11 +1375,11 @@ export function VConStudio({
                             </button>
                         </Tooltip>
                     )}
-                    <Link to="/" className={styles['vcon-studio__project-btn']}>
-                        <Icon icon="solar:folder-with-files-linear" width={18} />
-                        <span>{projectName}</span>
-                        <Icon icon="material-symbols:swap-horiz" width={16} />
-                    </Link>
+                    <ProjectSwitcherButton
+                        projectId={projectId}
+                        projectName={projectName}
+                        compact={isDesktop === false}
+                    />
                     <Tooltip content="アスペクト比 (16:9 / 3:4 / 9:16) などのプロジェクト設定を開く">
                         <button
                             type="button"
@@ -2149,19 +2149,52 @@ export function VConStudio({
                         /* スマホ用の閲覧・通し再生・カット確認ビュー */
                         <div className={styles['vcon-studio__mobile-bar']}>
                             <div className={styles['vcon-studio__mobile-controls']}>
-                                <button
-                                    type="button"
-                                    className={[styles['vcon-studio__btn'], styles['vcon-studio__btn--primary']].join(' ')}
-                                    onClick={() => { isPlaying.value = !isPlaying.peek(); }}
-                                >
-                                    <Icon icon={isPlaying.value === true ? 'material-symbols:pause' : 'material-symbols:play-arrow'} width={18} />
-                                    <span>{isPlaying.value === true ? '停止' : '通し再生'}</span>
-                                </button>
-                                <span className={styles['vcon-studio__mobile-time']}>
+                                <div className="flex items-center gap-1">
+                                    <button
+                                        type="button"
+                                        className={styles['vcon-studio__icon-btn']}
+                                        aria-label="5秒巻き戻し"
+                                        onClick={() => { currentSec.value = Math.max(0, Math.round((currentSec.peek() - 5) * 24) / 24); }}
+                                    >
+                                        <Icon icon="solar:rewind-5-seconds-back-linear" width={16} />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={[styles['vcon-studio__icon-btn'], styles['vcon-studio__icon-btn--step']].join(' ')}
+                                        aria-label="1秒巻き戻し"
+                                        onClick={() => { currentSec.value = Math.max(0, Math.round((currentSec.peek() - 1) * 24) / 24); }}
+                                    >
+                                        <Icon icon="solar:rewind-back-linear" width={13} />
+                                        <span>1s</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={[styles['vcon-studio__btn'], styles['vcon-studio__btn--primary']].join(' ')}
+                                        onClick={() => { isPlaying.value = !isPlaying.peek(); }}
+                                    >
+                                        <Icon icon={isPlaying.value === true ? 'material-symbols:pause' : 'material-symbols:play-arrow'} width={18} />
+                                        <span>{isPlaying.value === true ? '停止' : '再生'}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={[styles['vcon-studio__icon-btn'], styles['vcon-studio__icon-btn--step']].join(' ')}
+                                        aria-label="1秒早送り"
+                                        onClick={() => { currentSec.value = Math.min(cutTimeline.totalSec, Math.round((currentSec.peek() + 1) * 24) / 24); }}
+                                    >
+                                        <Icon icon="solar:rewind-forward-linear" width={13} />
+                                        <span>1s</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={styles['vcon-studio__icon-btn']}
+                                        aria-label="5秒早送り"
+                                        onClick={() => { currentSec.value = Math.min(cutTimeline.totalSec, Math.round((currentSec.peek() + 5) * 24) / 24); }}
+                                    >
+                                        <Icon icon="solar:rewind-5-seconds-forward-linear" width={16} />
+                                    </button>
+                                </div>
+                                <span className={[styles['vcon-studio__mobile-time'], 'tabular-nums'].join(' ')}>
                                     {currentSec.value.toFixed(1)}s / {cutTimeline.totalSec.toFixed(1)}s
-                                </span>
-                                <span className={styles['vcon-studio__mobile-note']}>
-                                    {activeCut?.mode === '3d' ? '3D 編集は PC 専用' : '編集は PC 専用'}
                                 </span>
                             </div>
                             <div className={styles['vcon-studio__mobile-cuts']}>

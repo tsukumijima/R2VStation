@@ -1,5 +1,7 @@
-import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
+import { Button, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
+
+import { AppModal } from '~/components/AppModal';
 
 import type { ReactNode } from 'react';
 
@@ -38,7 +40,7 @@ export function ConfirmModal({
     onOpenChange,
 }: ConfirmModalProps) {
     return (
-        <Modal
+        <AppModal
             isOpen={isOpen}
             onOpenChange={onOpenChange}
             size="lg"
@@ -67,6 +69,6 @@ export function ConfirmModal({
                     </Button>
                 </ModalFooter>
             </ModalContent>
-        </Modal>
+        </AppModal>
     );
 }

@@ -1,8 +1,10 @@
-import { Button, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
+import { Button, Input, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 
+import { AppModal, SHEET_MEDIA_QUERY } from '~/components/AppModal';
 import { REFERENCE_KIND_ICONS } from '~/components/ReferencePanel';
+import { useMediaQuery } from '~/hooks/useMediaQuery';
 
 import styles from './ReferencePickerModal.module.scss';
 
@@ -42,6 +44,7 @@ function resolveFolderCategory(filePath: string): string {
  * 押すたびに参照欄へ足す・外すを切り替え、何枚でも続けて選べる。名前と説明文・フォルダ別チップで絞り込める。
  */
 export function ReferencePickerModal({ isOpen, references, selectedPaths, onToggle, onClose }: ReferencePickerModalProps) {
+    const isSheet = useMediaQuery(SHEET_MEDIA_QUERY);
     const query = useSignal('');
     const activeCategory = useSignal<string>('all');
 
@@ -73,49 +76,53 @@ export function ReferencePickerModal({ isOpen, references, selectedPaths, onTogg
     });
 
     return (
-        <Modal isOpen={isOpen} onOpenChange={isOpenNext => isOpenNext === false && onClose()} size="4xl" scrollBehavior="inside">
+        <AppModal isOpen={isOpen} onOpenChange={isOpenNext => isOpenNext === false && onClose()} size="4xl" scrollBehavior="inside" sheetHeight="full">
             <ModalContent>
                 <ModalHeader className="flex items-center gap-2">
                     <Icon icon="solar:folder-open-linear" width="22" />
                     フォルダから参照を選ぶ
                 </ModalHeader>
                 <ModalBody>
-                    <Input
-                        size="sm"
-                        autoFocus
-                        aria-label="名前と説明文で絞り込む"
-                        placeholder="名前と説明文で絞り込む (例: Character A)"
-                        startContent={<Icon icon="solar:magnifer-linear" width="16" className="text-app-placeholder" />}
-                        value={query.value}
-                        onValueChange={(value) => {
-                            query.value = value;
-                        }}
-                    />
-                    {categories.length > 1 && (
-                        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="フォルダで絞り込み">
-                            <Button
-                                size="sm"
-                                variant={activeCategory.value === 'all' ? 'solid' : 'flat'}
-                                color={activeCategory.value === 'all' ? 'primary' : 'default'}
-                                startContent={<Icon icon="solar:folder-with-files-linear" width="14" />}
-                                onPress={() => { activeCategory.value = 'all'; }}
-                            >
-                                すべて ({references.length})
-                            </Button>
-                            {categories.map((cat) => (
+                    {/* スマホは絞り込みを一覧の上に貼り付け、フォルダの切り替えは横スクロールの1行にする */}
+                    <div className="flex flex-col gap-3 max-md:sticky max-md:top-[-8px] max-md:z-10 max-md:-mx-4 max-md:gap-2 max-md:bg-content1 max-md:px-4 max-md:pb-2 max-md:pt-2">
+                        <Input
+                            size="sm"
+                            // スマホで開いた直後にキーボードが一覧を隠さないよう、自動で入力欄に入るのは PC だけにする
+                            autoFocus={isSheet === false}
+                            aria-label="名前と説明文で絞り込む"
+                            placeholder="名前と説明文で絞り込む (例: Character A)"
+                            startContent={<Icon icon="solar:magnifer-linear" width="16" className="text-app-placeholder" />}
+                            value={query.value}
+                            onValueChange={(value) => {
+                                query.value = value;
+                            }}
+                        />
+                        {categories.length > 1 && (
+                            <div className="scrollbar-none flex flex-wrap items-center gap-1.5 max-md:flex-nowrap max-md:overflow-x-auto [&>button]:shrink-0" role="group" aria-label="フォルダで絞り込み">
                                 <Button
-                                    key={cat}
                                     size="sm"
-                                    variant={activeCategory.value === cat ? 'solid' : 'flat'}
-                                    color={activeCategory.value === cat ? 'primary' : 'default'}
-                                    startContent={<Icon icon={cat === 'Library' ? 'solar:library-linear' : 'solar:folder-linear'} width="14" />}
-                                    onPress={() => { activeCategory.value = cat; }}
+                                    variant={activeCategory.value === 'all' ? 'solid' : 'flat'}
+                                    color={activeCategory.value === 'all' ? 'primary' : 'default'}
+                                    startContent={<Icon icon="solar:folder-with-files-linear" width="14" />}
+                                    onPress={() => { activeCategory.value = 'all'; }}
                                 >
-                                    {cat} ({categoryCounts.get(cat) ?? 0})
+                                すべて ({references.length})
                                 </Button>
-                            ))}
-                        </div>
-                    )}
+                                {categories.map((cat) => (
+                                    <Button
+                                        key={cat}
+                                        size="sm"
+                                        variant={activeCategory.value === cat ? 'solid' : 'flat'}
+                                        color={activeCategory.value === cat ? 'primary' : 'default'}
+                                        startContent={<Icon icon={cat === 'Library' ? 'solar:library-linear' : 'solar:folder-linear'} width="14" />}
+                                        onPress={() => { activeCategory.value = cat; }}
+                                    >
+                                        {cat} ({categoryCounts.get(cat) ?? 0})
+                                    </Button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
                     {filtered.length === 0 && (
                         <p className="py-6 text-center text-sm text-app-placeholder">
                             {references.length === 0
@@ -159,6 +166,6 @@ export function ReferencePickerModal({ isOpen, references, selectedPaths, onTogg
                     </Button>
                 </ModalFooter>
             </ModalContent>
-        </Modal>
+        </AppModal>
     );
 }

@@ -3,33 +3,62 @@
         display: flex;
         align-items: center;
         gap: 8px;
+        min-width: 0;
+        padding-inline-end: 48px;
     }
 
-    &__path {
-        margin: 0 0 10px;
-        color: rgb(var(--text-light));
-        font-size: 12.5px;
-        word-break: break-all;
+    // 対象ファイル (ファイル名を主役に、フォルダは補足として小さく出す)
+    &__source {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 8px 10px;
+        border: 1px solid rgb(var(--color-border));
+        border-radius: 10px;
+        background: rgb(var(--background-dark) / 0.6);
+    }
 
-        code {
-            padding: 2px 6px;
-            border-radius: 5px;
-            background: rgb(var(--background-dark));
-            color: rgb(var(--color-primary-light));
-        }
+    &__source-name {
+        overflow: hidden;
+        color: rgb(var(--text-normal));
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1.5;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__source-folder {
+        display: -webkit-box;
+        margin-top: 1px;
+        overflow: hidden;
+        color: rgb(var(--text-placeholder));
+        font-size: 11px;
+        line-height: 1.5;
+        word-break: break-all;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
     }
 
     &__tools {
         display: grid;
-        grid-template-columns: repeat(3, 1fr);
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 8px;
+
+        // スマホは選択肢を縦に並べ、1行ずつ指で選べるリストにする
+        @media (max-width: 767px) {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 6px;
+        }
     }
 
     &__tool {
+        position: relative;
         display: flex;
         flex-direction: column;
         align-items: flex-start;
         gap: 4px;
+        min-width: 0;
         padding: 10px;
         border: 1px solid rgb(var(--color-border-light));
         border-radius: 10px;
@@ -37,15 +66,14 @@
         color: rgb(var(--text-light));
         text-align: left;
         cursor: pointer;
+        transition: border-color 0.14s ease, background-color 0.14s ease;
 
-        strong {
-            color: rgb(var(--text-normal));
-            font-size: 12.5px;
-        }
-
-        span {
-            color: rgb(var(--text-placeholder));
-            font-size: 11px;
+        @media (max-width: 767px) {
+            flex-direction: row;
+            align-items: center;
+            gap: 10px;
+            min-height: 56px;
+            padding: 8px 12px;
         }
 
         &--on {
@@ -54,41 +82,125 @@
         }
     }
 
+    &__tool-icon {
+        flex-shrink: 0;
+    }
+
+    &__tool-text {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+
+        @media (max-width: 767px) {
+            flex: 1 1 auto;
+        }
+
+        strong {
+            color: rgb(var(--text-normal));
+            font-size: 12.5px;
+            line-height: 1.4;
+
+            @media (max-width: 767px) {
+                font-size: 13.5px;
+            }
+        }
+
+        span {
+            color: rgb(var(--text-placeholder));
+            font-size: 11px;
+            line-height: 1.5;
+
+            @media (max-width: 767px) {
+                font-size: 11.5px;
+            }
+        }
+    }
+
+    // 選択中の印 (PC はカードの右上、スマホは行の右端)
+    &__tool-check {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        flex-shrink: 0;
+        color: rgb(var(--text-placeholder));
+
+        @media (max-width: 767px) {
+            position: static;
+        }
+
+        .quick-mat__tool--on & {
+            color: rgb(var(--color-primary));
+        }
+    }
+
     &__row {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         gap: 10px;
-        margin-top: 12px;
+        margin-top: 4px;
+
+        // スマホは時刻と保存先を縦に積み、どちらも端まで見えるようにする
+        @media (max-width: 767px) {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 0;
+        }
     }
 
     &__field {
         display: flex;
         flex-direction: column;
         gap: 4px;
+        min-width: 0;
         margin-top: 8px;
         color: rgb(var(--text-light));
         font-size: 12.5px;
 
         input,
         select {
+            width: 100%;
+            min-width: 0;
+            height: 36px;
             padding: 6px 8px;
             border: 1px solid rgb(var(--color-border-light));
             border-radius: 8px;
             background: rgb(var(--background-dark));
             color: rgb(var(--text-normal));
             font-size: 13px;
+
+            // スマホは iOS の自動拡大を避ける 16px と、指で押しやすい高さにする
+            @media (max-width: 767px) {
+                height: 42px;
+                font-size: 16px;
+            }
+        }
+
+        input:disabled {
+            opacity: 0.5;
         }
     }
 
+    // 向きと揃えは HeroUI の既定クラスと合わせて TSX 側の Tailwind で指定する (スマホは実行の行を上、素材タブへの導線を下の1行に分ける)
     &__footer {
-        display: flex;
-        align-items: center;
         justify-content: space-between;
         width: 100%;
     }
 
     &__footer-right {
         display: flex;
+        order: 2;
         gap: 8px;
+
+        @media (max-width: 767px) {
+            order: 0;
+
+            > button {
+                flex: 1 1 0;
+            }
+        }
+    }
+
+    &__open-materials {
+        order: 1;
     }
 }

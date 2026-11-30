@@ -16,11 +16,12 @@ import {
     useSortable,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Textarea, Tooltip } from '@heroui/react';
+import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, ModalBody, ModalContent, ModalFooter, ModalHeader, Textarea, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useComputed, useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
+import { AppModal } from '~/components/AppModal';
 import { ContextMenu } from '~/components/ContextMenu';
 import { VideoPlayer } from '~/components/VideoPlayer';
 import { computeReferenceLabels, getReferenceLimitProblems } from '~/utils/PromptDoc';
@@ -367,7 +368,7 @@ export function ReferencePanel({
                 ]}
             />
 
-            <Modal isOpen={descriptionTarget.value !== null} onOpenChange={isOpen => isOpen === false && closeDescription()} size="lg">
+            <AppModal isOpen={descriptionTarget.value !== null} onOpenChange={isOpen => isOpen === false && closeDescription()} size="lg">
                 <ModalContent>
                     <ModalHeader className="flex items-center gap-2">
                         <Icon icon="solar:pen-linear" width="22" />
@@ -394,9 +395,9 @@ export function ReferencePanel({
                         </Button>
                     </ModalFooter>
                 </ModalContent>
-            </Modal>
+            </AppModal>
 
-            <Modal
+            <AppModal
                 isOpen={lightboxReference !== undefined}
                 onOpenChange={(isOpen) => {
                     if (isOpen === false) {
@@ -485,7 +486,8 @@ export function ReferencePanel({
                                         </div>
                                     )}
                                 </div>
-                                <div className="flex flex-wrap items-center gap-1.5">
+                                {/* スマホは操作ボタンを1行の幅いっぱいに分け合って押しやすくする */}
+                                <div className="flex flex-wrap items-center gap-1.5 max-md:w-full max-md:[&>button]:h-10 max-md:[&>button]:flex-1">
                                     <Button
                                         size="sm"
                                         variant="flat"
@@ -515,7 +517,7 @@ export function ReferencePanel({
                         </>
                     )}
                 </ModalContent>
-            </Modal>
+            </AppModal>
         </div>
     );
 }

@@ -131,10 +131,10 @@
     &__prompt {
         display: flex;
         align-items: center;
-        flex: 1 1 auto;
+        flex: 1 1 200px;
         gap: 6px;
         min-width: 0;
-        padding: 2px 6px 2px 0;
+        padding: 3px 6px 3px 0;
         border-radius: 6px;
         color: rgb(var(--text-light));
         font-size: 13px;
@@ -157,22 +157,29 @@
 
     &__restore {
         flex-shrink: 0;
-        min-width: 0;
-        height: 26px;
-        padding: 0 8px;
-        color: rgb(var(--text-light));
-    }
-
-    // 狭いカードでは「この版をフォームに戻す」をアイコンだけにする
-    &__restore-label {
-        @container (max-width: 520px) {
-            display: none;
-        }
+        height: 28px;
+        padding: 0 10px;
+        font-weight: 700;
     }
 
     &__no-prompt {
         color: rgb(var(--text-placeholder));
         font-size: 12px;
+    }
+}
+
+.card-prompt {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+
+    &__row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 8px;
+        min-width: 0;
     }
 }
 
@@ -242,16 +249,16 @@
 
     &--danger,
     &--danger &__description {
-        color: #ffb4b4;
+        color: rgb(var(--color-danger-light));
     }
 
     // 投入できたか分からないテイクは、失敗とも生成中とも違う注意の色にする
     &--warning {
-        color: #ffc27a;
+        color: rgb(var(--color-warning-light));
     }
 
     &--warning &__description {
-        color: #ffd9a8;
+        color: rgb(var(--color-warning-light) / 0.9);
     }
 }
 
@@ -403,7 +410,7 @@
         display: flex;
         flex: 1 1 240px;
         gap: 4px;
-        color: #ffc27a;
+        color: rgb(var(--color-warning-light));
         font-size: 12px;
         line-height: 1.5;
     }

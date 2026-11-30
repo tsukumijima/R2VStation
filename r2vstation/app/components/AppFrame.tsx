@@ -3,8 +3,10 @@ import { useEffect } from 'react';
 import { Link, useLocation, useNavigate, useRouteLoaderData } from 'react-router';
 
 import { AppLogo } from '~/components/AppLogo';
+import { ProjectManagerModal } from '~/components/ProjectManagerModal';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
 import { hasRestoredLastLocation, lastActiveProjectId, lastSessionPathByProject } from '~/stores/navigation';
+import { isProjectManagerOpen } from '~/stores/projectManager';
 
 import styles from './AppFrame.module.scss';
 
@@ -16,7 +18,7 @@ import type { RootLoaderData } from '~/.server/route-handlers';
 export const APP_FRAME_RAIL_PX = 80;
 
 /** 全体のナビゲーションの場所 */
-type FrameSection = 'vcon' | 'sessions' | 'materials' | 'projects' | 'library' | 'approvals';
+type FrameSection = 'vcon' | 'sessions' | 'materials' | 'library' | 'approvals';
 
 interface NavEntry {
     key: FrameSection;
@@ -31,9 +33,8 @@ const PROJECT_SECTIONS: NavEntry[] = [
     { key: 'materials', label: '素材', icon: 'solar:magic-stick-3-linear' },
 ];
 
-/** 作品をまたぐグローバルセクション */
+/** 作品をまたぐグローバルセクション (作品の切り替え・管理は各画面左上の作品ボタンとモーダルで行う) */
 const GLOBAL_SECTIONS: NavEntry[] = [
-    { key: 'projects', label: '作品', icon: 'solar:folder-with-files-linear' },
     { key: 'library', label: 'ライブラリ', icon: 'solar:library-linear' },
 ];
 
@@ -53,9 +54,9 @@ function projectIdOf(pathname: string): string | null {
  * いまの URL がどのナビゲーション場所に属するかを返す
  *
  * @param pathname URL のパス
- * @returns 全体のナビゲーションの場所
+ * @returns 全体のナビゲーションの場所 (作品一覧ルートなど該当なしなら null)
  */
-function sectionOf(pathname: string): FrameSection {
+function sectionOf(pathname: string): FrameSection | null {
     if (pathname.startsWith('/approvals')) {
         return 'approvals';
     }
@@ -71,7 +72,7 @@ function sectionOf(pathname: string): FrameSection {
     if (/^\/projects\/[^/]+(\/|$)/.test(pathname)) {
         return 'sessions';
     }
-    return 'projects';
+    return null;
 }
 
 /**
@@ -88,9 +89,9 @@ function isInSession(pathname: string): boolean {
 /**
  * 全画面に共通の枠
  *
- * PC は左端の縦バーに、作品を開いているときは「Vコンテ」「セッション」「素材」を上段、
- * 「作品」「ライブラリ」を下段に並べる。スマホは下端のタブで切り替える。
- * 起動して最初に作品の一覧を開いたときは、前回の作品の Vコンテ画面を開き直す。
+ * PC は左端の縦バーに「Vコンテ」「セッション」「素材」を上段、「ライブラリ」(と予約があるときだけ「承認待ち」) を下段に並べる。
+ * 作品はすべての制作画面を包含する概念のためタブには置かず、各画面左上の切替ボタンから共通の ProjectManagerModal を開く。
+ * 起動時やルート (/) 訪問時は、前回または最新の作品の Vコンテ画面を自動で開く。
  *
  * @param props.children 画面の本体
  * @returns 共通フレーム
@@ -102,21 +103,29 @@ export function AppFrame({ children }: { children: ReactNode }) {
     const rootData = useRouteLoaderData<RootLoaderData>('root');
     const lastLocation = rootData?.lastLocation ?? null;
     const pendingApprovalCount = rootData?.pendingApprovalCount ?? 0;
+    const projects = rootData?.projects ?? [];
+    const candidates = rootData?.candidates ?? [];
     const current = sectionOf(location.pathname);
     const routeProjectId = projectIdOf(location.pathname);
-    const activeProjectId = routeProjectId ?? lastActiveProjectId.value ?? lastLocation?.projectID ?? null;
+    const latestProjectId = [...projects].sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0]?.id ?? null;
+    const activeProjectId = routeProjectId ?? lastActiveProjectId.value ?? lastLocation?.projectID ?? latestProjectId;
 
-    // 起動して最初に開いた画面が作品の一覧なら、前回の作品の Vコンテ画面へ移る (1回の起動につき1回だけ)
+    // ルート (/) を開いたときは、前回または最新の作品の Vコンテへ即座に移る (作品が0件なら作品管理モーダルを開く)
     useEffect(() => {
-        if (hasRestoredLastLocation.peek() === true) {
+        if (location.pathname !== '/') {
+            hasRestoredLastLocation.value = true;
             return;
         }
-        hasRestoredLastLocation.value = true;
-        if (window.location.pathname === '/' && lastLocation !== null) {
-            lastActiveProjectId.value = lastLocation.projectID;
-            navigate(`/projects/${encodeURIComponent(lastLocation.projectID)}/vcon`, { replace: true });
+        const targetId = lastLocation?.projectID ?? latestProjectId;
+        if (targetId !== null) {
+            hasRestoredLastLocation.value = true;
+            lastActiveProjectId.value = targetId;
+            navigate(`/projects/${encodeURIComponent(targetId)}/vcon`, { replace: true });
+        } else if (hasRestoredLastLocation.peek() === false) {
+            hasRestoredLastLocation.value = true;
+            isProjectManagerOpen.value = true;
         }
-    }, [lastLocation, navigate]);
+    }, [location.pathname, lastLocation, latestProjectId, navigate]);
 
     // 作品を開いたら直近の作品 ID とセッション URL を記憶する
     useEffect(() => {
@@ -138,9 +147,6 @@ export function AppFrame({ children }: { children: ReactNode }) {
      * @returns 遷移先のパス
      */
     const pathFor = (section: FrameSection): string => {
-        if (section === 'projects') {
-            return '/';
-        }
         if (section === 'library') {
             return '/library';
         }
@@ -159,6 +165,27 @@ export function AppFrame({ children }: { children: ReactNode }) {
         }
         const rememberedSessionPath = lastSessionPathByProject.value[activeProjectId];
         return rememberedSessionPath ?? `/projects/${encodedProjectId}`;
+    };
+
+    /**
+     * 作品マネージャーから別作品を選んだとき、現在の画面セクションを保ったまま対象作品へ移る
+     *
+     * @param nextProjectId 切り替え先の作品 ID
+     */
+    const switchProject = (nextProjectId: string) => {
+        rememberCurrentSession();
+        lastActiveProjectId.value = nextProjectId;
+        const encoded = encodeURIComponent(nextProjectId);
+        if (current === 'materials') {
+            navigate(`/projects/${encoded}/materials`);
+            return;
+        }
+        if (current === 'sessions') {
+            const remembered = lastSessionPathByProject.peek()[nextProjectId];
+            navigate(remembered ?? `/projects/${encoded}`);
+            return;
+        }
+        navigate(`/projects/${encoded}/vcon`);
     };
 
     /**
@@ -238,7 +265,6 @@ export function AppFrame({ children }: { children: ReactNode }) {
     };
 
     const isTabsShown = isDesktop === false && isInSession(location.pathname) === false;
-    const brandSection: FrameSection = activeProjectId !== null ? 'vcon' : 'projects';
 
     // PC とスマホで画面の部分は同じ位置に置き、幅が境目をまたいでも作り直さない (保存待ちの入力を失わないため)
     return (
@@ -246,12 +272,17 @@ export function AppFrame({ children }: { children: ReactNode }) {
             {isDesktop === true && (
                 <nav className={styles['app-frame__rail']} aria-label="R2VStation のナビゲーション">
                     <Link
-                        to={pathFor(brandSection)}
+                        to={activeProjectId !== null ? pathFor('vcon') : '/'}
                         viewTransition
                         className={styles['app-frame__brand']}
-                        aria-label={activeProjectId !== null ? '現在の作品の Vコンテへ' : '作品の一覧へ'}
+                        aria-label={activeProjectId !== null ? '現在の作品の Vコンテへ' : 'R2VStation'}
                         onClick={(event) => {
-                            if (brandSection === current && event.metaKey === false && event.ctrlKey === false && event.shiftKey === false && event.altKey === false) {
+                            if (activeProjectId === null) {
+                                event.preventDefault();
+                                isProjectManagerOpen.value = true;
+                                return;
+                            }
+                            if (current === 'vcon' && event.metaKey === false && event.ctrlKey === false && event.shiftKey === false && event.altKey === false) {
                                 event.preventDefault();
                                 return;
                             }
@@ -282,6 +313,20 @@ export function AppFrame({ children }: { children: ReactNode }) {
                     {renderApprovalItem()}
                 </nav>
             )}
+            <ProjectManagerModal
+                isOpen={isProjectManagerOpen.value}
+                projects={projects}
+                candidates={candidates}
+                activeProjectId={activeProjectId}
+                onOpenChange={(nextOpen) => {
+                    isProjectManagerOpen.value = nextOpen;
+                }}
+                onSelectProject={switchProject}
+                onOpenCreatedProject={(createdId) => {
+                    lastActiveProjectId.value = createdId;
+                    navigate(`/projects/${encodeURIComponent(createdId)}/vcon`);
+                }}
+            />
         </div>
     );
 }

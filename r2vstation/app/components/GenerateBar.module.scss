@@ -12,8 +12,8 @@
         gap: 6px;
         padding: 4px 8px;
         border-radius: 6px;
-        background: rgb(255 82 82 / 0.14);
-        color: #ffb4b4;
+        background: rgb(var(--color-danger) / 0.14);
+        color: rgb(var(--color-danger-light));
         font-size: 12px;
         line-height: 1.5;
     }
@@ -119,7 +119,7 @@
     }
 
     &__estimate--blocked {
-        color: #ffb4b4;
+        color: rgb(var(--color-danger-light));
         font-size: 12px;
     }
 
@@ -127,5 +127,24 @@
         flex-shrink: 0;
         min-width: 96px;
         font-weight: 700;
+    }
+
+    // スマホでは設定を少ない行に収める
+    // 選べることは枠線と薄い背景で分かるので、末尾の下向き矢印を外して幅を詰める
+    @media (max-width: 767px) {
+        &__settings,
+        &__main {
+            gap: 4px;
+        }
+
+        // HeroUI のボタンの余白 (px-4) より優先させるため、親のクラスを付けて詳細度を上げる
+        .generate-bar &__chip {
+            gap: 4px;
+            padding: 0 8px;
+        }
+
+        .generate-bar &__chip--select > iconify-icon:last-of-type {
+            display: none;
+        }
     }
 }

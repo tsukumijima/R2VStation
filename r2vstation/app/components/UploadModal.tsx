@@ -1,8 +1,9 @@
-import { Button, ButtonGroup, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
+import { Button, ButtonGroup, Input, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
+import { AppModal } from '~/components/AppModal';
 import {
     LIBRARY_REFERENCE_KINDS,
     PROJECT_REFERENCE_KINDS,
@@ -95,7 +96,7 @@ export function UploadModal({ files, canUseProject, characters, onUpload, onReme
     const restCount = files.length - shownFiles.length;
 
     return (
-        <Modal isOpen={files.length > 0} onOpenChange={isOpen => isOpen === false && isUploading.value === false && onClose()} size="lg">
+        <AppModal isOpen={files.length > 0} onOpenChange={isOpen => isOpen === false && isUploading.value === false && onClose()} size="lg">
             <ModalContent>
                 <ModalHeader className="flex items-center gap-2">
                     <Icon icon="solar:upload-linear" width="22" />
@@ -199,6 +200,6 @@ export function UploadModal({ files, canUseProject, characters, onUpload, onReme
                     </Button>
                 </ModalFooter>
             </ModalContent>
-        </Modal>
+        </AppModal>
     );
 }

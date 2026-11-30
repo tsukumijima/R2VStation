@@ -137,6 +137,19 @@
         &--primary {
             color: rgb(var(--text-normal));
         }
+
+        &--step {
+            gap: 2px;
+            width: auto;
+            padding: 0 5px;
+        }
+    }
+
+    &__step-label {
+        font-size: 10.5px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        line-height: 1;
     }
 
     &__time {

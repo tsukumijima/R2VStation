@@ -73,9 +73,10 @@
     }
 
     // スマホは入力と結果を上下に並べる高さを確保し、その下に設定を続ける
+    // 2面とも 16:9 の動画を幅いっぱいとドッキングバーで出せる高さまで、画面の高さに合わせて広げる
     &__compare {
         display: flex;
-        height: 460px;
+        height: clamp(460px, calc(100dvh - 200px), 620px);
     }
 }
 
@@ -126,8 +127,8 @@
 .worker-offline {
     padding: 10px 12px;
     border-radius: 8px;
-    background: rgb(251 140 0 / 0.14);
-    color: #ffc27a;
+    background: rgb(var(--color-warning) / 0.14);
+    color: rgb(var(--color-warning-light));
     font-size: 13px;
     line-height: 1.6;
 
@@ -191,7 +192,7 @@
         }
 
         &--failed {
-            color: #ff8a80;
+            color: rgb(var(--color-danger-light));
         }
 
         &--cancelled {

@@ -60,7 +60,7 @@
         &--primary {
             border-color: rgb(var(--color-primary));
             background: rgb(var(--color-primary));
-            color: #0b1620;
+            color: rgb(var(--text-normal));
 
             &:hover {
                 background: rgb(var(--color-primary-light));
@@ -99,6 +99,15 @@
             background: rgb(var(--background-light-hover));
             color: rgb(var(--text-normal));
         }
+
+        &--step {
+            gap: 2px;
+            width: auto;
+            padding: 0 5px;
+            font-size: 10.5px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+        }
     }
 
     &__popover {
@@ -110,7 +119,7 @@
         padding: 10px 12px;
         border: 1px solid rgb(var(--color-border-light));
         border-radius: 10px;
-        background: rgb(26 30 36 / 0.96);
+        background: rgb(var(--background-surface) / 0.96);
         box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
         font-size: 12.5px;
         animation: r2v-dialog-in 0.16s cubic-bezier(0.22, 1, 0.36, 1);
@@ -191,7 +200,7 @@
         z-index: 3;
         height: 22px;
         border-bottom: 1px solid rgb(var(--color-border));
-        background: rgb(26 30 34);
+        background: rgb(var(--background-surface));
         cursor: grab;
 
         &:active {
@@ -218,7 +227,7 @@
         display: inline-block;
         padding: 1px 6px;
         border-radius: 4px;
-        background: rgb(18 22 26 / 0.8);
+        background: rgb(var(--background-dark) / 0.88);
         color: rgb(var(--text-placeholder));
         font-size: 10px;
         font-weight: 700;
@@ -231,7 +240,7 @@
         height: 46px;
         padding-top: 2px;
         border-bottom: 1px solid rgb(var(--color-border));
-        background: rgb(28 33 39 / 0.7);
+        background: rgb(var(--background-normal) / 0.72);
     }
 
     &__audio-empty {
@@ -269,7 +278,7 @@
         padding: 0 8px;
         border: 1px solid rgb(var(--color-primary) / 0.55);
         border-radius: 5px;
-        background: linear-gradient(180deg, rgb(32 82 118 / 0.72), rgb(24 58 84 / 0.85));
+        background: linear-gradient(180deg, rgb(var(--color-primary-dark) / 0.78), rgb(var(--color-primary-surface) / 0.95));
         overflow: hidden;
         cursor: grab;
 
@@ -353,28 +362,28 @@
         }
 
         &--blank {
-            background: #16181c;
-            border-top-color: #484e57;
+            background: rgb(var(--background-dark));
+            border-top-color: rgb(var(--color-border-light));
         }
 
         &--text {
-            background: #2f353d;
-            border-top-color: #9ba3b0;
+            background: rgb(var(--background-light));
+            border-top-color: rgb(var(--text-placeholder));
         }
 
         &--2d {
-            background: #2b3842;
-            border-top-color: #56b6c2;
+            background: rgb(var(--color-warning-tint));
+            border-top-color: rgb(var(--color-warning));
         }
 
         &--3d {
-            background: #2a3446;
+            background: rgb(var(--color-primary-surface));
             border-top-color: rgb(var(--color-primary));
         }
 
         &--video {
-            background: #263d34;
-            border-top-color: #52c48c;
+            background: rgb(var(--color-success-tint));
+            border-top-color: rgb(var(--color-success));
         }
 
         &--selected {
@@ -485,7 +494,7 @@
             left: 0;
             width: 11px;
             height: 11px;
-            border: 1.5px solid #16181c;
+            border: 1.5px solid rgb(var(--background-dark));
             background: rgb(var(--color-highlight));
             transform: rotate(45deg);
         }
@@ -506,11 +515,11 @@
             z-index: 5;
 
             &::before {
-                background: #fff;
+                background: rgb(var(--background-white));
             }
 
             &::after {
-                background: #fff;
+                background: rgb(var(--background-white));
                 box-shadow: 0 0 0 2px rgb(var(--color-primary));
             }
         }
@@ -537,7 +546,7 @@
         top: 0;
         bottom: 0;
         width: 2px;
-        background: #ff5d6c;
+        background: rgb(var(--color-playhead));
         pointer-events: none;
     }
 
@@ -548,7 +557,7 @@
         width: 14px;
         height: 14px;
         border-radius: 3px 3px 50% 50%;
-        background: #ff5d6c;
+        background: rgb(var(--color-playhead));
         pointer-events: auto;
         cursor: grab;
 

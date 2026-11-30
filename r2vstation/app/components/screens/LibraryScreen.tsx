@@ -1,9 +1,10 @@
-import { Button, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Textarea } from '@heroui/react';
+import { Button, Input, ModalBody, ModalContent, ModalFooter, ModalHeader, Textarea } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 import { useLoaderData } from 'react-router';
 
+import { AppModal } from '~/components/AppModal';
 import { ConfirmModal } from '~/components/ConfirmModal';
 import { StandaloneBlockEditorModal } from '~/components/PromptEditor';
 import { REFERENCE_KIND_ICONS } from '~/components/ReferencePanel';
@@ -284,7 +285,7 @@ export function LibraryScreen() {
                 }}
             />
 
-            <Modal isOpen={isNamingBlock.value} onOpenChange={(isOpen) => {
+            <AppModal isOpen={isNamingBlock.value} onOpenChange={(isOpen) => {
                 isNamingBlock.value = isOpen;
             }}>
                 <ModalContent>
@@ -330,7 +331,7 @@ export function LibraryScreen() {
                         </Button>
                     </ModalFooter>
                 </ModalContent>
-            </Modal>
+            </AppModal>
 
             <ConfirmModal
                 isOpen={deletingBlock.value !== null}
@@ -380,7 +381,7 @@ export function LibraryScreen() {
                 }}
             />
 
-            <Modal isOpen={descriptionTarget.value !== null} onOpenChange={isOpen => isOpen === false && void closeDescription()} size="lg">
+            <AppModal isOpen={descriptionTarget.value !== null} onOpenChange={isOpen => isOpen === false && void closeDescription()} size="lg">
                 <ModalContent>
                     <ModalHeader className="flex items-center gap-2">
                         <Icon icon="solar:pen-linear" width="22" />
@@ -408,7 +409,7 @@ export function LibraryScreen() {
                         </Button>
                     </ModalFooter>
                 </ModalContent>
-            </Modal>
+            </AppModal>
 
             <CharacterSettingsModal
                 isOpen={isCharModalOpen.value}

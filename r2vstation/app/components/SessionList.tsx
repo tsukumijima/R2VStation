@@ -1,26 +1,24 @@
-import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownSection, DropdownTrigger, Input, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, Tooltip } from '@heroui/react';
+import { Button, Input, ModalBody, ModalContent, ModalFooter, ModalHeader, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import dayjs from 'dayjs';
 import { Link } from 'react-router';
 
+import { AppModal } from '~/components/AppModal';
 import { ContextMenu } from '~/components/ContextMenu';
+import { ProjectSwitcherButton } from '~/components/ProjectSwitcherButton';
 import { useLongPress } from '~/hooks/useLongPress';
 
 import styles from './SessionList.module.scss';
 
 import type { ContextMenuPosition } from '~/components/ContextMenu';
-import type { ProjectItem, SessionKind } from '~/components/GenerateViewModels';
+import type { SessionKind } from '~/components/GenerateViewModels';
 import type { SessionListItemView } from '~/components/screens/viewModels';
 
 
 interface SessionListProps {
-    projects: ProjectItem[];
     currentProjectId: string;
-    /** 作品を切り替える */
-    onProjectChange: (projectId: string) => void;
-    /** 作品の一覧 (作品を作る・フォルダを作品として開く画面) を開く */
-    onOpenProjects: () => void;
+    currentProjectName: string;
     /** 新しい順に並べたセッション */
     sessions: SessionListItemView[];
     currentSessionId: string | null;
@@ -28,8 +26,6 @@ interface SessionListProps {
     onCreateSession: (kind: SessionKind) => void | Promise<void>;
     /** セッションの名前を変える。変えられたら true を返す */
     onRenameSession: (sessionId: string, name: string) => Promise<boolean>;
-    /** 作品の一覧へ戻る (スマホの作品の画面だけ。PC は左端の全体のナビゲーションで戻る) */
-    onBack?: () => void;
 }
 
 /** セッションの種類の印 */
@@ -40,29 +36,25 @@ const SESSION_KIND_ICONS: Record<SessionKind, { icon: string; label: string }> =
 
 
 /**
- * 作品の画面: 作品の切り替えとセッションの一覧
+ * 作品の画面: 左上の作品切替ボタンとセッションの一覧
  *
- * PC は左の列に、スマホは作品の画面として全幅で出す。作品をまたぐ場所 (承認待ち・ライブラリ) は全体のナビゲーションに置く。
+ * PC は左の列に、スマホは作品の画面として全幅で出す。作品の切り替え・作成・管理は左上のボタンから共通モーダルを開く。
  *
  * セッションは右クリック・長押し・三点のボタンから名前を変更できる。
  */
 export function SessionList({
-    projects,
     currentProjectId,
-    onProjectChange,
-    onOpenProjects,
+    currentProjectName,
     sessions,
     currentSessionId,
     onCreateSession,
     onRenameSession,
-    onBack,
 }: SessionListProps) {
     const creatingKind = useSignal<SessionKind | null>(null);
     const menu = useSignal<{ sessionId: string; position: ContextMenuPosition } | null>(null);
     const renameTarget = useSignal<SessionListItemView | null>(null);
     const renameDraft = useSignal('');
     const isRenaming = useSignal(false);
-    const currentProject = projects.find(project => project.projectId === currentProjectId);
 
     /**
      * 新しいセッションを作り、作り終わるまでボタンを読み込み中にする
@@ -106,49 +98,7 @@ export function SessionList({
         <div className={styles['session-list']}>
             <div className={styles['session-list__header']}>
                 <div className="flex items-center gap-1">
-                    {onBack !== undefined && (
-                        <Button variant="light" isIconOnly className="shrink-0" aria-label="作品の一覧に戻る" onPress={onBack}>
-                            <Icon icon="solar:alt-arrow-left-linear" width="22" />
-                        </Button>
-                    )}
-                    <Dropdown placement="bottom-start">
-                        <DropdownTrigger>
-                            <Button
-                                variant="light"
-                                className={`${styles['session-list__project']} justify-start`}
-                                startContent={<Icon icon="solar:folder-linear" width="20" />}
-                                endContent={<Icon icon="solar:alt-arrow-down-linear" width="16" />}
-                            >
-                                <span className="truncate">{currentProject?.name ?? '作品を選ぶ'}</span>
-                            </Button>
-                        </DropdownTrigger>
-                        <DropdownMenu
-                            aria-label="作品を切り替える"
-                            selectionMode="single"
-                            selectedKeys={new Set([currentProjectId])}
-                            onAction={(key) => {
-                            // 一覧を開く項目だけは作品の切り替えではない
-                                if (key === '__projects') {
-                                    onOpenProjects();
-                                } else {
-                                    onProjectChange(String(key));
-                                }
-                            }}
-                        >
-                            <DropdownSection showDivider aria-label="作品">
-                                {projects.map(project => (
-                                    <DropdownItem key={project.projectId} startContent={<Icon icon="solar:folder-linear" width="18" />}>
-                                        {project.name}
-                                    </DropdownItem>
-                                ))}
-                            </DropdownSection>
-                            <DropdownSection aria-label="作品の管理">
-                                <DropdownItem key="__projects" startContent={<Icon icon="solar:add-folder-linear" width="18" />}>
-                                作品の一覧 (新しい作品を作る)
-                                </DropdownItem>
-                            </DropdownSection>
-                        </DropdownMenu>
-                    </Dropdown>
+                    <ProjectSwitcherButton projectId={currentProjectId} projectName={currentProjectName} fullWidth />
                 </div>
                 {/* 動画と画像のセッションを、それぞれ1回で作る (狭い左ペインでも文字が切れないコンパクト表記) */}
                 <div className="mt-1 flex gap-1">
@@ -230,7 +180,7 @@ export function SessionList({
                 ]}
             />
 
-            <Modal isOpen={renameTarget.value !== null} onOpenChange={(isOpen) => {
+            <AppModal isOpen={renameTarget.value !== null} onOpenChange={(isOpen) => {
                 if (isOpen === false && isRenaming.value === false) {
                     renameTarget.value = null;
                 }
@@ -278,7 +228,7 @@ export function SessionList({
                         </Button>
                     </ModalFooter>
                 </ModalContent>
-            </Modal>
+            </AppModal>
         </div>
     );
 }

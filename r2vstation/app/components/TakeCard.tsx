@@ -316,22 +316,7 @@ function TakeCard(props: TakeCardProps) {
                 onOpenMenu({ x: event.clientX, y: event.clientY }, targetId);
             }}
         >
-            <CardHeader {...props} countSuffix={countSuffix} isPromptOpen={isPromptOpen.value} onTogglePrompt={() => {
-                isPromptOpen.value = !isPromptOpen.value;
-            }} />
-            {isPromptOpen.value === true && take.sentPrompt !== null && (
-                <div className={styles['sent-prompt']}>
-                    {take.isManual === false && (
-                        <p className="mb-1 text-xs text-app-light">
-                            {[take.modelLabel, take.engineLabel, take.resolution, take.ratio, isImage === false && take.duration > 0 ? `${take.duration}s` : '', isImage === false && take.hasAudio !== null && take.hasAudio !== undefined ? (take.hasAudio === true ? '音声あり' : '音声なし') : '', take.conversionLabel ?? ''].filter(Boolean).join(' · ')}
-                        </p>
-                    )}
-                    <p className={`${styles['sent-prompt__text']} scrollbar-thin`}>{take.sentPrompt}</p>
-                    <Button size="sm" variant="flat" color="primary" className="mt-1.5" startContent={<Icon icon="solar:history-linear" width="16" />} onPress={props.onRestorePrompt}>
-                        {take.version > 0 ? `プロンプト・参照・設定を v${take.version} から復元` : 'このプロンプト・設定をフォームに復元'}
-                    </Button>
-                </div>
-            )}
+            <CardHeader {...props} countSuffix={countSuffix} />
             {/* 長押しのメニューは本体の上だけで受ける (ボタンの長押しと取り合わないため) */}
             <div
                 className={[styles['take-card__body'], isVideoPlayer === true ? styles['take-card__body--player'] : ''].join(' ')}
@@ -340,6 +325,16 @@ function TakeCard(props: TakeCardProps) {
             >
                 {isImage === true ? <ImageBody {...props} /> : <VideoBody {...props} />}
             </div>
+            {/* プロンプトと設定復元ボタンは視線誘導に沿って常にプレイヤー／タイルの直下に配置する */}
+            <CardPromptRow
+                take={take}
+                isImage={isImage}
+                isPromptOpen={isPromptOpen.value}
+                onTogglePrompt={() => {
+                    isPromptOpen.value = !isPromptOpen.value;
+                }}
+                onRestorePrompt={props.onRestorePrompt}
+            />
             {approval !== null
                 ? <ApprovalFooter {...props} approval={approval} />
                 : <CardFooter {...props} isCompleted={isCompleted} layout={layout} />}
@@ -420,9 +415,9 @@ function bodyAspect({ takes, kind, focusTake, isSingleImage }: TakeCardProps): n
 // ***** 見出し *****
 
 /**
- * カードの見出し (テイク番号・モデル・設定・プロンプトの版と冒頭・評価・不採用・メニュー)
+ * カードの見出し (テイク番号・モデル・設定・評価・不採用・メニュー)
  */
-function CardHeader({ takes, kind, focusTake: take, countSuffix, isPromptOpen, onTogglePrompt, onRate, onToggleRejected, onRestorePrompt, onOpenMenu }: TakeCardProps & { countSuffix: string; isPromptOpen: boolean; onTogglePrompt: () => void }) {
+function CardHeader({ takes, kind, focusTake: take, countSuffix, onRate, onToggleRejected, onOpenMenu }: TakeCardProps & { countSuffix: string }) {
     const isImage = kind === 'image';
     const lead = takes[0];
     const isCompleted = take.status === 'completed';
@@ -440,10 +435,6 @@ function CardHeader({ takes, kind, focusTake: take, countSuffix, isPromptOpen, o
             ...(take.isDraft === true ? ['Draft'] : []),
             ...(take.draftOfNumber !== null ? [`Take${String(take.draftOfNumber).padStart(2, '0')} の本生成`] : []),
         ].join(' · ');
-    const promptLines = (take.sentPrompt ?? '').split('\n').map(line => line.trim()).filter(line => line !== '');
-    const firstLine = promptLines.find(line => /^【[^】]+】$/.test(line) === false && /^#{1,6}\s+/.test(line) === false)
-        ?? promptLines[0]
-        ?? '';
 
     return (
         <header className={styles['card-header']}>
@@ -487,27 +478,70 @@ function CardHeader({ takes, kind, focusTake: take, countSuffix, isPromptOpen, o
                     </Button>
                 </div>
             </div>
-            {/* 送ったプロンプトの版と冒頭。押すと全文を開く */}
-            <div className={styles['card-header__row']}>
-                {take.sentPrompt !== null ? (
-                    <>
-                        <button type="button" className={styles['card-header__prompt']} aria-expanded={isPromptOpen} onClick={onTogglePrompt}>
-                            {take.version > 0 && <span className={styles['card-header__version']}>v{take.version}</span>}
-                            <span className="truncate">{firstLine}</span>
-                            <Icon icon={isPromptOpen === true ? 'solar:alt-arrow-up-linear' : 'solar:alt-arrow-down-linear'} width="14" className="shrink-0" />
-                        </button>
-                        <Tooltip content={take.version > 0 ? `プロンプト・参照・生成設定を v${take.version} からフォームへ復元します` : 'このテイクのプロンプトと設定をフォームへ復元します'}>
-                            <Button size="sm" variant="flat" color="primary" className={styles['card-header__restore']} startContent={<Icon icon="solar:history-linear" width="16" />} onPress={onRestorePrompt}>
-                                <span className={styles['card-header__restore-label']}>プロンプト・設定を復元</span>
-                            </Button>
-                        </Tooltip>
-                    </>
-                ) : (
-                    // 手で置いた動画のように送った記録のないテイクは、版を出さずにそう書く
-                    <span className={styles['card-header__no-prompt']}>送ったプロンプトの記録はありません</span>
-                )}
-            </div>
         </header>
+    );
+}
+
+/**
+ * プレイヤーまたはタイルの直下に置くプロンプト要約と設定復元バー (スマホでもラベルを省略しない)
+ */
+function CardPromptRow({
+    take,
+    isImage,
+    isPromptOpen,
+    onTogglePrompt,
+    onRestorePrompt,
+}: {
+    take: TakeItem;
+    isImage: boolean;
+    isPromptOpen: boolean;
+    onTogglePrompt: () => void;
+    onRestorePrompt: () => void;
+}) {
+    if (take.sentPrompt === null) {
+        return (
+            <div className={styles['card-prompt']}>
+                <span className={styles['card-header__no-prompt']}>送ったプロンプトの記録はありません</span>
+            </div>
+        );
+    }
+    const promptLines = take.sentPrompt.split('\n').map(line => line.trim()).filter(line => line !== '');
+    const firstLine = promptLines.find(line => /^【[^】]+】$/.test(line) === false && /^#{1,6}\s+/.test(line) === false)
+        ?? promptLines[0]
+        ?? '';
+
+    return (
+        <div className={styles['card-prompt']}>
+            <div className={styles['card-prompt__row']}>
+                <button type="button" className={styles['card-header__prompt']} aria-expanded={isPromptOpen} onClick={onTogglePrompt}>
+                    {take.version > 0 && <span className={styles['card-header__version']}>v{take.version}</span>}
+                    <span className="truncate">{firstLine}</span>
+                    <Icon icon={isPromptOpen === true ? 'solar:alt-arrow-up-linear' : 'solar:alt-arrow-down-linear'} width="14" className="shrink-0" />
+                </button>
+                <Tooltip content={take.version > 0 ? `プロンプト・参照・生成設定を v${take.version} からフォームへ復元します` : 'このテイクのプロンプトと設定をフォームへ復元します'}>
+                    <Button
+                        size="sm"
+                        variant="flat"
+                        color="primary"
+                        className={styles['card-header__restore']}
+                        startContent={<Icon icon="solar:history-linear" width="16" />}
+                        onPress={onRestorePrompt}
+                    >
+                        プロンプト・設定を復元
+                    </Button>
+                </Tooltip>
+            </div>
+            {isPromptOpen === true && (
+                <div className={styles['sent-prompt']}>
+                    {take.isManual === false && (
+                        <p className="mb-1 text-xs text-app-light">
+                            {[take.modelLabel, take.engineLabel, take.resolution, take.ratio, isImage === false && take.duration > 0 ? `${take.duration}s` : '', isImage === false && take.hasAudio !== null && take.hasAudio !== undefined ? (take.hasAudio === true ? '音声あり' : '音声なし') : '', take.conversionLabel ?? ''].filter(Boolean).join(' · ')}
+                        </p>
+                    )}
+                    <p className={`${styles['sent-prompt__text']} scrollbar-thin`}>{take.sentPrompt}</p>
+                </div>
+            )}
+        </div>
     );
 }
 

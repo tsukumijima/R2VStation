@@ -1,6 +1,5 @@
 import {
     Button,
-    Modal,
     ModalBody,
     ModalContent,
     ModalFooter,
@@ -14,6 +13,8 @@ import { useSignal } from '@preact/signals-react';
 import dayjs from 'dayjs';
 import { useEffect, useMemo } from 'react';
 
+import { AppModal, SHEET_MEDIA_QUERY } from '~/components/AppModal';
+import { useMediaQuery } from '~/hooks/useMediaQuery';
 import { computePromptDiff } from '~/utils/promptDiff';
 
 import styles from './PromptVersionDiffModal.module.scss';
@@ -140,10 +141,14 @@ export function PromptVersionDiffModal({
         [currentDraft, versions],
     );
 
+    // スマホは版の一覧を出さず、2つのセレクタで版を選んで差分本文を広く見せる
+    const isSheet = useMediaQuery(SHEET_MEDIA_QUERY);
     const targetVersion = useSignal<number>(versions[0]?.version ?? 0);
     /** 比較元の版番号 (-1 は比較なし・全文表示) */
     const baseVersion = useSignal<number>(-1);
     const isChangedOnly = useSignal<boolean>(true);
+    // スマホで生成設定と参照の差分帯を開いているか
+    const isSettingsOpen = useSignal<boolean>(false);
 
     // モーダルを開いたときに初期選択の版と、その1つ前の比較元を自動で揃える
     useEffect(() => {
@@ -156,7 +161,8 @@ export function PromptVersionDiffModal({
         const prevEntry = targetIndex >= 0 ? allEntries[targetIndex + 1] : undefined;
         baseVersion.value = prevEntry !== undefined ? prevEntry.version : -1;
         isChangedOnly.value = true;
-    }, [isOpen, initialTargetVersion, allEntries, versions, targetVersion, baseVersion, isChangedOnly]);
+        isSettingsOpen.value = false;
+    }, [isOpen, initialTargetVersion, allEntries, versions, targetVersion, baseVersion, isChangedOnly, isSettingsOpen]);
 
     const selectedEntry = allEntries.find(e => e.version === targetVersion.value) ?? allEntries[0] ?? null;
     const baseEntry = baseVersion.value === -1
@@ -242,6 +248,11 @@ export function PromptVersionDiffModal({
         baseVersion.value = prev !== undefined ? prev.version : -1;
     };
 
+    // スマホで「設定・参照」の開閉ボタンに出す、比較元から変わった項目の数
+    const changedSettingCount = settingDiffs.items.filter(item => item.isChanged === true).length
+        + settingDiffs.addedRefs.length
+        + settingDiffs.removedRefs.length;
+
     const compareOptions = useMemo(() => ([
         { key: '-1', label: '比較なし (全文表示)' },
         ...allEntries
@@ -255,75 +266,78 @@ export function PromptVersionDiffModal({
     ]), [allEntries, targetVersion.value]);
 
     return (
-        <Modal isOpen={isOpen} onOpenChange={(open) => { if (open === false) onClose(); }} size="5xl" scrollBehavior="inside">
+        <AppModal isOpen={isOpen} onOpenChange={(open) => { if (open === false) onClose(); }} size="5xl" scrollBehavior="inside" sheetHeight="full">
             <ModalContent>
                 <ModalHeader className={styles['diff-modal__header']}>
-                    <Icon icon="solar:history-linear" width={20} />
-                    <span>プロンプト履歴と差分比較</span>
+                    <Icon icon="solar:history-linear" width={20} className="shrink-0" />
+                    <span className="min-w-0 truncate">プロンプト履歴と差分比較</span>
                     <span className={styles['diff-modal__count']}>全 {versions.length} 版</span>
                 </ModalHeader>
 
-                <ModalBody className={styles['diff-modal__body']}>
+                <ModalBody className={`${styles['diff-modal__body']} overflow-hidden p-0`}>
                     <div className={styles['diff-modal__layout']}>
-                        {/* 左ペイン: 版一覧 (現在の下書き + 新しい順の版履歴) */}
-                        <aside className={[styles['diff-modal__sidebar'], 'scrollbar-thin'].join(' ')} aria-label="プロンプト版の一覧">
-                            {allEntries.map((entry) => {
-                                const isActive = selectedEntry?.version === entry.version;
-                                const delta = sidebarDeltaMap.get(entry.version);
-                                const isDraft = entry.version === 0;
-                                return (
-                                    <button
-                                        key={entry.version}
-                                        type="button"
-                                        className={[
-                                            styles['diff-modal__ver-item'],
-                                            isActive === true ? styles['diff-modal__ver-item--active'] : '',
-                                        ].join(' ')}
-                                        onClick={() => handleSelectEntry(entry.version)}
-                                    >
-                                        <div className={styles['diff-modal__ver-top']}>
-                                            <span className={[
-                                                styles['diff-modal__ver-badge'],
-                                                isDraft === true ? styles['diff-modal__ver-badge--draft'] : '',
+                        {/* 左ペイン: 版一覧 (現在の下書き + 新しい順の版履歴)。スマホは下のセレクタで選ぶ */}
+                        {isSheet === false && (
+                            <aside className={[styles['diff-modal__sidebar'], 'scrollbar-thin'].join(' ')} aria-label="プロンプト版の一覧">
+                                {allEntries.map((entry) => {
+                                    const isActive = selectedEntry?.version === entry.version;
+                                    const delta = sidebarDeltaMap.get(entry.version);
+                                    const isDraft = entry.version === 0;
+                                    return (
+                                        <button
+                                            key={entry.version}
+                                            type="button"
+                                            className={[
+                                                styles['diff-modal__ver-item'],
+                                                isActive === true ? styles['diff-modal__ver-item--active'] : '',
                                             ].join(' ')}
-                                            >
-                                                {isDraft === true ? '下書き' : `v${entry.version}`}
-                                            </span>
-                                            {entry.takeRangeLabel !== '' && (
-                                                <span className={styles['diff-modal__ver-takes']}>{entry.takeRangeLabel}</span>
-                                            )}
-                                            <span className={styles['diff-modal__ver-date']}>
-                                                {isDraft === true ? '編集中' : dayjs(entry.createdAt).format('MM/DD HH:mm')}
-                                            </span>
-                                        </div>
-                                        <div className={styles['diff-modal__ver-meta']}>
-                                            <span>{entry.model}</span>
-                                            {entry.references.length > 0 && <span>参照 {entry.references.length}件</span>}
-                                            {delta !== undefined && (delta.added > 0 || delta.removed > 0) && (
-                                                <span className={styles['diff-modal__stats']}>
-                                                    {delta.added > 0 && <span className={styles['diff-modal__stat-add']}>+{delta.added}</span>}
-                                                    {delta.removed > 0 && <span className={styles['diff-modal__stat-del']}>-{delta.removed}</span>}
+                                            onClick={() => handleSelectEntry(entry.version)}
+                                        >
+                                            <div className={styles['diff-modal__ver-top']}>
+                                                <span className={[
+                                                    styles['diff-modal__ver-badge'],
+                                                    isDraft === true ? styles['diff-modal__ver-badge--draft'] : '',
+                                                ].join(' ')}
+                                                >
+                                                    {isDraft === true ? '下書き' : `v${entry.version}`}
                                                 </span>
-                                            )}
-                                        </div>
-                                        <p className={styles['diff-modal__ver-preview']}>
-                                            {summarizeFirstLine(entry.promptText)}
-                                        </p>
-                                    </button>
-                                );
-                            })}
-                        </aside>
+                                                {entry.takeRangeLabel !== '' && (
+                                                    <span className={styles['diff-modal__ver-takes']}>{entry.takeRangeLabel}</span>
+                                                )}
+                                                <span className={styles['diff-modal__ver-date']}>
+                                                    {isDraft === true ? '編集中' : dayjs(entry.createdAt).format('MM/DD HH:mm')}
+                                                </span>
+                                            </div>
+                                            <div className={styles['diff-modal__ver-meta']}>
+                                                <span>{entry.model}</span>
+                                                {entry.references.length > 0 && <span>参照 {entry.references.length}件</span>}
+                                                {delta !== undefined && (delta.added > 0 || delta.removed > 0) && (
+                                                    <span className={styles['diff-modal__stats']}>
+                                                        {delta.added > 0 && <span className={styles['diff-modal__stat-add']}>+{delta.added}</span>}
+                                                        {delta.removed > 0 && <span className={styles['diff-modal__stat-del']}>-{delta.removed}</span>}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <p className={styles['diff-modal__ver-preview']}>
+                                                {summarizeFirstLine(entry.promptText)}
+                                            </p>
+                                        </button>
+                                    );
+                                })}
+                            </aside>
+                        )}
 
                         {/* 右ペイン: 比較元セレクタ + 設定・参照差分 + プロンプト本文差分 */}
                         <section className={styles['diff-modal__main']} aria-label="プロンプトと設定の差分">
-                            <div className={styles['diff-modal__controls']}>
-                                <div className={styles['diff-modal__compare-row']}>
-                                    <span className={styles['diff-modal__compare-label']}>比較元</span>
-                                    <div className="w-[196px] shrink-0">
+                            {/* スマホ: 「比較元 → 表示する版」の2つのセレクタと、差分の行数・絞り込み・設定の開閉を2行にまとめる */}
+                            {isSheet === true && (
+                                <div className={styles['diff-modal__mobile-controls']}>
+                                    <div className={styles['diff-modal__mobile-selects']}>
                                         <Select
                                             size="sm"
                                             aria-label="比較元の版を選ぶ"
                                             selectedKeys={[String(baseVersion.value)]}
+                                            classNames={{ value: 'text-xs' }}
                                             onSelectionChange={(keys) => {
                                                 const first = [...keys][0];
                                                 if (first !== undefined) {
@@ -332,44 +346,144 @@ export function PromptVersionDiffModal({
                                             }}
                                         >
                                             {compareOptions.map(option => (
-                                                <SelectItem key={option.key}>{option.label}</SelectItem>
+                                                <SelectItem key={option.key}>{option.key === '-1' ? '比較なし' : option.label}</SelectItem>
                                             ))}
                                         </Select>
+                                        <Icon icon="solar:arrow-right-linear" width={16} className="shrink-0 text-app-placeholder" />
+                                        <Select
+                                            size="sm"
+                                            aria-label="表示する版を選ぶ"
+                                            selectedKeys={selectedEntry !== null ? [String(selectedEntry.version)] : []}
+                                            disallowEmptySelection
+                                            classNames={{ value: 'text-xs font-bold' }}
+                                            onSelectionChange={(keys) => {
+                                                const first = [...keys][0];
+                                                if (first !== undefined) {
+                                                    handleSelectEntry(Number(first));
+                                                }
+                                            }}
+                                        >
+                                            {allEntries.map((entry) => {
+                                                const delta = sidebarDeltaMap.get(entry.version);
+                                                const label = entry.version === 0
+                                                    ? '現在の下書き'
+                                                    : `v${entry.version}${entry.takeRangeLabel !== '' ? ` (${entry.takeRangeLabel})` : ''}`;
+                                                // 一覧はセレクタと同じ幅で開くので、説明は日時と増減行数だけにして1行に収める (モデルと参照は設定の差分帯で見られる)
+                                                const description = [
+                                                    entry.version === 0 ? '編集中' : dayjs(entry.createdAt).format('MM/DD HH:mm'),
+                                                    delta !== undefined && (delta.added > 0 || delta.removed > 0) ? `+${delta.added} -${delta.removed}` : '',
+                                                ].filter(text => text !== '').join(' · ');
+                                                return (
+                                                    <SelectItem key={String(entry.version)} textValue={label} description={description}>
+                                                        {label}
+                                                    </SelectItem>
+                                                );
+                                            })}
+                                        </Select>
                                     </div>
-                                    <Icon icon="solar:arrow-right-linear" width={16} className="shrink-0 text-app-placeholder" />
-                                    <strong className="shrink-0 text-sm">
-                                        {selectedEntry === null ? '—' : selectedEntry.version === 0 ? '現在の下書き' : `v${selectedEntry.version}`}
-                                    </strong>
-                                    {baseEntry !== null && diffResult !== null && (
-                                        <span className={styles['diff-modal__stats']}>
-                                            {diffResult.isIdentical === true ? (
-                                                <span className={styles['diff-modal__stat-same']}>本文の変更なし</span>
-                                            ) : (
-                                                <>
-                                                    <span className={styles['diff-modal__stat-add']}>+{diffResult.addedCount}</span>
-                                                    <span className={styles['diff-modal__stat-del']}>-{diffResult.removedCount}</span>
-                                                </>
+                                    <div className={styles['diff-modal__mobile-toolbar']}>
+                                        {baseEntry !== null && diffResult !== null ? (
+                                            <span className={styles['diff-modal__stats']}>
+                                                {diffResult.isIdentical === true ? (
+                                                    <span className={styles['diff-modal__stat-same']}>本文の変更なし</span>
+                                                ) : (
+                                                    <>
+                                                        <span className={styles['diff-modal__stat-add']}>+{diffResult.addedCount}</span>
+                                                        <span className={styles['diff-modal__stat-del']}>-{diffResult.removedCount}</span>
+                                                    </>
+                                                )}
+                                            </span>
+                                        ) : (
+                                            <span className={styles['diff-modal__stat-same']}>全文を表示中</span>
+                                        )}
+                                        <div className="ml-auto flex shrink-0 items-center gap-1">
+                                            {baseEntry !== null && (
+                                                <Button
+                                                    size="sm"
+                                                    variant={isChangedOnly.value === true ? 'flat' : 'light'}
+                                                    color={isChangedOnly.value === true ? 'primary' : 'default'}
+                                                    className="h-8 min-w-0 px-2.5"
+                                                    startContent={<Icon icon="solar:filter-linear" width={15} />}
+                                                    onPress={() => { isChangedOnly.value = !isChangedOnly.value; }}
+                                                >
+                                                    {isChangedOnly.value === true ? '変更行のみ' : '全文'}
+                                                </Button>
                                             )}
-                                        </span>
+                                            <Button
+                                                size="sm"
+                                                variant={isSettingsOpen.value === true ? 'flat' : 'light'}
+                                                className="h-8 min-w-0 px-2.5"
+                                                aria-expanded={isSettingsOpen.value}
+                                                startContent={<Icon icon="solar:tuning-2-linear" width={15} />}
+                                                endContent={<Icon icon={isSettingsOpen.value === true ? 'solar:alt-arrow-up-linear' : 'solar:alt-arrow-down-linear'} width={14} />}
+                                                onPress={() => { isSettingsOpen.value = !isSettingsOpen.value; }}
+                                            >
+                                                設定
+                                                {changedSettingCount > 0 && (
+                                                    <span className={styles['diff-modal__changed-badge']}>{changedSettingCount}</span>
+                                                )}
+                                            </Button>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
+                            {isSheet === false && (
+                                <div className={styles['diff-modal__controls']}>
+                                    <div className={styles['diff-modal__compare-row']}>
+                                        <span className={styles['diff-modal__compare-label']}>比較元</span>
+                                        <div className="w-[196px] shrink-0">
+                                            <Select
+                                                size="sm"
+                                                aria-label="比較元の版を選ぶ"
+                                                selectedKeys={[String(baseVersion.value)]}
+                                                onSelectionChange={(keys) => {
+                                                    const first = [...keys][0];
+                                                    if (first !== undefined) {
+                                                        baseVersion.value = Number(first);
+                                                    }
+                                                }}
+                                            >
+                                                {compareOptions.map(option => (
+                                                    <SelectItem key={option.key}>{option.label}</SelectItem>
+                                                ))}
+                                            </Select>
+                                        </div>
+                                        <Icon icon="solar:arrow-right-linear" width={16} className="shrink-0 text-app-placeholder" />
+                                        <strong className="shrink-0 text-sm">
+                                            {selectedEntry === null ? '—' : selectedEntry.version === 0 ? '現在の下書き' : `v${selectedEntry.version}`}
+                                        </strong>
+                                        {baseEntry !== null && diffResult !== null && (
+                                            <span className={styles['diff-modal__stats']}>
+                                                {diffResult.isIdentical === true ? (
+                                                    <span className={styles['diff-modal__stat-same']}>本文の変更なし</span>
+                                                ) : (
+                                                    <>
+                                                        <span className={styles['diff-modal__stat-add']}>+{diffResult.addedCount}</span>
+                                                        <span className={styles['diff-modal__stat-del']}>-{diffResult.removedCount}</span>
+                                                    </>
+                                                )}
+                                            </span>
+                                        )}
+                                    </div>
+                                    {baseEntry !== null && (
+                                        <Tooltip content="変更があった行とその前後 2 行だけに絞って表示します">
+                                            <Button
+                                                size="sm"
+                                                variant={isChangedOnly.value === true ? 'flat' : 'light'}
+                                                color={isChangedOnly.value === true ? 'primary' : 'default'}
+                                                startContent={<Icon icon="solar:filter-linear" width={15} />}
+                                                onPress={() => { isChangedOnly.value = !isChangedOnly.value; }}
+                                            >
+                                                {isChangedOnly.value === true ? '変更行のみ' : '全文表示'}
+                                            </Button>
+                                        </Tooltip>
                                     )}
                                 </div>
-                                {baseEntry !== null && (
-                                    <Tooltip content="変更があった行とその前後 2 行だけに絞って表示します">
-                                        <Button
-                                            size="sm"
-                                            variant={isChangedOnly.value === true ? 'flat' : 'light'}
-                                            color={isChangedOnly.value === true ? 'primary' : 'default'}
-                                            startContent={<Icon icon="solar:filter-linear" width={15} />}
-                                            onPress={() => { isChangedOnly.value = !isChangedOnly.value; }}
-                                        >
-                                            {isChangedOnly.value === true ? '変更行のみ' : '全文表示'}
-                                        </Button>
-                                    </Tooltip>
-                                )}
-                            </div>
+                            )}
 
-                            {/* 生成設定と参照アセットの差分帯 */}
-                            {selectedEntry !== null && (
+                            {/* 生成設定と参照アセットの差分帯 (スマホは「設定」ボタンで開いたときだけ出す) */}
+                            {selectedEntry !== null && (isSheet === false || isSettingsOpen.value === true) && (
                                 <div className={styles['diff-modal__settings-strip']}>
                                     {settingDiffs.items.map(item => (
                                         <span
@@ -444,8 +558,15 @@ export function PromptVersionDiffModal({
                                                         : '';
                                                 return (
                                                     <tr key={item.key} className={rowClass}>
-                                                        <td className={styles['diff-modal__ln']}>{baseEntry !== null ? (row.oldLineNumber ?? '') : ''}</td>
-                                                        <td className={styles['diff-modal__ln']}>{row.newLineNumber ?? ''}</td>
+                                                        {/* スマホは本文の幅を優先して行番号を1列にまとめる */}
+                                                        {isSheet === true ? (
+                                                            <td className={styles['diff-modal__ln']}>{row.newLineNumber ?? row.oldLineNumber ?? ''}</td>
+                                                        ) : (
+                                                            <>
+                                                                <td className={styles['diff-modal__ln']}>{baseEntry !== null ? (row.oldLineNumber ?? '') : ''}</td>
+                                                                <td className={styles['diff-modal__ln']}>{row.newLineNumber ?? ''}</td>
+                                                            </>
+                                                        )}
                                                         <td className={[styles['diff-modal__sign'], signClass].join(' ')}>
                                                             {row.kind === 'added' ? '+' : row.kind === 'removed' ? '-' : ''}
                                                         </td>
@@ -480,16 +601,23 @@ export function PromptVersionDiffModal({
                     </div>
                 </ModalBody>
 
-                <ModalFooter className={styles['diff-modal__footer']}>
+                <ModalFooter className={`${styles['diff-modal__footer']} flex-col items-stretch gap-2 md:flex-row md:items-center`}>
                     <span className={styles['diff-modal__footer-note']}>
                         {selectedEntry !== null && selectedEntry.version > 0
                             ? `v${selectedEntry.version} で生成したテイク: ${selectedEntry.takeCount} 件${selectedEntry.takeRangeLabel !== '' ? ` (${selectedEntry.takeRangeLabel})` : ''}`
                             : '現在フォームで編集中の下書きを表示中'}
                     </span>
                     <div className={styles['diff-modal__footer-actions']}>
-                        <Button variant="flat" startContent={<Icon icon="solar:close-circle-linear" width={16} />} onPress={onClose}>
-                            閉じる
-                        </Button>
+                        {/* スマホは復元ボタンのラベルを省略せずに収めるため、閉じるはアイコンだけにする */}
+                        {isSheet === true && selectedEntry !== null && selectedEntry.version > 0 ? (
+                            <Button variant="flat" isIconOnly aria-label="閉じる" className="shrink-0" onPress={onClose}>
+                                <Icon icon="solar:close-circle-linear" width={18} />
+                            </Button>
+                        ) : (
+                            <Button variant="flat" startContent={<Icon icon="solar:close-circle-linear" width={16} />} onPress={onClose}>
+                                閉じる
+                            </Button>
+                        )}
                         {selectedEntry !== null && selectedEntry.version > 0 && (
                             <Button
                                 color="primary"
@@ -505,6 +633,6 @@ export function PromptVersionDiffModal({
                     </div>
                 </ModalFooter>
             </ModalContent>
-        </Modal>
+        </AppModal>
     );
 }
