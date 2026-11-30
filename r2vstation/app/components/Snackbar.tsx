@@ -18,6 +18,8 @@ export default function Snackbar() {
     const bottomOffset = useSignal(0);
     // 出す範囲の左右の余白 (data-snackbar-area の印を付けた列があれば、その列の中で中央に出す)
     const sideInsets = useSignal({ left: 0, right: 0 });
+    // スナックバーのアクション (「元に戻す」等) の実行中を ID ごとに記録し、ローディング表示と連打防止を行う
+    const runningActionIds = useSignal<ReadonlySet<string>>(new Set());
 
     // 下端にある要素の高さや列の幅が変わる (シートの開閉・画面の回転・列の幅の変更) たびに、重ならない位置を測り直す
     useEffect(() => {
@@ -61,69 +63,90 @@ export default function Snackbar() {
         };
     }, [bottomOffset, sideInsets]);
 
-    const renderSnackbar = (snackbar: (typeof snackbars)[number]) => (
-        <div
-            key={snackbar.id}
-            aria-atomic="true"
-            className={[
-                styles['snackbar'],
-                styles[`snackbar--${snackbar.level}`],
-                snackbar.showing === true ? styles['snackbar--showing'] : '',
-                snackbar.destroying === true ? styles['snackbar--destroying'] : '',
-            ].join(' ')}
-        >
-            <div className={styles['snackbar__content']}>
-                {/* level に応じたアイコンを表示する */}
-                {snackbar.level === 'success' && (
-                    <Icon icon="material-symbols:check-circle" width={24} height={24} className={styles['snackbar__icon']} noobserver />
-                )}
-                {snackbar.level === 'warning' && (
-                    <Icon icon="material-symbols:warning" width={24} height={24} className={styles['snackbar__icon']} noobserver />
-                )}
-                {snackbar.level === 'error' && (
-                    <Icon icon="material-symbols:error" width={24} height={24} className={styles['snackbar__icon']} noobserver />
-                )}
-                {snackbar.level === 'info' && (
-                    <Icon icon="material-symbols:info" width={24} height={24} className={styles['snackbar__icon']} noobserver />
-                )}
-                <div className={styles['snackbar__body']}>
-                    <div className={styles['snackbar__text']}>
-                        {snackbar.text.split('\n').map((line, index) => (
-                            <p key={index}>{line}</p>
-                        ))}
+    const renderSnackbar = (snackbar: (typeof snackbars)[number]) => {
+        const isActionRunning = runningActionIds.value.has(snackbar.id);
+        return (
+            <div
+                key={snackbar.id}
+                // react-aria の最前面の要素として扱わせ、モーダルやポップオーバーを開いたまま「元に戻す」などを押しても外側のクリックとして閉じないようにする
+                data-react-aria-top-layer="true"
+                aria-atomic="true"
+                className={[
+                    styles['snackbar'],
+                    styles[`snackbar--${snackbar.level}`],
+                    snackbar.showing === true ? styles['snackbar--showing'] : '',
+                    snackbar.destroying === true ? styles['snackbar--destroying'] : '',
+                ].join(' ')}
+            >
+                <div className={styles['snackbar__content']}>
+                    {/* level に応じたアイコンを表示する */}
+                    {snackbar.level === 'success' && (
+                        <Icon icon="material-symbols:check-circle" width={24} height={24} className={styles['snackbar__icon']} noobserver />
+                    )}
+                    {snackbar.level === 'warning' && (
+                        <Icon icon="material-symbols:warning" width={24} height={24} className={styles['snackbar__icon']} noobserver />
+                    )}
+                    {snackbar.level === 'error' && (
+                        <Icon icon="material-symbols:error" width={24} height={24} className={styles['snackbar__icon']} noobserver />
+                    )}
+                    {snackbar.level === 'info' && (
+                        <Icon icon="material-symbols:info" width={24} height={24} className={styles['snackbar__icon']} noobserver />
+                    )}
+                    <div className={styles['snackbar__body']}>
+                        <div className={styles['snackbar__text']}>
+                            {snackbar.text.split('\n').map((line, index) => (
+                                <p key={index}>{line}</p>
+                            ))}
+                        </div>
                     </div>
                 </div>
-            </div>
-            {/* ボタンは1つのまとまりにして本文の右に並べ、その場で選べる操作は閉じるボタンの左隣に置く */}
-            {/* 幅が足りないときは、まとまりごと本文の下の段の右端へ回す */}
-            <div className={styles['snackbar__buttons']}>
-                {snackbar.actions.map(action => (
+                {/* ボタンは1つのまとまりにして本文の右に並べ、幅が足りないスマホではコンパクトな間隔で下の段の右端へ回す */}
+                <div className={styles['snackbar__actions']}>
+                    {snackbar.actions.map(action => (
+                        <Button
+                            key={action.label}
+                            className={styles['snackbar__action']}
+                            variant="light"
+                            size="sm"
+                            isLoading={isActionRunning}
+                            isDisabled={isActionRunning}
+                            startContent={isActionRunning === true ? undefined : <Icon icon={action.icon} width={18} height={18} noobserver />}
+                            onPress={() => {
+                                if (isActionRunning === true) {
+                                    return;
+                                }
+                                const next = new Set(runningActionIds.peek());
+                                next.add(snackbar.id);
+                                runningActionIds.value = next;
+                                void (async () => {
+                                    try {
+                                        await action.onPress();
+                                        await snackbar.hide();
+                                    } finally {
+                                        const cleaned = new Set(runningActionIds.peek());
+                                        cleaned.delete(snackbar.id);
+                                        runningActionIds.value = cleaned;
+                                    }
+                                })();
+                            }}
+                        >
+                            {action.label}
+                        </Button>
+                    ))}
                     <Button
-                        key={action.label}
-                        className={styles['snackbar__button']}
+                        className={styles['snackbar__action']}
                         variant="light"
-                        startContent={<Icon icon={action.icon} width={20} height={20} noobserver />}
-                        onPress={() => {
-                            void (async () => {
-                                await action.onPress();
-                                await snackbar.hide();
-                            })();
-                        }}
+                        size="sm"
+                        isDisabled={isActionRunning}
+                        startContent={<Icon icon="material-symbols:close" width={18} height={18} noobserver />}
+                        onPress={() => snackbar.hide()}
                     >
-                        {action.label}
+                        閉じる
                     </Button>
-                ))}
-                <Button
-                    className={styles['snackbar__button']}
-                    variant="light"
-                    startContent={<Icon icon="material-symbols:close" width={20} height={20} noobserver />}
-                    onPress={() => snackbar.hide()}
-                >
-                    閉じる
-                </Button>
+                </div>
             </div>
-        </div>
-    );
+        );
+    };
 
     return (
         <div

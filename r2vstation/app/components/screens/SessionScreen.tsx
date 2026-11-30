@@ -357,6 +357,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     const uploadFiles = useSignal<File[]>([]);
     const pendingFrame = useSignal<PendingFrame | null>(null);
     const isPickerOpen = useSignal(false);
+    const previewRefId = useSignal<string | null>(null);
     // スマホのフォームのシートを引き出しているか
     const isSheetOpen = useSignal(false);
     // 自分で生成したときに結果の流れを一番下へ送り、そのテイクを選ぶ合図
@@ -783,6 +784,10 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 const reference = references.find(item => item.refId === refId);
                 navigate(`${projectPath}/materials${reference !== undefined && reference.isMissing === false ? `?path=${encodeURIComponent(reference.path)}` : ''}`);
             }}
+            previewRefId={previewRefId.value}
+            onPreviewRefIdChange={(refId) => {
+                previewRefId.value = refId;
+            }}
         />
     );
 
@@ -1020,33 +1025,134 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
         ? toPromptVersionEntry(0, new Date().toISOString(), draft.value, promptText)
         : null;
 
-    // 現在の下書きが最新の版と同じプロンプト・設定なら、復元ボタンを控えめ表示にして誤クリックを抑える
-    const isDraftMatchingLatestVersion = latestVersion !== null && (() => {
-        const latestRestored = restoreVersionComposition(latestVersion, data.blocks).composition;
-        const latestPromptText = expandPromptDoc(latestRestored.prompt as PromptDoc, references, blocks);
-        return latestPromptText === promptText
-            && stableStringify(latestRestored.engine) === stableStringify(draft.value.engine);
-    })();
+    /**
+     * 2つの参照リストが、送信するファイル内容と順番・音声有無の観点で一致するかを判定する
+     *
+     * @param left 比較元の参照リスト
+     * @param right 比較先の参照リスト
+     * @returns 同じ参照構成なら true
+     */
+    const areReferencesMatching = (left: Composition['references'], right: Composition['references']): boolean => {
+        if (left.length !== right.length) {
+            return false;
+        }
+        return left.every((item, index) => {
+            const other = right[index];
+            return item.kind === other.kind
+                && item.identity.fingerprint === other.identity.fingerprint
+                && (item.includeAudio !== false) === (other.includeAudio !== false);
+        });
+    };
+
+    /**
+     * 復元候補の Composition が現在のフォーム下書きと完全一致するかを判定する
+     *
+     * @param target 復元後の下書き候補
+     * @returns 復元してもフォームの内容が一切変わらないなら true
+     */
+    const isCompositionMatchingDraft = (target: Composition): boolean => {
+        if (stableStringify(target.engine) !== stableStringify(draft.value.engine)) {
+            return false;
+        }
+        if (areReferencesMatching(target.references, draft.value.references) === false) {
+            return false;
+        }
+        const targetRefs = target.references.map(ref => toReferenceItem(ref, data.references, session.referenceAvailability));
+        const targetPromptText = expandPromptDoc(target.prompt as PromptDoc, targetRefs, blocks);
+        return targetPromptText === promptText;
+    };
+
+    /**
+     * 指定した版を復元した場合の下書きと現在の下書きが一致するかを判定する
+     *
+     * @param version 対象の版
+     * @returns 復元しても変化がなければ true
+     */
+    const isVersionMatchingDraft = (version: SessionDetailView['versions'][number]): boolean => {
+        const restored = restoreVersionComposition(version, data.blocks).composition;
+        const keptCurrentReferences = restored.references.length === 0 && draft.value.references.length > 0;
+        const candidate: Composition = keptCurrentReferences === true
+            ? { ...restored, references: draft.value.references }
+            : restored;
+        return isCompositionMatchingDraft(candidate);
+    };
+
+    /**
+     * 指定したテイクから復元した場合の下書きと現在の下書きが一致するかを判定する
+     *
+     * @param takeId 対象のテイク ID
+     * @returns 復元しても変化がなければ true
+     */
+    const isTakeMatchingDraft = (takeId: string): boolean => {
+        const take = sessionTakes.find(item => item.id === takeId);
+        if (take === undefined) {
+            return false;
+        }
+        if (take.version > 0) {
+            const matchedVersion = session.versions.find(item => item.version === take.version);
+            if (matchedVersion !== undefined) {
+                return matchingVersionNumbers.has(matchedVersion.version);
+            }
+        }
+        if (take.sentPrompt === undefined) {
+            return false;
+        }
+        const nextEngine = structuredClone(draft.value.engine);
+        if (take.runwaySource !== undefined) {
+            const rs = take.runwaySource;
+            if (rs.mode !== undefined && engines.some(engine => engine.engineId === rs.mode) === true) {
+                nextEngine.engineId = rs.mode;
+            }
+            if (rs.resolution !== '') {
+                nextEngine.resolution = rs.resolution;
+            }
+            if (rs.ratio !== '') {
+                nextEngine.ratio = rs.ratio;
+            }
+            if (rs.duration > 0) {
+                nextEngine.duration = rs.duration;
+            }
+            nextEngine.generateAudio = rs.hasAudio;
+        }
+        const paragraphs = take.sentPrompt.split('\n').map(line => (line === '' ? [] : [{ type: 'text' as const, text: line }]));
+        const candidate: Composition = {
+            engine: nextEngine,
+            references: take.sentReferences !== undefined && take.sentReferences.length > 0 ? structuredClone(take.sentReferences) : draft.value.references,
+            prompt: { segments: [{ type: 'text', paragraphs }] },
+        };
+        return isCompositionMatchingDraft(candidate);
+    };
+
+    // 現在のフォーム下書きと完全一致する版番号の集合 (復元しても変化しないボタン・選択肢を無効化する)
+    const matchingVersionNumbers = new Set<number>(
+        restorableVersions.filter(ver => isVersionMatchingDraft(ver) === true).map(ver => ver.version),
+    );
+    const isDraftMatchingLatestRestore = latestVersion !== null
+        ? matchingVersionNumbers.has(latestVersion.version)
+        : latestPromptTake !== null && isTakeMatchingDraft(latestPromptTake.id);
 
     const restoreTrigger = (latestVersion !== null || latestPromptTake !== null) ? (
         <div className="flex shrink-0 items-center gap-1">
-            <ButtonGroup size="sm" variant="flat" color={isDraftMatchingLatestVersion === true ? 'default' : 'primary'} className="shrink-0">
-                <Tooltip content={isDraftMatchingLatestVersion === true
-                    ? `現在の下書きは最新版 (v${latestVersion!.version}) と同じ内容です`
+            <ButtonGroup size="sm" variant="flat" color={isDraftMatchingLatestRestore === true ? 'default' : 'primary'} className="shrink-0">
+                <Tooltip content={isDraftMatchingLatestRestore === true
+                    ? (latestVersion !== null ? `現在のフォームは最新版 (v${latestVersion.version}) と同じ内容です` : '現在のフォームは最新テイクと同じ内容です')
                     : 'このセッションで最後に使ったプロンプト・参照・生成設定をフォームへ復元します'}
                 >
-                    <Button
-                        startContent={<Icon icon="solar:restart-linear" width="15" />}
-                        onPress={() => {
-                            if (latestVersion !== null) {
-                                restoreVersion(latestVersion.version);
-                            } else if (latestPromptTake !== null) {
-                                restoreFromTake(latestPromptTake.id);
-                            }
-                        }}
-                    >
-                        {latestVersion !== null ? `設定を復元 (v${latestVersion.version})` : `設定を復元 (${formatTakeName({ number: latestPromptTake!.number })})`}
-                    </Button>
+                    <span className="inline-flex">
+                        <Button
+                            isDisabled={isDraftMatchingLatestRestore === true}
+                            startContent={<Icon icon="solar:restart-linear" width="15" />}
+                            onPress={() => {
+                                if (latestVersion !== null) {
+                                    restoreVersion(latestVersion.version);
+                                } else if (latestPromptTake !== null) {
+                                    restoreFromTake(latestPromptTake.id);
+                                }
+                            }}
+                        >
+                            {latestVersion !== null ? `設定を復元 (v${latestVersion.version})` : `設定を復元 (${formatTakeName({ number: latestPromptTake!.number })})`}
+                        </Button>
+                    </span>
                 </Tooltip>
                 {restorableVersions.length > 1 && (
                     <Dropdown placement="top-start">
@@ -1058,6 +1164,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                         <DropdownMenu
                             aria-label="復元する版を選ぶ"
                             className="max-h-72 max-w-md overflow-y-auto"
+                            disabledKeys={[...matchingVersionNumbers].map(String)}
                             onAction={(key) => {
                                 if (key === 'open-diff') {
                                     diffTargetVersion.value = latestVersion?.version ?? null;
@@ -1077,14 +1184,16 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                                 </DropdownItem>,
                                 ...restorableVersions.map((ver) => {
                                     const takeRange = formatVersionTakeRange(ver.version);
-                                    const expandedText = expandPromptDoc(ver.composition.prompt as PromptDoc, references, blocks);
+                                    const verRefs = ver.composition.references.map(ref => toReferenceItem(ref, data.references, session.referenceAvailability));
+                                    const expandedText = expandPromptDoc(ver.composition.prompt as PromptDoc, verRefs, blocks);
                                     const previewText = summarizePromptBody(expandedText);
                                     const refCount = ver.composition.references.length;
+                                    const isSameAsDraft = matchingVersionNumbers.has(ver.version);
                                     return (
                                         <DropdownItem
                                             key={String(ver.version)}
-                                            description={previewText}
-                                            startContent={<Icon icon="solar:history-linear" width="15" />}
+                                            description={isSameAsDraft === true ? `現在のフォームと一致 · ${previewText}` : previewText}
+                                            startContent={<Icon icon={isSameAsDraft === true ? 'solar:check-circle-linear' : 'solar:history-linear'} width="15" />}
                                         >
                                             {[
                                                 `v${ver.version}`,
@@ -1156,6 +1265,9 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     isSucceeded(result);
                 }}
                 onNotify={(level, text) => void showSnackbar(level, text)}
+                onPreviewReference={(refId) => {
+                    previewRefId.value = refId;
+                }}
             />
             <div className={styles['auto-policy-bar']}>
                 <div className={styles['auto-policy-bar__row']}>
@@ -1322,6 +1434,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 versions={versionDiffEntries}
                 currentDraft={currentDraftDiffEntry}
                 initialTargetVersion={diffTargetVersion.value}
+                matchingVersionNumbers={matchingVersionNumbers}
                 onClose={() => {
                     isVersionDiffOpen.value = false;
                 }}
@@ -1507,6 +1620,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 void showSnackbar('success', `${source !== undefined ? formatTakeName({ number: source.number }) : '下書き'} を ${finalizeQuote.composition.engine.resolution} で本生成します。${queuedMessage(result.result, finalizeQuote.cost.estimatedJpy)}`);
             }}
             onRestorePrompt={restoreFromTake}
+            isTakeMatchingDraft={isTakeMatchingDraft}
             onAssignToVCon={session.kind === 'video' && hasLinkedCuts === true ? assignTakeToVCon : undefined}
             onOpenInMaterials={(takeId) => {
                 const take = sessionTakes.find(item => item.id === takeId);

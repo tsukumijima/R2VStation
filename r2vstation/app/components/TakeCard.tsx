@@ -76,6 +76,8 @@ interface TakeCardProps {
     onRate: (axis: RatingAxis, value: RatingValue) => void;
     onToggleRejected: () => void;
     onRestorePrompt: () => void;
+    /** 現在のフォームの下書きがこのテイクの復元内容と完全一致するか */
+    isMatchingDraft?: boolean;
     /** メニューを開く (対象を省くと、カードで選んでいるテイク) */
     onOpenMenu: (position: ContextMenuPosition, takeId?: string) => void;
     onOpenInMaterials: () => void;
@@ -334,6 +336,7 @@ function TakeCard(props: TakeCardProps) {
                     isPromptOpen.value = !isPromptOpen.value;
                 }}
                 onRestorePrompt={props.onRestorePrompt}
+                isMatchingDraft={props.isMatchingDraft === true}
             />
             {approval !== null
                 ? <ApprovalFooter {...props} approval={approval} />
@@ -491,12 +494,14 @@ function CardPromptRow({
     isPromptOpen,
     onTogglePrompt,
     onRestorePrompt,
+    isMatchingDraft,
 }: {
     take: TakeItem;
     isImage: boolean;
     isPromptOpen: boolean;
     onTogglePrompt: () => void;
     onRestorePrompt: () => void;
+    isMatchingDraft: boolean;
 }) {
     if (take.sentPrompt === null) {
         return (
@@ -518,17 +523,25 @@ function CardPromptRow({
                     <span className="truncate">{firstLine}</span>
                     <Icon icon={isPromptOpen === true ? 'solar:alt-arrow-up-linear' : 'solar:alt-arrow-down-linear'} width="14" className="shrink-0" />
                 </button>
-                <Tooltip content={take.version > 0 ? `プロンプト・参照・生成設定を v${take.version} からフォームへ復元します` : 'このテイクのプロンプトと設定をフォームへ復元します'}>
-                    <Button
-                        size="sm"
-                        variant="flat"
-                        color="primary"
-                        className={styles['card-header__restore']}
-                        startContent={<Icon icon="solar:history-linear" width="16" />}
-                        onPress={onRestorePrompt}
-                    >
-                        プロンプト・設定を復元
-                    </Button>
+                <Tooltip content={isMatchingDraft === true
+                    ? '現在のフォームの内容と一致しています'
+                    : take.version > 0
+                        ? `プロンプト・参照・生成設定を v${take.version} からフォームへ復元します`
+                        : 'このテイクのプロンプトと設定をフォームへ復元します'}
+                >
+                    <span className="inline-flex shrink-0">
+                        <Button
+                            size="sm"
+                            variant="flat"
+                            color={isMatchingDraft === true ? 'default' : 'primary'}
+                            isDisabled={isMatchingDraft === true}
+                            className={styles['card-header__restore']}
+                            startContent={<Icon icon="solar:history-linear" width="16" />}
+                            onPress={onRestorePrompt}
+                        >
+                            プロンプト・設定を復元
+                        </Button>
+                    </span>
                 </Tooltip>
             </div>
             {isPromptOpen === true && (

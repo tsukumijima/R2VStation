@@ -78,6 +78,11 @@
     --color-danger: 235 87 96;
     --color-danger-light: 255 170 176;
     --color-playhead: 255 93 108;
+    // スナックバー共通色 (他プロジェクトと統一するためテーマ変更の影響を受けない固定色)
+    --snackbar-success: 76 175 80;
+    --snackbar-warning: 251 140 0;
+    --snackbar-error: 255 82 82;
+    --snackbar-info: 33 150 243;
     // 背景の階調 (ステージ暗部 → 最背面 → ポップオーバー → 標準 → 浮き上がり → ホバー)
     --background-deep: 13 11 11;
     --background-dark: 23 20 19;

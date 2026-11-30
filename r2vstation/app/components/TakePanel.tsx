@@ -107,6 +107,8 @@ interface TakePanelProps {
     onFinalize: (takeId: string, resolution: string) => void | Promise<void>;
     /** セッションのプロンプトと参照を、このテイクを送ったときの版に戻す */
     onRestorePrompt: (takeId: string) => void;
+    /** このテイクを復元しても現在のフォーム内容と一致するか */
+    isTakeMatchingDraft?: (takeId: string) => boolean;
     onOpenInMaterials: (takeId: string) => void;
     /** ページ遷移なしでクイック素材加工モーダルを開く */
     onQuickMaterial?: (takeId: string, seconds: number) => void;
@@ -715,9 +717,9 @@ export function TakePanel(props: TakePanelProps) {
             },
             {
                 key: 'restore',
-                label: `プロンプトを v${take.version} に戻す`,
+                label: take.version > 0 ? `プロンプトを v${take.version} に戻す` : 'プロンプト・設定を復元',
                 icon: 'solar:history-linear',
-                isDisabled: take.sentPrompt === null,
+                isDisabled: take.sentPrompt === null || propsRef.current.isTakeMatchingDraft?.(take.takeId) === true,
                 onAction: () => propsRef.current.onRestorePrompt(take.takeId),
             },
             ...(propsRef.current.onAssignToVCon !== undefined && kind === 'video' ? [{
@@ -925,6 +927,7 @@ export function TakePanel(props: TakePanelProps) {
                         onRate={(axis, value) => rate(focusTake.takeId, axis, value)}
                         onToggleRejected={() => toggleRejected(focusTake.takeId)}
                         onRestorePrompt={() => propsRef.current.onRestorePrompt(focusTake.takeId)}
+                        isMatchingDraft={propsRef.current.isTakeMatchingDraft?.(focusTake.takeId) === true}
                         onOpenMenu={(position, takeId) => {
                             menu.value = { takeId: takeId ?? focusTake.takeId, position };
                         }}

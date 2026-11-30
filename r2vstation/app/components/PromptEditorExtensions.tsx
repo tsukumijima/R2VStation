@@ -56,6 +56,8 @@ export interface PromptEditorContext {
     suggestion: Signal<ReferenceSuggestionState | null>;
     /** 定型文ブロックの元を編集する面を開く */
     openBlockSource: (blockId: string) => void;
+    /** 参照チップのクリック・タップで参照の拡大プレビュー (ライトボックス) を開く */
+    previewReference?: (refId: string) => void;
     /** 利用者へ結果を知らせる (スナックバー) */
     notify: (level: 'success' | 'warning' | 'error' | 'info', text: string) => void;
 }
@@ -422,6 +424,8 @@ function ReferenceChipView({ node, extension, selected }: NodeViewProps) {
     };
 
     const longPressHandlers = useLongPress(openPreview);
+    const pointerOriginRef = useRef<{ x: number; y: number } | null>(null);
+    const canOpenLightbox = isMissing === false && reference !== null && reference.isMissing !== true && context.previewReference !== undefined;
 
     // 長押しで開いたプレビューは、画面のどこかに触れたら閉じる
     useSignalEffect(() => {
@@ -450,8 +454,12 @@ function ReferenceChipView({ node, extension, selected }: NodeViewProps) {
         <NodeViewWrapper as="span" className={styles['reference-chip-wrapper']}>
             <span
                 ref={chipRef}
+                role={canOpenLightbox === true ? 'button' : undefined}
+                tabIndex={canOpenLightbox === true ? 0 : undefined}
+                aria-label={canOpenLightbox === true ? `${label} を拡大表示` : undefined}
                 className={[
                     styles['reference-chip'],
+                    canOpenLightbox === true ? styles['reference-chip--interactive'] : '',
                     selected === true ? styles['reference-chip--selected'] : '',
                     isMissing === true ? styles['reference-chip--missing'] : '',
                 ].join(' ')}
@@ -464,14 +472,46 @@ function ReferenceChipView({ node, extension, selected }: NodeViewProps) {
                 }}
                 onPointerLeave={(event) => {
                     longPressHandlers.onPointerLeave();
+                    pointerOriginRef.current = null;
                     if (event.pointerType === 'mouse') {
                         closePreview();
                     }
                 }}
-                onPointerDown={longPressHandlers.onPointerDown}
+                onPointerDown={(event) => {
+                    pointerOriginRef.current = { x: event.clientX, y: event.clientY };
+                    longPressHandlers.onPointerDown(event);
+                }}
                 onPointerMove={longPressHandlers.onPointerMove}
-                onPointerUp={longPressHandlers.onPointerUp}
-                onPointerCancel={longPressHandlers.onPointerCancel}
+                onPointerUp={(event) => {
+                    const origin = pointerOriginRef.current;
+                    pointerOriginRef.current = null;
+                    const wasPreviewOpen = previewRect.value !== null;
+                    longPressHandlers.onPointerUp();
+                    // 長押しプレビューを開いておらず指移動も小さい通常クリック・タップなら、そのままライトボックスで拡大する
+                    if (canOpenLightbox === true && wasPreviewOpen === false && origin !== null && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) < 8 && event.button <= 0) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        closePreview();
+                        context.previewReference?.(reference.refId);
+                    }
+                }}
+                onPointerCancel={() => {
+                    pointerOriginRef.current = null;
+                    longPressHandlers.onPointerCancel();
+                }}
+                onMouseDown={(event) => {
+                    // クリック拡大時にエディタのフォーカス移動やスマホキーボード起動を抑える
+                    if (canOpenLightbox === true && event.button === 0) {
+                        event.preventDefault();
+                    }
+                }}
+                onKeyDown={(event) => {
+                    if (canOpenLightbox === true && (event.key === 'Enter' || event.key === ' ')) {
+                        event.preventDefault();
+                        closePreview();
+                        context.previewReference?.(reference.refId);
+                    }
+                }}
             >
                 <ChipThumbnail reference={reference} isMissing={isMissing} />
                 <span>{label}</span>
@@ -807,7 +847,13 @@ function PromptBlockView({ node, extension, editor, getPos, deleteNode, updateAt
                                     >
                                         やめる
                                     </Button>
-                                    <Button size="sm" color="primary" startContent={<Icon icon="solar:check-circle-linear" width="16" />} onPress={commitEditing}>
+                                    <Button
+                                        size="sm"
+                                        color="primary"
+                                        isDisabled={draftText.value === paragraphToEditableText(paragraph, context)}
+                                        startContent={<Icon icon="solar:check-circle-linear" width="16" />}
+                                        onPress={commitEditing}
+                                    >
                                         このプロンプトだけ書き換える
                                     </Button>
                                 </div>
@@ -852,9 +898,32 @@ function PromptBlockView({ node, extension, editor, getPos, deleteNode, updateAt
  */
 function BlockReferenceChip({ inline, context }: { inline: Extract<BlockInline, { type: 'ref' }>; context: PromptEditorContext }) {
     const { label, reference, isMissing } = describeChip({ refId: null, identity: inline.identity, path: inline.path }, context);
+    const canOpenLightbox = isMissing === false && reference !== null && reference.isMissing !== true && context.previewReference !== undefined;
     return (
         <Tooltip delay={250} closeDelay={0} placement="top" content={<ChipPreview reference={reference} label={label} isMissing={isMissing} />}>
-            <span className={[styles['reference-chip'], isMissing === true ? styles['reference-chip--missing'] : ''].join(' ')}>
+            <span
+                role={canOpenLightbox === true ? 'button' : undefined}
+                tabIndex={canOpenLightbox === true ? 0 : undefined}
+                aria-label={canOpenLightbox === true ? `${label} を拡大表示` : undefined}
+                className={[
+                    styles['reference-chip'],
+                    canOpenLightbox === true ? styles['reference-chip--interactive'] : '',
+                    isMissing === true ? styles['reference-chip--missing'] : '',
+                ].join(' ')}
+                onClick={(event) => {
+                    if (canOpenLightbox === true) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        context.previewReference?.(reference.refId);
+                    }
+                }}
+                onKeyDown={(event) => {
+                    if (canOpenLightbox === true && (event.key === 'Enter' || event.key === ' ')) {
+                        event.preventDefault();
+                        context.previewReference?.(reference.refId);
+                    }
+                }}
+            >
                 <ChipThumbnail reference={reference} isMissing={isMissing} />
                 <span>{label}</span>
             </span>

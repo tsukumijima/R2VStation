@@ -20,7 +20,7 @@
         bottom: auto;
         left: auto;
         right: 16px;
-        max-width: 480px;
+        max-width: 520px;
         padding: 0;
     }
 }
@@ -41,6 +41,8 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    row-gap: 2px;
+    column-gap: 4px;
     position: relative;
     margin: 8px;
     margin-top: 0px;
@@ -52,10 +54,11 @@
     @media (max-width: 599px) {
         width: 100%;
     }
-    padding: 0;
+    padding: 6px 8px;
     background: rgb(var(--background-light));
+    color: rgb(var(--text-normal));
     border-radius: 8px;
-    box-shadow: 0px 1px 4px rgba(0, 0, 0, 0.3);
+    box-shadow: 0px 1px 4px rgb(0 0 0 / 0.3);
     opacity: 0;
     visibility: hidden;
     transition-duration: 0.2s;
@@ -82,36 +85,34 @@
     }
 
     &--success {
-        background: rgb(var(--color-success));
-        color: rgb(var(--background-deep));
+        background: rgb(var(--snackbar-success));
     }
 
     &--warning {
-        background: rgb(var(--color-warning));
-        color: rgb(var(--background-deep));
+        background: rgb(var(--snackbar-warning));
     }
 
     &--error {
-        background: rgb(var(--color-danger));
+        background: rgb(var(--snackbar-error));
     }
 
     &--info {
-        background: rgb(var(--color-primary));
+        background: rgb(var(--snackbar-info));
     }
 
     &__content {
         display: flex;
         align-items: center;
         // 本文の読める幅を先に確保し、ボタンのまとまりが入りきらないときはまとまりを下の段へ回す
-        flex: 1 1 240px;
+        flex: 1 1 220px;
         min-width: 0;
-        padding: 14px 16px;
+        padding: 6px 8px;
         margin-right: auto;
         font-size: 0.875rem;
         font-weight: 400;
         text-align: initial;
         letter-spacing: 0.0178571429em;
-        line-height: 1.25rem;
+        line-height: 1.35;
     }
 
     &__icon {
@@ -132,20 +133,22 @@
         word-break: break-word; /* 長いテキストを折り返す */
     }
 
-    // ボタンのまとまり (その場で選べる操作と閉じる)。本文の右に置き、幅が足りなければまとまりごと下の段の右端へ回る
-    &__buttons {
+    // 操作ボタンと閉じるボタンを size="sm" で本文の右または直下へ詰めて並べる
+    &__actions {
         display: flex;
         align-items: center;
+        align-self: center;
         flex-shrink: 0;
-        gap: 2px;
+        gap: 4px;
         margin-left: auto;
-        padding: 4px 8px 4px 0;
     }
 
-    &__button {
+    &__action {
+        display: flex;
+        align-items: center;
         flex-shrink: 0; /* ボタンがつぶれないようにする */
         min-width: 0;
-        padding: 0 12px;
+        padding: 0 10px;
         color: inherit;
     }
 }

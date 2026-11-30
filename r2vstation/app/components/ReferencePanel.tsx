@@ -76,6 +76,10 @@ interface ReferencePanelProps {
     onRemove: (refId: string) => void;
     /** 素材ツールで開く */
     onOpenInMaterials: (refId: string) => void;
+    /** 外部 (プロンプト内の参照チップ等) からライトボックスを開く対象 refId */
+    previewRefId?: string | null;
+    /** ライトボックスの表示対象が変わった (閉じた・前後へ移動した) ときに通知する */
+    onPreviewRefIdChange?: (refId: string | null) => void;
 }
 
 
@@ -97,19 +101,37 @@ export function ReferencePanel({
     onToggleIncludeAudio,
     onRemove,
     onOpenInMaterials,
+    previewRefId,
+    onPreviewRefIdChange,
 }: ReferencePanelProps) {
     // 並べ替えを落とした瞬間に新しい並びを見せるため、props の並びを手元に写して先に動かす
     const orderedReferences = useSignal(references);
     const menu = useSignal<{ refId: string; position: ContextMenuPosition } | null>(null);
     const descriptionTarget = useSignal<ReferenceItem | null>(null);
     const descriptionDraft = useSignal('');
-    const lightboxRefId = useSignal<string | null>(null);
+    const lightboxRefId = useSignal<string | null>(previewRefId ?? null);
     const isDropTarget = useSignal(false);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+    /**
+     * ライトボックスの表示対象を更新し、親へも通知する
+     *
+     * @param refId 開く参照 ID (閉じるときは null)
+     */
+    const setLightboxRef = (refId: string | null) => {
+        lightboxRefId.value = refId;
+        onPreviewRefIdChange?.(refId);
+    };
 
     useEffect(() => {
         orderedReferences.value = references;
     }, [references, orderedReferences]);
+
+    useEffect(() => {
+        if (previewRefId !== undefined && previewRefId !== lightboxRefId.peek()) {
+            lightboxRefId.value = previewRefId;
+        }
+    }, [previewRefId, lightboxRefId]);
 
     const labels = useComputed(() => computeReferenceLabels(orderedReferences.value));
     const problems = getReferenceLimitProblems(references, limits);
@@ -177,12 +199,12 @@ export function ReferencePanel({
     // ライトボックス表示中は左右キーで前後の参照へ切り替えられるようにする
     const isLightboxOpen = lightboxReference !== undefined;
     const lightboxNavRef = useRef({
-        goPrev: () => { if (prevLightboxRef !== null) lightboxRefId.value = prevLightboxRef.refId; },
-        goNext: () => { if (nextLightboxRef !== null) lightboxRefId.value = nextLightboxRef.refId; },
+        goPrev: () => { if (prevLightboxRef !== null) setLightboxRef(prevLightboxRef.refId); },
+        goNext: () => { if (nextLightboxRef !== null) setLightboxRef(nextLightboxRef.refId); },
     });
     lightboxNavRef.current = {
-        goPrev: () => { if (prevLightboxRef !== null) lightboxRefId.value = prevLightboxRef.refId; },
-        goNext: () => { if (nextLightboxRef !== null) lightboxRefId.value = nextLightboxRef.refId; },
+        goPrev: () => { if (prevLightboxRef !== null) setLightboxRef(prevLightboxRef.refId); },
+        goNext: () => { if (nextLightboxRef !== null) setLightboxRef(nextLightboxRef.refId); },
     };
     useEffect(() => {
         if (isLightboxOpen === false) {
@@ -285,7 +307,7 @@ export function ReferencePanel({
                                     label={labels.value.get(reference.refId) ?? ''}
                                     onPreview={() => {
                                         if (reference.isMissing !== true) {
-                                            lightboxRefId.value = reference.refId;
+                                            setLightboxRef(reference.refId);
                                         }
                                     }}
                                     onToggleIncludeAudio={onToggleIncludeAudio !== undefined
@@ -344,7 +366,7 @@ export function ReferencePanel({
                         label: menuReference.kind === 'image' ? '拡大して見る' : 'その場で再生して確認',
                         icon: menuReference.kind === 'image' ? 'solar:magnifer-zoom-in-linear' : 'solar:play-circle-linear',
                         onAction: () => {
-                            lightboxRefId.value = menuReference.refId;
+                            setLightboxRef(menuReference.refId);
                         },
                     }] : []),
                     { key: 'insert', label: 'プロンプトに挿入', icon: 'solar:arrow-to-down-left-linear', onAction: () => onInsertIntoPrompt(menuReference.refId) },
@@ -401,7 +423,7 @@ export function ReferencePanel({
                 isOpen={lightboxReference !== undefined}
                 onOpenChange={(isOpen) => {
                     if (isOpen === false) {
-                        lightboxRefId.value = null;
+                        setLightboxRef(null);
                     }
                 }}
                 size="4xl"
@@ -460,7 +482,7 @@ export function ReferencePanel({
                                                     isDisabled={prevLightboxRef === null}
                                                     aria-label="前の参照"
                                                     onPress={() => {
-                                                        if (prevLightboxRef !== null) lightboxRefId.value = prevLightboxRef.refId;
+                                                        if (prevLightboxRef !== null) setLightboxRef(prevLightboxRef.refId);
                                                     }}
                                                 >
                                                     <Icon icon="solar:alt-arrow-left-linear" width="16" />
@@ -477,7 +499,7 @@ export function ReferencePanel({
                                                     isDisabled={nextLightboxRef === null}
                                                     aria-label="次の参照"
                                                     onPress={() => {
-                                                        if (nextLightboxRef !== null) lightboxRefId.value = nextLightboxRef.refId;
+                                                        if (nextLightboxRef !== null) setLightboxRef(nextLightboxRef.refId);
                                                     }}
                                                 >
                                                     <Icon icon="solar:alt-arrow-right-linear" width="16" />
@@ -495,7 +517,7 @@ export function ReferencePanel({
                                         startContent={<Icon icon="solar:arrow-to-down-left-linear" width="16" />}
                                         onPress={() => {
                                             onInsertIntoPrompt(lightboxReference.refId);
-                                            lightboxRefId.value = null;
+                                            setLightboxRef(null);
                                         }}
                                     >
                                         プロンプトに挿入
@@ -506,7 +528,7 @@ export function ReferencePanel({
                                         startContent={<Icon icon="solar:gallery-wide-linear" width="16" />}
                                         onPress={() => {
                                             const id = lightboxReference.refId;
-                                            lightboxRefId.value = null;
+                                            setLightboxRef(null);
                                             onOpenInMaterials(id);
                                         }}
                                     >

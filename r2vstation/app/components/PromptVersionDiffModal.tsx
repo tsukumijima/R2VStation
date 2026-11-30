@@ -54,6 +54,8 @@ interface PromptVersionDiffModalProps {
     currentDraft?: PromptVersionEntry | null;
     /** 開いたときに最初に選択する版番号 (未指定なら最新版) */
     initialTargetVersion?: number | null;
+    /** 現在のフォーム下書きと完全一致する版番号の集合 (復元しても変化しない版を無効化する) */
+    matchingVersionNumbers?: ReadonlySet<number>;
     onClose: () => void;
     onRestoreVersion: (versionNumber: number) => void;
 }
@@ -133,6 +135,7 @@ export function PromptVersionDiffModal({
     versions,
     currentDraft = null,
     initialTargetVersion = null,
+    matchingVersionNumbers,
     onClose,
     onRestoreVersion,
 }: PromptVersionDiffModalProps) {
@@ -618,18 +621,27 @@ export function PromptVersionDiffModal({
                                 閉じる
                             </Button>
                         )}
-                        {selectedEntry !== null && selectedEntry.version > 0 && (
-                            <Button
-                                color="primary"
-                                startContent={<Icon icon="solar:restart-linear" width={16} />}
-                                onPress={() => {
-                                    onRestoreVersion(selectedEntry.version);
-                                    onClose();
-                                }}
-                            >
-                                {`v${selectedEntry.version} のプロンプトと設定を復元`}
-                            </Button>
-                        )}
+                        {selectedEntry !== null && selectedEntry.version > 0 && (() => {
+                            const isSelectedMatchingDraft = matchingVersionNumbers?.has(selectedEntry.version) === true;
+                            return (
+                                <Tooltip content={isSelectedMatchingDraft === true ? '現在のフォームの内容と一致しています' : `v${selectedEntry.version} のプロンプト・参照・生成設定をフォームへ復元します`}>
+                                    <span className="inline-flex shrink-0">
+                                        <Button
+                                            color={isSelectedMatchingDraft === true ? 'default' : 'primary'}
+                                            variant={isSelectedMatchingDraft === true ? 'flat' : 'solid'}
+                                            isDisabled={isSelectedMatchingDraft === true}
+                                            startContent={<Icon icon="solar:restart-linear" width={16} />}
+                                            onPress={() => {
+                                                onRestoreVersion(selectedEntry.version);
+                                                onClose();
+                                            }}
+                                        >
+                                            {`v${selectedEntry.version} のプロンプトと設定を復元`}
+                                        </Button>
+                                    </span>
+                                </Tooltip>
+                            );
+                        })()}
                     </div>
                 </ModalFooter>
             </ModalContent>

@@ -61,6 +61,8 @@ interface PromptEditorProps {
     onUpdateBlock: (blockId: string, block: { name: string; content: { paragraphs: BlockInline[][] } }) => void;
     /** 利用者へ結果を知らせる (スナックバー) */
     onNotify: (level: 'success' | 'warning' | 'error' | 'info', text: string) => void;
+    /** 参照チップのクリック・タップで参照の拡大プレビューを開く */
+    onPreviewReference?: (refId: string) => void;
     /** 参照欄からの挿入などに使う操作の口 */
     editorHandleRef?: Ref<PromptEditorHandle>;
     /** フッターの「定型文を挿入」の隣に並べる追加操作 (履歴復元など) */
@@ -85,6 +87,7 @@ export function PromptEditor({
     onCreateBlock,
     onUpdateBlock,
     onNotify,
+    onPreviewReference,
     editorHandleRef,
     footerActions,
 }: PromptEditorProps) {
@@ -101,13 +104,13 @@ export function PromptEditor({
     const doc = useSignal<PromptDoc>(value);
 
     // 最新の props の関数をノードの描画から呼べるように持つ
-    const callbacksRef = useRef({ onChange, onNotify });
+    const callbacksRef = useRef({ onChange, onNotify, onPreviewReference });
     // 自分が通知した値と同じ値が戻ってきたときは、文書を置き換えない (カーソルを保つ)
     const lastEmittedRef = useRef(JSON.stringify(value));
 
     useEffect(() => {
-        callbacksRef.current = { onChange, onNotify };
-    }, [onChange, onNotify]);
+        callbacksRef.current = { onChange, onNotify, onPreviewReference };
+    }, [onChange, onNotify, onPreviewReference]);
     useEffect(() => {
         referencesSignal.value = references;
     }, [references, referencesSignal]);
@@ -126,6 +129,7 @@ export function PromptEditor({
             openBlockSource: (blockId) => {
                 editingBlockId.value = blockId;
             },
+            previewReference: onPreviewReference !== undefined ? (refId) => callbacksRef.current.onPreviewReference?.(refId) : undefined,
             notify: (level, text) => callbacksRef.current.onNotify(level, text),
         };
     }

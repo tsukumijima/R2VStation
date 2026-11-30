@@ -88,7 +88,7 @@ const PROVIDER_SPECS: ProviderSpec[] = [
     {
         key: 'openai',
         title: 'OpenAI',
-        subtitle: 'GPT Image 2.5 Flare / Sunburst',
+        subtitle: 'GPT Image 2.6 Flare / Sunburst',
         icon: 'solar:gallery-linear',
         apiKeyLabel: 'API キー',
         apiKeyPlaceholder: 'sk-...',
