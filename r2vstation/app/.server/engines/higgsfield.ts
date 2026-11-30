@@ -1,0 +1,365 @@
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, rm, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+import { z } from 'zod';
+
+import { TransientPollError } from '~/.server/engines/adapter';
+import { capabilities } from '~/.server/engines/capabilities';
+import { SubmissionUnknownError } from '~/.server/engines/modelark';
+import { estimateCost } from '~/.server/engines/pricing';
+import { formatReference } from '~/.server/engines/prompt';
+import { readJSON, serialize, writeJSON } from '~/.server/fs';
+import { transfer } from '~/.server/transfer';
+
+import type { Config } from '~/.server/config';
+import type { EngineAdapter, PollResult, PreparedReference } from '~/.server/engines/adapter';
+import type { Take } from '~/.server/schema';
+
+const uploadUrlSchema = z.object({
+    public_url: z.string().url(),
+    upload_url: z.string().url(),
+    upload_headers: z.record(z.string(), z.string()).default({}),
+});
+const submissionSchema = z.object({
+    request_id: z.string().min(1),
+});
+const statusSchema = z.object({
+    status: z.enum(['queued', 'in_progress', 'completed', 'failed', 'nsfw', 'canceled']),
+    error: z.string().nullish(),
+    video: z.object({ url: z.string().url() }).nullish(),
+});
+const errorDetailSchema = z.object({
+    detail: z.string().min(1),
+});
+const pendingSubmissionSchema = z.object({
+    endpoint: z.string().min(1),
+    idempotencyKey: z.string().min(1),
+    body: z.record(z.string(), z.unknown()),
+});
+
+/** Higgsfield API を呼ぶ (MAGI-2 の R2V・I2V・T2V に対応)。接続先は設定の baseUrl で決まる。 */
+export class HiggsfieldAdapter implements EngineAdapter {
+    readonly id = 'higgsfield';
+    readonly capabilities = capabilities;
+    readonly estimate = estimateCost;
+    readonly formatReference = formatReference;
+    private readonly jobsDirectory: string;
+
+    /**
+     * @param config Higgsfield の接続設定 (設定画面からの変更がインプレースで反映される)
+     * @param dataDirectory 受付不明時の再照合用ジョブファイルを置く保存先
+     */
+    constructor(private readonly config: Config['higgsfield'], dataDirectory = path.resolve('data')) {
+        this.jobsDirectory = path.join(dataDirectory, 'higgsfield', 'jobs');
+    }
+
+    /** ローカルの参照ファイルを presigned URL 経由でストリームアップロードし、公開 HTTPS URL を返す。
+     * @param filePath アップロードするローカルファイルのパス
+     * @param contentType ファイルの MIME タイプ
+     * @param signal 終了通知
+     * @returns モデル入力に渡せる public_url
+     */
+    async uploadFile(filePath: string, contentType: string, signal: AbortSignal): Promise<string> {
+        this.assertApiKey();
+        const issued = await this.request('/files/generate-upload-url', {
+            method: 'POST',
+            body: JSON.stringify({ content_type: contentType }),
+            signal,
+        }, uploadUrlSchema, 30000, 'other');
+        const info = await stat(filePath);
+        signal.throwIfAborted();
+        // 毎秒128KiBのアップロード時間に応答待ち30秒を加え、最大200MBの動画でも途中で切れない待ち時間を確保する
+        const timeoutMs = 30000 + Math.ceil(info.size / (128 * 1024)) * 1000;
+        const stream = createReadStream(filePath);
+        let response: Response;
+        try {
+            // presigned URL には Higgsfield の認証ヘッダーを送らず、応答の upload_headers だけを送る
+            response = await fetch(issued.upload_url, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': contentType,
+                    'Content-Length': String(info.size),
+                    ...issued.upload_headers,
+                },
+                body: Readable.toWeb(stream) as unknown as BodyInit,
+                duplex: 'half',
+                signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+            } as RequestInit);
+        } catch (error) {
+            stream.destroy();
+            throw new Error('Higgsfield への参照ファイルのアップロードに失敗しました。通信環境を確認して再試行してください。', { cause: error });
+        }
+        if (!response.ok) throw new Error(`Higgsfield への参照ファイルのアップロードが拒否されました (${response.status}): ${await response.text()}`);
+        return issued.public_url;
+    }
+
+    /** 承認済みの入力を Higgsfield の MAGI-2 エンドポイントへ投入する。
+     * 送信前に Idempotency-Key と本文を保存し、受付応答を失った場合も二重課金せず request_id を回収できるようにする。
+     * @param take 固定した入力
+     * @param references 一時アップロード済みの公開 HTTPS URL の参照
+     * @param draftTaskID 下書きのタスク ID (MAGI-2 は未対応)
+     * @param signal 終了通知
+     * @returns 再起動後も状態確認に使える request_id
+     */
+    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal): Promise<{ engineJobId: string }> {
+        this.assertApiKey();
+        const engine = take.engine;
+        if (!engine || engine.engineId !== this.id) throw new Error('Higgsfield のエンジン設定がありません。');
+        const ability = capabilities(engine);
+        if (engine.draft || draftTaskID) throw new Error('Higgsfield (MAGI-2) は下書きの生成に対応していません。');
+        const isText = engine.model === 'sand/magi-2/text-to-video';
+        const isImage = engine.model === 'sand/magi-2/image-to-video';
+        const isReference = engine.model === 'sand/magi-2/reference-to-video';
+        const images = references.filter((reference) => reference.kind === 'image').map((reference) => reference.url);
+        const videos = references.filter((reference) => reference.kind === 'video').map((reference) => reference.url);
+        const audios = references.filter((reference) => reference.kind === 'audio').map((reference) => reference.url);
+        if (references.length > ability.referenceLimits.total || images.length > ability.referenceLimits.image || videos.length > ability.referenceLimits.video || audios.length > ability.referenceLimits.audio) {
+            throw new Error('このモデルの参照の上限を超えています。参照を減らしてください。');
+        }
+        if (isImage && (images.length < 1 || images.length > 2 || videos.length > 0 || audios.length > 0)) {
+            throw new Error('MAGI-2 I2V は開始フレーム用の参照画像を1枚選んでください (2枚目は終了フレームとして使われます)。');
+        }
+        if (isReference && references.length === 0) {
+            throw new Error('MAGI-2 R2V は参照を1件以上選んでください。参照なしで生成する場合は T2V を選んでください。');
+        }
+        const prompt = (take.sentPrompt ?? '').trim();
+        if (isText && prompt.length === 0) throw new Error('MAGI-2 T2V ではプロンプトを入力してください。');
+        // 公式 JSON スキーマは additionalProperties: false のため、該当モードの必須・有効な項目だけを送る
+        const body: Record<string, unknown> = {
+            duration: engine.duration,
+            resolution: engine.resolution,
+            aspect_ratio: engine.ratio,
+            generate_audio: engine.generateAudio,
+        };
+        // prompt は minLength: 1 かつ空白のみ不可のため、空文字ならキーごと省く
+        if (prompt.length > 0) body.prompt = take.sentPrompt;
+        if (isImage) {
+            body.image_url = images[0];
+            if (images[1]) body.end_image_url = images[1];
+        } else if (isReference) {
+            if (images.length > 0) body.image_urls = images;
+            if (videos.length > 0) body.video_urls = videos;
+            if (audios.length > 0) body.audio_urls = audios;
+        }
+        const endpoint = '/' + engine.model;
+        const jobPath = this.jobFilePath(take.id);
+        await serialize(jobPath, async () => {
+            await mkdir(this.jobsDirectory, { recursive: true });
+            await writeJSON(jobPath, pendingSubmissionSchema, { endpoint, idempotencyKey: take.id, body });
+        });
+        try {
+            const result = await this.request(endpoint, {
+                method: 'POST',
+                headers: { 'Idempotency-Key': take.id },
+                body: JSON.stringify(body),
+                signal,
+            }, submissionSchema, 30000, 'submit');
+            await this.removeJobFile(take.id);
+            return { engineJobId: result.request_id };
+        } catch (error) {
+            // 受付不明以外 (4xx 拒否や 429 キュー満杯など未受付確定) のときは再照合用ファイルを掃除する
+            if (!(error instanceof SubmissionUnknownError)) await this.removeJobFile(take.id);
+            throw error;
+        }
+    }
+
+    /** 受付応答を失ったテイクについて、保存済みの同じ Idempotency-Key と本文で再送し元の request_id を回収する。
+     * @param takeID テイク ID
+     * @param signal 終了通知
+     * @returns 回収できた request_id。一時障害でまだ確認できないときは undefined
+     */
+    async recoverSubmission(takeID: string, signal: AbortSignal): Promise<{ engineJobId: string } | undefined> {
+        this.assertApiKey();
+        const jobPath = this.jobFilePath(takeID);
+        let saved: z.infer<typeof pendingSubmissionSchema>;
+        try {
+            saved = await readJSON(jobPath, pendingSubmissionSchema);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                throw new Error('受付結果の再照合に必要な送信記録がありません。Higgsfield コンソールの履歴を確認してください。');
+            }
+            throw error;
+        }
+        try {
+            const result = await this.request(saved.endpoint, {
+                method: 'POST',
+                headers: { 'Idempotency-Key': saved.idempotencyKey },
+                body: JSON.stringify(saved.body),
+                signal,
+            }, submissionSchema, 30000, 'submit');
+            await this.removeJobFile(takeID);
+            return { engineJobId: result.request_id };
+        } catch (error) {
+            // 通信切断・5xx・429 の間は記録を残して次回間隔で再照合する
+            if (error instanceof SubmissionUnknownError || error instanceof TransientPollError) return undefined;
+            // 4xx の確定拒否では再照合できないため記録を消して失敗へ進める
+            await this.removeJobFile(takeID);
+            throw error;
+        }
+    }
+
+    /** 生成リクエストの状態を確認し、完了したら動画 URL を返す。
+     * @param engineJobId 保存した request_id
+     * @param signal 終了通知
+     * @returns 正規化した状態と結果
+     */
+    async poll(engineJobId: string, signal: AbortSignal): Promise<PollResult> {
+        const task = await this.request(`/requests/${encodeURIComponent(engineJobId)}/status`, { signal }, statusSchema, 30000, 'poll');
+        if (task.status === 'queued') return { status: 'queued' };
+        if (task.status === 'in_progress') return { status: 'running' };
+        if (task.status === 'failed') return { status: 'failed', error: task.error ?? 'Higgsfield で生成に失敗しました。' };
+        if (task.status === 'nsfw') return { status: 'failed', error: 'Higgsfield のコンテンツ審査により生成が拒否されました (NSFW)。課金は返金されます。' };
+        if (task.status === 'canceled') return { status: 'failed', error: 'Higgsfield 側で生成がキャンセルされました。' };
+        if (!task.video?.url) return { status: 'failed', error: '完了したタスクに動画の URL が含まれていません。' };
+        return { status: 'succeeded', videoUrl: task.video.url };
+    }
+
+    /** 結果の動画を未作成の一時ファイルへストリーム保存する。一時的な通信障害は再試行対象として送出する。
+     * @param url 結果の URL
+     * @param destination 未作成の保存先
+     * @param signal 終了通知
+     */
+    async download(url: string, destination: string, signal: AbortSignal): Promise<void> {
+        let response: Response;
+        try {
+            response = await transfer(url, { signal });
+        } catch (error) {
+            if (signal.aborted) throw error;
+            throw new TransientPollError('動画の取得中に通信が途切れました。しばらく待って再試行します。', { cause: error });
+        }
+        if (response.status >= 500 || response.status === 429) {
+            const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
+            await response.body?.cancel().catch(() => undefined);
+            throw new TransientPollError(`動画の取得が一時的に失敗しました (${response.status})。しばらく待って再試行します。`, { retryAfterMs });
+        }
+        if (!response.ok || !response.body) throw new Error(`動画の取得に失敗しました (${response.status})。`);
+        try {
+            await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), createWriteStream(destination, { flags: 'wx' }), { signal });
+        } catch (error) {
+            if (signal.aborted) throw error;
+            throw new TransientPollError('動画のダウンロードが途中で中断されました。URL を取り直して再試行します。', { cause: error });
+        }
+    }
+
+    /** API キーが設定されているか確認し、未設定なら設定画面へ案内する。 */
+    private assertApiKey(): void {
+        if (this.config.apiKey.trim() === '') {
+            throw new Error('Higgsfield の API キーが設定されていません。設定画面から API キー (KEY_ID:KEY_SECRET) を入力してください。');
+        }
+    }
+
+    /** テイクごとの送信記録ファイルのパスを返す。
+     * @param takeID テイク ID
+     * @returns ジョブファイルの絶対パス
+     */
+    private jobFilePath(takeID: string): string {
+        return path.join(this.jobsDirectory, `${takeID}.json`);
+    }
+
+    /** 不要になった送信記録ファイルを削除する。
+     * @param takeID テイク ID
+     */
+    private async removeJobFile(takeID: string): Promise<void> {
+        const jobPath = this.jobFilePath(takeID);
+        await serialize(jobPath, async () => {
+            await rm(jobPath, { force: true });
+        });
+    }
+
+    /** Higgsfield API の応答を検証し、受付不明と再試行できる通信障害を区別する。
+     * @param suffix API のパス
+     * @param init リクエストの設定
+     * @param schema 応答の Zod スキーマ
+     * @param timeoutMs 応答を待つ時間
+     * @param kind リクエスト種別 (生成投入 / 状態確認 / その他)
+     * @returns 検証済みの応答
+     */
+    private async request<T>(suffix: string, init: RequestInit, schema: z.ZodType<T>, timeoutMs: number, kind: 'submit' | 'poll' | 'other'): Promise<T> {
+        const callerSignal = init.signal ?? undefined;
+        let response: Response;
+        try {
+            response = await fetch(this.config.baseUrl.replace(/\/$/, '') + suffix, {
+                ...init,
+                headers: {
+                    Authorization: `Key ${this.config.apiKey.trim()}`,
+                    'Content-Type': 'application/json',
+                    ...(init.headers as Record<string, string> | undefined),
+                },
+                signal: AbortSignal.any([callerSignal ?? new AbortController().signal, AbortSignal.timeout(timeoutMs)]),
+            });
+        } catch (error) {
+            if (callerSignal?.aborted) throw error;
+            if (kind === 'submit') throw new SubmissionUnknownError('Higgsfield に投入できたか確認できません。自動で再照合します。', { cause: error });
+            throw new TransientPollError('Higgsfield との通信が途切れました。通信の回復を待って再試行します。', { cause: error });
+        }
+        // 429 はキュー満杯・レート制限による一時拒否のため、Retry-After に従って再試行する
+        if (response.status === 429) {
+            const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
+            await response.body?.cancel();
+            throw new TransientPollError('Higgsfield の混雑制限 (429) のため、しばらく待って再試行します。', { retryAfterMs });
+        }
+        // 生成投入後の 5xx は受付済みの可能性があるため再照合へ回し、状態確認の 5xx は再試行する
+        if (response.status >= 500) {
+            await response.body?.cancel();
+            if (kind === 'submit') throw new SubmissionUnknownError(`Higgsfield に投入できたか確認できません (${response.status})。自動で再照合します。`);
+            throw new TransientPollError(`Higgsfield の状態を取得できませんでした (${response.status})。しばらく待って再試行します。`);
+        }
+        if (!response.ok) {
+            const detail = await readErrorDetail(response);
+            if (response.status === 401) {
+                throw new Error(`Higgsfield の認証エラーです (401): ${detail}。設定画面の API キー (KEY_ID:KEY_SECRET) を確認してください。`);
+            }
+            if (response.status === 403) {
+                throw new Error(`Higgsfield のクレジット残高不足または利用権限エラーです (403): ${detail}。Higgsfield コンソールで残高とモデルの利用権限を確認してください。`);
+            }
+            throw new Error(`Higgsfield がリクエストを拒否しました (${response.status}): ${detail}`);
+        }
+        try { return schema.parse(await response.json()); }
+        catch (error) {
+            if (callerSignal?.aborted) throw error;
+            if (kind === 'submit') throw new SubmissionUnknownError('Higgsfield の受付応答を読み取れませんでした。自動で再照合します。', { cause: error });
+            if (error instanceof TypeError || isTimeoutOrAbortError(error)) {
+                throw new TransientPollError('Higgsfield の応答を受信できませんでした。通信の回復を待って再試行します。', { cause: error });
+            }
+            throw error;
+        }
+    }
+}
+
+/** AbortSignal.timeout 等による応答読取の中断かを判定する。
+ * @param error 捕捉した例外
+ * @returns タイムアウトまたは読取中断であれば true
+ */
+function isTimeoutOrAbortError(error: unknown): boolean {
+    if (!(error instanceof Error)) return false;
+    return error.name === 'AbortError' || error.name === 'TimeoutError';
+}
+
+/** HTTP の Retry-After ヘッダーから待機ミリ秒を解釈する。
+ * @param header Retry-After ヘッダー値
+ * @returns 待機ミリ秒 (範囲外・未指定なら undefined)
+ */
+function parseRetryAfterMs(header: string | null): number | undefined {
+    if (!header) return undefined;
+    const trimmed = header.trim();
+    if (/^\d+$/.test(trimmed)) return Math.min(Math.max(Number(trimmed) * 1000, 1000), 300000);
+    const timestamp = Date.parse(trimmed);
+    if (Number.isNaN(timestamp)) return undefined;
+    return Math.min(Math.max(timestamp - Date.now(), 1000), 300000);
+}
+
+/** エラー応答から detail 文字列または生本文を取り出す。
+ * @param response 失敗した HTTP 応答
+ * @returns 表示用の理由文字列
+ */
+async function readErrorDetail(response: Response): Promise<string> {
+    const text = await response.text();
+    try {
+        const parsed = errorDetailSchema.safeParse(JSON.parse(text));
+        if (parsed.success) return parsed.data.detail;
+    } catch { /* JSON 以外はそのまま返す */ }
+    return text || response.statusText;
+}

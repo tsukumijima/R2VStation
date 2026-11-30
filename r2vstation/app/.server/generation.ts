@@ -8,6 +8,7 @@ import sharp from 'sharp';
 
 import { TransientPollError } from '~/.server/engines/adapter';
 import { capabilities, imageModels, isImageEngine, selectNextTakes } from '~/.server/engines/capabilities';
+import { HiggsfieldAdapter } from '~/.server/engines/higgsfield';
 import { SubmissionUnknownError } from '~/.server/engines/modelark';
 import { modelarkTokenPrice } from '~/.server/engines/pricing';
 import { prepareReferences, ReferenceDelivery } from '~/.server/engines/references';
@@ -122,7 +123,11 @@ export class GenerationRunner {
         }
         // 受付不明の投入も枠を使っている可能性があるため、次の投入の判定には含める
         const active = entries.filter(({ take }) => ['submitting', 'generating'].includes(take.status));
-        const running = active.filter(({ take }) => take.job?.error?.step !== 'submit-unknown' || take.engine?.engineId.startsWith('runway-'));
+        const running = active.filter(({ take }) => {
+            if (take.job?.error?.step !== 'submit-unknown') return true;
+            const adapter = this.operations.adapters.find((item) => item.id === take.engine?.engineId);
+            return Boolean(adapter?.recoverSubmission);
+        });
         const queued = entries.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? ''));
         // 画像モデルごとの枠待ちで、投入できる別の画像モデルまで止めない
         const available = queued.filter(({ take }) => take.engine?.engineId !== 'runway-unlimited' || !isImageEngine(take.engine) || Date.now() >= (this.pollRetryAt.get(take.id) ?? 0));
@@ -233,8 +238,16 @@ export class GenerationRunner {
                 if (take.draftOf && !draftTaskID) throw new Error('本生成の元の下書きタスクが見つかりません。');
                 step = 'references';
                 // API 経由では送信先に合わせて参照を用意し、Runway はブラウザから元ファイルをアップロードする
-                const references = !draftTaskID && (adapter.id === 'modelark' || adapter.id === 'fal') ?
-                    await prepareReferences(this.operations.config, this.dataDirectory, take.sentReferences ?? [], delivery, signal, adapter.id) : [];
+                const references = !draftTaskID && (adapter.id === 'modelark' || adapter.id === 'fal' || adapter.id === 'higgsfield') ?
+                    await prepareReferences(
+                        this.operations.config,
+                        this.dataDirectory,
+                        take.sentReferences ?? [],
+                        delivery,
+                        signal,
+                        adapter.id,
+                        adapter instanceof HiggsfieldAdapter ? (filePath, contentType, uploadSignal) => adapter.uploadFile(filePath, contentType, uploadSignal) : undefined,
+                    ) : [];
                 signal.throwIfAborted();
                 step = 'submit';
                 const project = adapter.id.startsWith('runway-') ? (await this.operations.listProjects()).projects.find((item) => item.id === entry.projectID) : undefined;
@@ -363,7 +376,8 @@ export class GenerationRunner {
                     if (!target.engine) throw new Error('生成テイクのエンジン設定がありません。');
                     const modelName = target.engine.model.startsWith('minimax/') ?
                         (target.engine.model.startsWith('minimax/h3-max-turbo/') ? 'H3MaxTurbo' : target.engine.model.startsWith('minimax/h3-max/') ? 'H3Max' : 'H3') :
-                        target.engine.model === 'h3' ? 'H3' : target.engine.model === 'seedance-2.5' ? 'Seedance2.5' : target.engine.model === 'seedance-2.5-flash' ? 'Seedance2.5Flash' : 'Seedance2.0';
+                        target.engine.model.startsWith('sand/magi-2/') ? 'MAGI2' :
+                            target.engine.model === 'h3' ? 'H3' : target.engine.model === 'seedance-2.5' ? 'Seedance2.5' : target.engine.model === 'seedance-2.5-flash' ? 'Seedance2.5Flash' : 'Seedance2.0';
                     const name = `Take${String(target.number).padStart(2, '0')}_${modelName}${target.engine.draft ? '_draft' : ''}`;
                     const destination = await resolveInside(this.operations.config.projectsRoot, path.relative(this.operations.config.projectsRoot, path.join(directory, name + '.mp4')));
                     // 手作業の同名ファイルを上書きせず、衝突は取り込み工程の失敗として残す
@@ -392,22 +406,25 @@ export class GenerationRunner {
                         this.pollRetryAt.set(take.id, Date.now() + 30000);
                         return;
                     }
-                    // 生成ボタンの操作に入る前の失敗だけを元の順番へ戻し、投入済みの可能性がある処理は再送しない
-                    const isPreparationFailure = ['submit', 'reconcile'].includes(step) && error instanceof RunwayError && !error.isSubmissionUnknown &&
-                        ['browser', 'login', 'session', 'model', 'mode', 'settings', 'references', 'prompt', 'ready'].includes(error.step);
+                    // 生成ボタンの操作に入る前の失敗や、未受付確定の混雑制限 (429) だけを元の順番へ戻す
+                    const isTransientSubmit = step === 'submit' && error instanceof TransientPollError;
+                    const isPreparationFailure = isTransientSubmit || (['submit', 'reconcile'].includes(step) && error instanceof RunwayError && !error.isSubmissionUnknown &&
+                        ['browser', 'login', 'session', 'model', 'mode', 'settings', 'references', 'prompt', 'ready'].includes(error.step));
                     const isUnknownSubmission = !isPreparationFailure && (step === 'reconcile' || error instanceof SubmissionUnknownError || (error instanceof RunwayError && error.isSubmissionUnknown));
                     const preparationAttempts = isPreparationFailure ? (this.preparationFailures.get(take.id) ?? 0) + 1 : 0;
                     const shouldRetryPreparation = preparationAttempts > 0 && preparationAttempts < 10;
-                    // 枠待ちとは区別し、同じテイクの準備が連続10回失敗したら理由と画面を残して止める
+                    // 枠待ちとは区別し、同じテイクの準備や混雑制限が連続10回失敗したら理由を残して止める
                     if (shouldRetryPreparation) this.preparationFailures.set(take.id, preparationAttempts);
                     else this.preparationFailures.delete(take.id);
-                    const attempts = step === 'poll' && error instanceof TransientPollError ? (this.pollFailures.get(take.id) ?? 0) + 1 : 0;
+                    // 状態確認だけでなく完了後のダウンロードの一時障害も再試行し、URL を取り直して動画を取り込めるようにする
+                    const attempts = ['poll', 'download'].includes(step) && error instanceof TransientPollError ? (this.pollFailures.get(take.id) ?? 0) + 1 : 0;
                     const isTransientPoll = attempts > 0 && attempts < 10;
-                    // 同じテイクの確認が連続10回失敗したら、最後の理由を残して失敗にする
+                    // 同じテイクの確認・取得が連続10回失敗したら、最後の理由を残して失敗にする
                     if (isTransientPoll) this.pollFailures.set(take.id, attempts);
                     else { this.pollFailures.delete(take.id); this.pollRetryAt.delete(take.id); }
-                    // 準備と完了確認の再試行、受付不明の照合は間隔を空けて行う
-                    if (isTransientPoll || isUnknownSubmission || shouldRetryPreparation) this.pollRetryAt.set(take.id, Date.now() + 30000);
+                    // 準備・混雑制限・完了確認・ダウンロードの再試行と受付不明の照合は間隔を空けて行う
+                    const retryAfterMs = error instanceof TransientPollError && error.retryAfterMs !== undefined ? error.retryAfterMs : 30000;
+                    if (isTransientPoll || isUnknownSubmission || shouldRetryPreparation) this.pollRetryAt.set(take.id, Date.now() + retryAfterMs);
                     target.status = isUnknownSubmission ? 'submitting' : isTransientPoll ? 'generating' : shouldRetryPreparation ? 'queued' : 'failed';
                     target.job = { ...target.job, error: {
                         step: isUnknownSubmission ? 'submit-unknown' : error instanceof RunwayError ? error.step : step,

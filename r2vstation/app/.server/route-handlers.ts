@@ -314,6 +314,14 @@ export async function operationsAction({ context, params, request }: ActionFunct
                 const assigned = await operations.vcon.assignTakeToCuts(projectID, sessionID, z.string().uuid().parse(body.takeID));
                 result = assigned; message = `このテイクを Vコンテの${assigned.updatedCutIds.length}カットに当て込みました。`; break;
             }
+            case 'updateSettings': {
+                const updated = await operations.updateSettings(body.patch);
+                result = updated;
+                message = updated.pendingRestartFields.length > 0
+                    ? '設定を保存しました。フォルダ設定や GPU Worker URL の変更はサーバー再起動後に反映されます。'
+                    : '設定を保存し、すぐに反映しました。';
+                break;
+            }
             default: throw new Error('指定した操作が見つかりません。');
         }
         return { ok: true, message, result };
@@ -392,3 +400,13 @@ export async function vconAction(args: ActionFunctionArgs) {
         return { ok: true, message, result };
     });
 }
+
+/** 設定画面のデータを返す。
+ * @param args loader の引数
+ * @returns 現在の設定と設定ファイルのパス
+ */
+export async function settingsLoader({ context }: LoaderFunctionArgs) {
+    const { operations } = context.get(backgroundServicesContext);
+    return operations.readSettings();
+}
+export type SettingsLoaderData = Awaited<ReturnType<typeof settingsLoader>>;

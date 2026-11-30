@@ -175,6 +175,12 @@ export function estimateCost(engine: EngineSettings, videoSeconds: number, image
         notes.push('実際の請求額を自動取得できないため、完了後も見積もり額を今月の予算に計上します。');
         // 小数の計算誤差だけで円換算が1円切り上がることを防ぐ
         usd = Math.round(usd * 100_000_000) / 100_000_000;
+    } else if (engine.engineId === 'higgsfield') {
+        // MAGI-2 は 1080p 固定で、音声生成と参照メディアを含め $0.08/秒
+        // https://dash.higgsfield.ai/models/sand/magi-2/reference-to-video/llms.txt
+        usd = Math.round(engine.duration * 0.08 * 100_000_000) / 100_000_000;
+        notes.push('MAGI-2 は 1080p 固定で、音声生成と参照メディアを含め $0.08/秒です。');
+        notes.push('実際の請求額を自動取得できないため、完了後も見積もり額を今月の予算に計上します。');
     } else if (engine.engineId === 'runway-credits') {
         const resolution = engine.draft ? '480p' : engine.resolution;
         if (engine.model === 'seedance-2.5') {

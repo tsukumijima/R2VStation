@@ -11,8 +11,19 @@ export type PollResult = {
     videoUrl?: string; tokens?: number; error?: string;
     imageUrls?: string[]; actualUsd?: number; usage?: Record<string, unknown>;
 };
-/** 通信の回復を待ってから、同じタスクの状態確認を再試行できるエラー。 */
-export class TransientPollError extends Error {}
+/** 通信の回復を待ってから、同じ処理を再試行できるエラー。 */
+export class TransientPollError extends Error {
+    readonly retryAfterMs?: number;
+
+    /**
+     * @param message エラーメッセージ
+     * @param options 原因例外と次回再試行までの待機ミリ秒
+     */
+    constructor(message: string, options?: ErrorOptions & { retryAfterMs?: number }) {
+        super(message, options);
+        this.retryAfterMs = options?.retryAfterMs;
+    }
+}
 
 /** 投入と結果の取得を、画面や常駐処理から独立させるアダプタ。 */
 export interface EngineAdapter {

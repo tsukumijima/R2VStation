@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -281,9 +281,18 @@ export class ReferenceDelivery {
  * @param delivery この投入が所有する動画の配信口
  * @param signal 終了通知
  * @param engineID 参照の送信先
+ * @param upload Higgsfield 向けの presigned URL アップロード関数
  * @returns API に送る参照
  */
-export async function prepareReferences(config: Config, dataDirectory: string, references: Composition['references'], delivery: ReferenceDelivery, signal: AbortSignal, engineID: 'modelark' | 'fal' = 'modelark'): Promise<PreparedReference[]> {
+export async function prepareReferences(
+    config: Config,
+    dataDirectory: string,
+    references: Composition['references'],
+    delivery: ReferenceDelivery,
+    signal: AbortSignal,
+    engineID: 'modelark' | 'fal' | 'higgsfield' = 'modelark',
+    upload?: (filePath: string, contentType: string, signal: AbortSignal) => Promise<string>,
+): Promise<PreparedReference[]> {
     const directory = path.join(dataDirectory, 'cache/modelark');
     await mkdir(directory, { recursive: true });
     const prepared: PreparedReference[] = [];
@@ -303,11 +312,12 @@ export async function prepareReferences(config: Config, dataDirectory: string, r
             const extension = hasTransparency ? '.png' : '.jpg';
             // ModelArk の公式仕様に従い、各辺6000px以下・画像1枚30MB未満に収める
             // https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api?redirect=1
+            // Higgsfield (MAGI-2) も画像1枚30MB未満の公開 HTTPS URL を受け付ける
             // fal の OpenAPI に画像の辺・画素数・単体容量の上限がないため、アプリの送信上限64MBに収まる大きさにする
             // https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max/reference-to-video
             // 料金は画像の大きさで変わらないので、上限を超える画像だけを縮小し、それ以外は元の画質のまま送る
             const maxEdge = engineID === 'modelark' ? 6000 : Infinity;
-            const maxBytes = engineID === 'modelark' ? 30 * 1000 * 1000 - 1 : Math.floor((falRequestMaxBytes - 1024) * 3 / 4);
+            const maxBytes = engineID === 'fal' ? Math.floor((falRequestMaxBytes - 1024) * 3 / 4) : 30 * 1000 * 1000 - 1;
             const destination = path.join(directory, `${reference.identity.fingerprint}-max-${engineID}-transparent-png-jpeg85-v2${extension}`);
             // 同じ素材を同時に投入した場合も、変換条件を含むキャッシュの作成を1回にまとめる
             await serialize(destination, async () => {
@@ -328,12 +338,74 @@ export async function prepareReferences(config: Config, dataDirectory: string, r
                 }
             });
             filePath = destination;
-            // ModelArk の画像は直接 data URI にし、fal は後続の送信量の検査も通す
+            // ModelArk の画像は直接 data URI にし、Higgsfield は presigned URL で一時アップロードする
             if (engineID === 'modelark') {
                 const bytes = await readFile(filePath);
                 prepared.push({ kind: 'image', url: `data:image/${hasTransparency ? 'png' : 'jpeg'};base64,${bytes.toString('base64')}` });
                 continue;
             }
+            if (engineID === 'higgsfield') {
+                if (!upload) throw new Error('Higgsfield のアップロード処理が初期化されていません。');
+                const url = await upload(filePath, hasTransparency ? 'image/png' : 'image/jpeg', signal);
+                prepared.push({ kind: 'image', url });
+                continue;
+            }
+        }
+        // Higgsfield の動画・音声は公式の presigned URL 対応形式 (video/mp4・audio/wav) へ整えてアップロードする
+        // https://docs.higgsfield.ai/docs/concepts/file-uploads
+        if (engineID === 'higgsfield') {
+            if (!upload) throw new Error('Higgsfield のアップロード処理が初期化されていません。');
+            const extension = path.extname(filePath).toLowerCase();
+            if (reference.kind === 'video') {
+                let sendVideoPath = filePath;
+                if (extension !== '.mp4') {
+                    const destination = path.join(directory, `${reference.identity.fingerprint}${reference.includeAudio === false ? '-mute' : ''}-higgsfield.mp4`);
+                    await serialize(destination, async () => {
+                        try { await stat(destination); }
+                        catch (error) {
+                            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+                            // 中断時に不完全な変換キャッシュを残さないよう、一時ファイルへ書き出してから移す
+                            const temporary = path.join(directory, `.${path.basename(destination)}.${randomUUID()}.tmp.mp4`);
+                            try {
+                                await execute('ffmpeg', ['-v', 'error', '-nostdin', '-threads', '1', '-i', filePath, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', '-y', temporary], { windowsHide: true, signal });
+                                await rename(temporary, destination);
+                            } catch (convertError) {
+                                await rm(temporary, { force: true });
+                                throw convertError;
+                            }
+                        }
+                    });
+                    sendVideoPath = destination;
+                }
+                if ((await stat(sendVideoPath)).size > 200 * 1024 * 1024) throw new Error('参照動画は200MB以下にしてください。');
+                const url = await upload(sendVideoPath, 'video/mp4', signal);
+                prepared.push({ kind: 'video', url });
+                continue;
+            }
+            let sendAudioPath = filePath;
+            if (extension !== '.wav') {
+                const destination = path.join(directory, `${reference.identity.fingerprint}-higgsfield.wav`);
+                await serialize(destination, async () => {
+                    try { await stat(destination); }
+                    catch (error) {
+                        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+                        // 中断時に不完全な変換キャッシュを残さないよう、一時ファイルへ書き出してから移す
+                        const temporary = path.join(directory, `.${path.basename(destination)}.${randomUUID()}.tmp.wav`);
+                        try {
+                            await execute('ffmpeg', ['-v', 'error', '-nostdin', '-threads', '1', '-i', filePath, '-vn', '-acodec', 'pcm_s16le', '-ar', '44100', '-ac', '2', '-y', temporary], { windowsHide: true, signal });
+                            await rename(temporary, destination);
+                        } catch (convertError) {
+                            await rm(temporary, { force: true });
+                            throw convertError;
+                        }
+                    }
+                });
+                sendAudioPath = destination;
+            }
+            if ((await stat(sendAudioPath)).size > 15 * 1024 * 1024) throw new Error('参照音声は15MB以下にしてください。');
+            const url = await upload(sendAudioPath, 'audio/wav', signal);
+            prepared.push({ kind: 'audio', url });
+            continue;
         }
         // fal は変換済み画像と、元の動画・音声を data URI で送る
         // https://fal.ai/models/minimax/h3-max/reference-to-video/api#files

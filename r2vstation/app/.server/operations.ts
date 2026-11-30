@@ -9,8 +9,10 @@ import { z } from 'zod';
 import { evaluateAutoPolicy } from '~/.server/auto-policy';
 import { generationBudgetEntry, readBudgetLedger, recordBudgetEntries } from '~/.server/budget';
 import { listProjects, listSessions, projectFolders, projectSubfolders, type ProjectEntry, type SessionEntry } from '~/.server/catalog';
+import { applyConfigInPlace, listPendingRestartFields, readRawConfig, resolveConfigPaths, saveConfigPatch, type Config } from '~/.server/config';
 import { capabilities, engineCapabilities, isImageEngine } from '~/.server/engines/capabilities';
 import { FalAdapter } from '~/.server/engines/fal';
+import { HiggsfieldAdapter } from '~/.server/engines/higgsfield';
 import { ImageAPIAdapter } from '~/.server/engines/image-api';
 import { ModelArkAdapter } from '~/.server/engines/modelark';
 import { estimateCost, falVideoReferenceTokens, readExchangeRate } from '~/.server/engines/pricing';
@@ -25,7 +27,6 @@ import { readTileMetadata, tileMetadataPath, type TileMetadata } from '~/.server
 import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSchema } from '~/.server/ui-state';
 import { VConStudio } from '~/.server/vcon';
 
-import type { Config } from '~/.server/config';
 import type { EngineAdapter } from '~/.server/engines/adapter';
 
 export type SessionView = Omit<Session, 'takes'> & {
@@ -55,12 +56,46 @@ export class Operations {
      * @param config 検証済みの設定
      * @param sync プロセスが所有する追随処理
      * @param dataDirectory 設定とキャッシュの保存先
+     * @param appRoot 相対設定パスを解決するアプリのルート
      */
-    constructor(readonly config: Config, readonly sync: FileSync, readonly dataDirectory = path.resolve('data')) {
+    constructor(readonly config: Config, readonly sync: FileSync, readonly dataDirectory = path.resolve('data'), readonly appRoot = path.resolve('.')) {
         this.media = new MediaAccess(config.projectsRoot);
         this.materials = new Materials(config, sync, this.media, dataDirectory);
         this.vcon = new VConStudio(this);
-        this.adapters = [new ModelArkAdapter(config.modelark), new FalAdapter(config.fal), new ImageAPIAdapter('openai', config, dataDirectory), new ImageAPIAdapter('google', config, dataDirectory)];
+        this.adapters = [new ModelArkAdapter(config.modelark), new FalAdapter(config.fal), new HiggsfieldAdapter(config.higgsfield, dataDirectory), new ImageAPIAdapter('openai', config, dataDirectory), new ImageAPIAdapter('google', config, dataDirectory)];
+    }
+
+    /** 設定画面で編集する設定内容を読み出す。
+     * @returns 展開前の設定・設定ファイルパス・稼働中のパス/URL・再起動待ち項目
+     */
+    async readSettings() {
+        const { config, filePath } = await readRawConfig(this.dataDirectory);
+        const savedResolved = resolveConfigPaths(this.appRoot, config);
+        return {
+            config,
+            filePath,
+            resolvedProjectsRoot: this.config.projectsRoot,
+            resolvedRunwayUserDataDir: this.config.runway.userDataDir,
+            resolvedWorkerUrl: this.config.worker.url,
+            pendingRestartFields: listPendingRestartFields(this.config, savedResolved),
+        };
+    }
+
+    /** 設定画面から受け取った部分変更を保存し、再起動なしで反映できる項目を即時適用する。
+     * @param patchInput 変更された項目だけのパッチ
+     * @returns 保存後の設定と再起動待ち項目
+     */
+    async updateSettings(patchInput: unknown) {
+        const { raw, resolved } = await saveConfigPatch(this.appRoot, this.dataDirectory, patchInput);
+        const { pendingRestartFields } = applyConfigInPlace(this.config, resolved);
+        return {
+            config: raw,
+            filePath: path.join(this.dataDirectory, 'config.json'),
+            resolvedProjectsRoot: this.config.projectsRoot,
+            resolvedRunwayUserDataDir: this.config.runway.userDataDir,
+            resolvedWorkerUrl: this.config.worker.url,
+            pendingRestartFields,
+        };
     }
 
     /** 環境ごとの列幅と直前の操作先を読み出す。
@@ -214,6 +249,10 @@ export class Operations {
         // Runway の次の投入では同じファイル ID の最新版を固定し、承認後のアップロードはその指紋を照合する
         // 投入に使う見積もりは、改名先の候補もそのたびに調べ直した索引で照合する
         const referenceSearch: ReferenceSearch = { ...(options.shouldReuseReferenceIndex === true ? this.sync.referenceSearch() : { paths: new Map() }), canRefreshContent: input.engine.engineId.startsWith('runway-') };
+        const limits = ability.referenceLimits;
+        // 参照動画・音声の1件ごとの上限はモデルごとの合計上限 (15秒 / MAGI-2 は30秒) に合わせる
+        const maxSingleVideoSec = limits.videoTotalSec > 0 ? limits.videoTotalSec : 15;
+        const maxSingleAudioSec = limits.audioTotalSec > 0 ? limits.audioTotalSec : 15;
         for (const reference of input.references) {
             if (referenceIDs.has(reference.refId)) throw new Error('参照の識別子が重複しています。参照を選び直してください。');
             referenceIDs.add(reference.refId);
@@ -234,7 +273,8 @@ export class Operations {
             if (reference.kind !== 'image') {
                 const media = await this.media.read(located.filePath, () => referenceMediaInfo(located.filePath, path.join(this.dataDirectory, 'cache/durations')));
                 const duration = media.duration;
-                if (duration < 2 || duration > 15) throw new Error('参照動画・音声は1件2〜15秒にしてください。');
+                const maxSingleSec = reference.kind === 'video' ? maxSingleVideoSec : maxSingleAudioSec;
+                if (duration < 2 || duration > maxSingleSec) throw new Error(`参照動画・音声は1件2〜${maxSingleSec}秒にしてください。`);
                 if (reference.kind === 'video') videoSeconds += duration;
                 else audioSeconds += duration;
                 if (input.engine.model === 'minimax/h3-max/reference-to-video') {
@@ -246,16 +286,17 @@ export class Operations {
                 }
             }
         }
-        const limits = ability.referenceLimits;
         if (counts.image > limits.image || counts.video > limits.video || counts.audio > limits.audio || input.references.length > limits.total || videoSeconds > limits.videoTotalSec || audioSeconds > limits.audioTotalSec) throw new Error(`参照は画像${limits.image}枚・動画${limits.video}本・音声${limits.audio}本・合計${limits.total}件まで、動画と音声はそれぞれ合計${limits.videoTotalSec}秒・${limits.audioTotalSec}秒までです。`);
         if (input.engine.model === 'minimax/h3-max-turbo/image-to-video' && counts.image !== 1) throw new Error('I2V は参照画像を1枚選んでください。');
-        if (input.engine.engineId !== 'fal' && counts.audio > 0 && counts.image + counts.video === 0) throw new Error('音声の参照には画像か動画も追加してください。');
+        if (input.engine.model === 'sand/magi-2/image-to-video' && (counts.image < 1 || counts.image > 2)) throw new Error('MAGI-2 I2V は開始フレーム用の参照画像を1枚選んでください (2枚目は終了フレームとして使われます)。');
+        if (input.engine.model === 'sand/magi-2/reference-to-video' && input.references.length === 0) throw new Error('MAGI-2 R2V は参照を1件以上選んでください。参照なしで生成する場合は T2V を選んでください。');
+        if (input.engine.engineId !== 'fal' && input.engine.engineId !== 'higgsfield' && counts.audio > 0 && counts.image + counts.video === 0) throw new Error('音声の参照には画像か動画も追加してください。');
         const format = this.adapters.find((adapter) => adapter.id === input.engine.engineId)?.formatReference;
         const blocks = sourceDraft ? session.versions.find((item) => item.version === sourceDraft!.version)?.blocks ?? [] :
             (await this.listBlocks()).filter((block) => input.prompt.segments.some((segment) => segment.type === 'block' && segment.blockId === block.id)).map((block) => blockSchema.parse(block));
         const sentPrompt = sourceDraft?.sentPrompt ?? expandPrompt(input, blocks, format);
         const characterCount = countPromptCharacters(sentPrompt);
-        if (input.engine.engineId === 'fal' && characterCount === 0) throw new Error('プロンプトを入力してください。');
+        if ((input.engine.engineId === 'fal' || input.engine.model === 'sand/magi-2/text-to-video') && characterCount === 0) throw new Error('プロンプトを入力してください。');
         if (ability.promptMaxChars !== null && characterCount > ability.promptMaxChars) throw new Error(`プロンプトは展開後${ability.promptMaxChars}文字以内にしてください。現在は${characterCount}文字です。`);
         const fx = await readExchangeRate(this.dataDirectory, this.config.budget.defaultUsdJpy);
         return { composition: input, blocks, sentPrompt, characterCount, capabilities: ability, cost: estimateCost(input.engine, videoSeconds, counts.image, fx, ability.kind === 'image' ? Math.ceil(characterCount / 3) : falReferenceTokens) };

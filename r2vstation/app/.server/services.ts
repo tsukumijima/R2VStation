@@ -18,7 +18,7 @@ export async function startServices(appRoot: string) {
     const sync = new FileSync(config.projectsRoot);
     try { await sync.start(); }
     catch (error) { await sync.close(); throw error; }
-    const operations = new Operations(config, sync, dataDirectory);
+    const operations = new Operations(config, sync, dataDirectory, appRoot);
     const runway = new RunwayBrowser(config, dataDirectory, operations);
     operations.adapters.push(new RunwayAdapter('runway-unlimited', runway), new RunwayAdapter('runway-credits', runway));
     const generation = new GenerationRunner(operations, dataDirectory);

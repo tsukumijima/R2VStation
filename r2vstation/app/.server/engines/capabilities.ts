@@ -8,6 +8,10 @@ const seedance = { ratios, durations: { min: 4, max: 15 }, supportsAudio: true, 
 // https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max/reference-to-video
 const fal = { engineLabel: 'fal.ai', isBillable: true, ratios, durations: { min: 1, max: 15 }, resolutions: ['480p', '768p', '1080p'], supportsAudio: true, isAudioAlwaysOn: true, supportsDraft: false, promptMaxChars: 50000 };
 const falReferences = { ...referenceLimits, total: 12 };
+// Higgsfield 上の MAGI-2 の公式スキーマに合わせる
+// https://dash.higgsfield.ai/models/sand/magi-2/reference-to-video/llms.txt
+const magi2 = { engineId: 'higgsfield' as const, engineLabel: 'Higgsfield', isBillable: true, ratios, durations: { min: 4, max: 30 }, resolutions: ['1080p'], supportsAudio: true, isAudioAlwaysOn: false, supportsDraft: false, promptMaxChars: 15000 };
+const magi2References = { image: 10, video: 5, audio: 5, total: 20, videoTotalSec: 30, audioTotalSec: 30 };
 const noReferences = { image: 0, video: 0, audio: 0, total: 0, videoTotalSec: 0, audioTotalSec: 0 };
 const videoCapabilities = [
     // ModelArk の固定の文字数上限は未確認のため、null で表す
@@ -28,6 +32,11 @@ const videoCapabilities = [
     { ...fal, engineId: 'fal', model: 'minimax/h3-max-turbo/text-to-video', modelLabel: 'H3 Max Turbo T2V', referenceLimits: noReferences },
     // I2V では入力画像に合わせた縦横比で出力する
     { ...fal, engineId: 'fal', model: 'minimax/h3-max-turbo/image-to-video', modelLabel: 'H3 Max Turbo I2V', ratios: ['Auto'], referenceLimits: { ...noReferences, image: 1, total: 1 } },
+    // Higgsfield は MAGI-2 の3モード (R2V・I2V・T2V) に対応する
+    { ...magi2, model: 'sand/magi-2/reference-to-video', modelLabel: 'MAGI-2 R2V', referenceLimits: magi2References },
+    // I2V は開始フレーム1枚が必須、2枚目は任意の終了フレームとして送信する
+    { ...magi2, model: 'sand/magi-2/image-to-video', modelLabel: 'MAGI-2 I2V', referenceLimits: { ...noReferences, image: 2, total: 2 } },
+    { ...magi2, model: 'sand/magi-2/text-to-video', modelLabel: 'MAGI-2 T2V', referenceLimits: noReferences },
 ] satisfies { engineId: EngineSettings['engineId']; engineLabel: string; isBillable: boolean; model: EngineSettings['model']; modelLabel: string; resolutions: string[]; ratios: string[]; durations: { min: number; max: number }; supportsAudio: boolean; isAudioAlwaysOn: boolean; supportsDraft: boolean; promptMaxChars: number | null; referenceLimits: typeof referenceLimits }[];
 
 export const imageModels = {
