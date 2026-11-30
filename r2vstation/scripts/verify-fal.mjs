@@ -37,6 +37,14 @@ const results = [];
 let server;
 let browser;
 
+/** 画面と同じ形で USD の金額を「$1.20」にする (10セント未満は1/10セントの桁まで)。
+ * @param usd 金額
+ * @returns ドル記号付きの文字列
+ */
+function formatUsd(usd) {
+    return '$' + usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: usd < 0.1 ? 3 : 2 });
+}
+
 /** 別セッションのプロセスを保全し、検証用のポートが空いていることを確認する。
  * @param port 使用するポート
  */
@@ -184,7 +192,7 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
     const { identify } = await tsImport('../app/.server/fs.ts', import.meta.url);
     const references = [];
     for (const [kind, file] of [['image', imagePath], ['video', videoPath], ['audio', audioPath]]) references.push({ kind, refId: randomUUID(), path: path.relative(projectsRoot, file).split(path.sep).join('/'), identity: await identify(file) });
-    const models = ['minimax/h3/reference-to-video', 'minimax/h3-max/reference-to-video', 'minimax/h3-max/text-to-video', 'minimax/h3-max-turbo/text-to-video', 'minimax/h3-max-turbo/image-to-video'];
+    const models = ['minimax/h3/reference-to-video', 'minimax/h3-max/reference-to-video', 'minimax/h3-max-turbo/reference-to-video'];
     const abilities = (await requestData(route)).generation.capabilities.filter((entry) => entry.engineId === 'fal');
     assert.deepEqual(abilities.map((entry) => entry.model), models);
     for (const ability of abilities) {
@@ -195,9 +203,9 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
     let lastComposition;
     const compositions = [];
     for (const model of models) {
-        const inputReferences = model.endsWith('/reference-to-video') ? references : model.endsWith('/image-to-video') ? references.slice(0, 1) : [];
+        const inputReferences = references;
         const composition = {
-            engine: { engineId: 'fal', model, resolution: '768p', ratio: model.endsWith('/image-to-video') ? 'Auto' : '16:9', duration: 5, generateAudio: true, draft: false },
+            engine: { engineId: 'fal', model, resolution: '768p', ratio: '16:9', duration: 5, generateAudio: true, draft: false },
             references: inputReferences,
             prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: 'A quiet landscape. ' }, ...inputReferences.flatMap((reference) => [{ type: 'ref', refId: reference.refId }, { type: 'text', text: ' ' }])]] }] },
         };
@@ -219,7 +227,6 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
         assert.deepEqual(fetched.map((event) => event.kind), inputReferences.map((reference) => reference.kind));
         assert.ok(fetched.every((event) => event.delivery === 'data-uri' && event.bytes > 0));
         assert.equal(accepted[0].request.resolution, '768P');
-        if (model.endsWith('/image-to-video')) assert.equal(accepted[0].request.aspect_ratio, undefined);
         results.push({ model, estimateJpy: quote.cost.estimatedJpy, usd: quote.cost.usd, references: fetched.map((event) => event.kind), mp4: completed.file.name, tile: completed.tile.name, tileBytes: (await stat(path.join(sessionPath, completed.tile.name))).size });
         console.log(JSON.stringify(results.at(-1)));
     }
@@ -227,7 +234,7 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
     const reserved = await requestData(route, { intent: 'reserveGeneration', composition: lastComposition });
     assert.equal(reserved.status, 'reserved'); assert.equal(reserved.approval, undefined);
     await delay(1500);
-    assert.equal((await fetch(mockBase + '/health').then((response) => response.json())).tasks, 5);
+    assert.equal((await fetch(mockBase + '/health').then((response) => response.json())).tasks, models.length);
     const usage = (await requestData('/approvals')).monthlyUsage;
     assert.equal(usage.committedJpy, results.reduce((sum, result) => sum + result.estimateJpy, 0));
     assert.equal(usage.actualJpy, 0);
@@ -236,14 +243,14 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
     // 入力の種類・件数・合計数・尺を、画面と同じ action の経路で拒否する
     const duplicateReferences = (kinds) => kinds.flatMap(([kind, count]) => Array.from({ length: count }, () => ({ ...references.find((reference) => reference.kind === kind), refId: randomUUID() })));
     const invalid = [
-        { ...lastComposition, references: [] },
-        { ...lastComposition, references: [references[1]] },
-        { ...lastComposition, references: duplicateReferences([['image', 2]]) },
-        { ...lastComposition, engine: { ...lastComposition.engine, model: models[2], ratio: '16:9' }, references: [references[0]] },
+        { ...lastComposition, prompt: { segments: [] } },
+        { ...lastComposition, engine: { ...lastComposition.engine, ratio: '2:1' } },
+        { ...lastComposition, references: duplicateReferences([['image', 10]]) },
+        { ...lastComposition, engine: { ...lastComposition.engine, resolution: '2K' } },
         { ...firstComposition, references: duplicateReferences([['image', 10]]) },
         { ...firstComposition, references: duplicateReferences([['image', 9], ['video', 2], ['audio', 2]]) },
         { ...firstComposition, engine: { ...firstComposition.engine, duration: 16 } },
-        { ...lastComposition, engine: { ...lastComposition.engine, ratio: '16:9' } },
+        { ...lastComposition, engine: { ...lastComposition.engine, duration: 16 } },
         { ...lastComposition, engine: { ...lastComposition.engine, generateAudio: false } },
         { ...firstComposition, engine: { ...firstComposition.engine, duration: 4 } },
         { ...firstComposition, prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: 'A'.repeat(50001) }]] }] } },
@@ -253,11 +260,10 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
     console.log(JSON.stringify(results.at(-1)));
 
     // 受付不明は再投入せず、状態確認の429/5xxは同じタスクで再試行できる
-    const { FalAdapter } = await tsImport('../app/.server/engines/fal.ts', import.meta.url);
-    const { TransientPollError } = await tsImport('../app/.server/engines/adapter.ts', import.meta.url);
-    const { SubmissionUnknownError } = await tsImport('../app/.server/engines/modelark.ts', import.meta.url);
-    const { selectNextTakes } = await tsImport('../app/.server/engines/capabilities.ts', import.meta.url);
-    const adapter = new FalAdapter(config.fal);
+    const { FalAdapter } = await tsImport('../app/.server/engines/providers/fal/adapter.ts', import.meta.url);
+    const { SubmissionUnknownError, TransientPollError } = await tsImport('../app/.server/engines/adapter.ts', import.meta.url);
+    const { selectNextTakes } = await tsImport('../app/.server/engines/providers/runway/queue.ts', import.meta.url);
+    const adapter = new FalAdapter({ config, dataDirectory });
     const signal = new AbortController().signal;
     const transportTake = { engine: compositions[2].engine, sentPrompt: '[mock-poll-retry]' };
     const submitted = await adapter.submit(transportTake, [], undefined, signal);
@@ -290,12 +296,12 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
     results.push({ check: 'ui', falSelectable: true, screenshot: path.join(directory, 'engine-options.png') });
     await page.keyboard.press('Escape');
     await page.getByRole('menu').waitFor({ state: 'hidden' });
-    // 5モデルの選択を実際のドロップダウンで行い、能力の選択肢と見積もりを確認する
+    // 3モデルの選択を実際のドロップダウンで行い、能力の選択肢と見積もりを確認する
     for (const [index, composition] of compositions.entries()) {
         await requestData(route, { intent: 'saveDraft', draft: { ...composition, engine: firstComposition.engine } });
         await page.goto(base + route, { waitUntil: 'networkidle' });
-        const family = index === 0 ? 'H3' : index < 3 ? 'H3 Max' : 'H3 Max Turbo';
-        const mode = index < 2 ? 'R2V' : index < 4 ? 'T2V' : 'I2V';
+        const family = ['H3', 'H3 Max', 'H3 Max Turbo'][index];
+        const mode = 'R2V';
         await chooseSetting(page, 'モデル', family);
         await chooseSetting(page, '作り方', mode);
         await waitFor('UI model saved', async () => JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).draft.engine.model === models[index]);
@@ -315,9 +321,9 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
         assert.equal(await page.getByRole('menu').getByText('15 秒', { exact: true }).count(), 1);
         await page.keyboard.press('Escape');
         await page.getByRole('menu').waitFor({ state: 'hidden' });
-        await page.getByText(`約 ¥${results[index].estimateJpy}`, { exact: true }).waitFor({ state: 'visible' });
+        await page.getByText(`約 ¥${results[index].estimateJpy} (${formatUsd(results[index].usd)})`, { exact: true }).waitFor({ state: 'visible' });
         const ui = await page.locator('body').ariaSnapshot();
-        assert.match(ui, /約 ¥\d+/);
+        assert.match(ui, /約 ¥\d+ \(\$[\d.]+\)/);
         assert.doesNotMatch(ui, /編集内容を保存できませんでした/);
         await page.screenshot({ path: path.join(directory, `model-${index + 1}.png`), fullPage: true });
         results.push({ check: 'model-ui', model: models[index], family, mode, estimateVisible: true, optionsMatchCapabilities: true });
@@ -332,11 +338,11 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
     await writeFile(sessionFile, JSON.stringify(staleSession));
     await page.goto(base + '/approvals', { waitUntil: 'networkidle' });
     const rejectedApproval = page.waitForResponse((response) => response.request().postData()?.includes(requoted.id) && response.request().postData()?.includes('approveReservation'));
-    await page.getByRole('button', { name: `約 ¥${oldEstimateJpy} で投入`, exact: true }).click();
-    await page.getByRole('button', { name: `もう一度押して ¥${oldEstimateJpy} で投入`, exact: true }).click();
+    await page.getByRole('button', { name: `約 ¥${oldEstimateJpy} (${formatUsd(requoted.cost.usd)}) で投入`, exact: true }).click();
+    await page.getByRole('button', { name: `もう一度押して ¥${oldEstimateJpy} (${formatUsd(requoted.cost.usd)}) で投入`, exact: true }).click();
     assert.equal((await rejectedApproval).status(), 400);
     await page.getByText(`見積もりが約${requoted.cost.estimatedJpy}円に変わりました。更新した金額を確認して、もう一度承認してください。`, { exact: true }).waitFor();
-    const newApproval = page.getByRole('button', { name: `約 ¥${requoted.cost.estimatedJpy} で投入`, exact: true });
+    const newApproval = page.getByRole('button', { name: `約 ¥${requoted.cost.estimatedJpy} (${formatUsd(requoted.cost.usd)}) で投入`, exact: true });
     await newApproval.waitFor();
     await page.screenshot({ path: path.join(directory, 'approval-requote.png'), fullPage: true });
     await newApproval.click();

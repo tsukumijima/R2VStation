@@ -10,7 +10,7 @@ const loader = register({ namespace: 'review2-server' });
 const { Operations } = await loader.import('../app/.server/operations.ts', import.meta.url);
 const { FileSync } = await loader.import('../app/.server/sync.ts', import.meta.url);
 const { GenerationRunner } = await loader.import('../app/.server/generation.ts', import.meta.url);
-const { ModelArkAdapter } = await loader.import('../app/.server/engines/modelark.ts', import.meta.url);
+const { ModelArkAdapter } = await loader.import('../app/.server/engines/providers/modelark/adapter.ts', import.meta.url);
 const { configSchema } = await loader.import('../app/.server/config.ts', import.meta.url);
 const { identify } = await loader.import('../app/.server/fs.ts', import.meta.url);
 const { TileGenerator } = await loader.import('../app/.server/tiles/index.ts', import.meta.url);
@@ -120,7 +120,7 @@ try {
         const f = await fixture(`poll-${mode}`); const entry = await takeEntry(f);
         let calls = 0;
         global.fetch = async () => { calls++; return mode === 'unknown' ? Response.json({ id: 'mock-task', status: 'new-state' }) : mode === 'schema' ? Response.json({ status: 'running' }) : new Response('mock rejection', { status: Number(mode) }); };
-        await f.runner.run(entry, new ModelArkAdapter(f.operations.config.modelark));
+        await f.runner.run(entry, new ModelArkAdapter({ config: f.operations.config, dataDirectory: f.operations.dataDirectory }));
         const take = (await sessionJSON(f.sessionPath)).takes[0];
         assert.equal(take.status, 'failed'); assert.equal(take.job.error.step, 'poll'); assert.ok(take.job.error.message);
         assert.equal((await f.operations.monthlyUsage()).committedJpy, 175);
@@ -132,7 +132,7 @@ try {
         let now = originalNow(); Date.now = () => now;
         let calls = 0;
         global.fetch = async () => { calls++; if (mode === 'network') throw new TypeError('mock network failure'); return new Response('mock transient', { status: Number(mode) }); };
-        await f.runner.run(entry, new ModelArkAdapter(f.operations.config.modelark));
+        await f.runner.run(entry, new ModelArkAdapter({ config: f.operations.config, dataDirectory: f.operations.dataDirectory }));
         assert.equal((await sessionJSON(f.sessionPath)).takes[0].status, 'generating');
         assert.equal((await f.operations.monthlyUsage()).committedJpy, 175);
         await f.runner.dispatch(); await Promise.all([...f.runner.running.values()]); assert.equal(calls, 1);
@@ -203,7 +203,7 @@ try {
     await check('Runway: registering an adapter enables capabilities, acceptance and dispatch', async () => {
         const f = await fixture('runway-connected');
         global.fetch = async () => Response.json({ date: '2026-01-01', rates: { JPY: 150 } });
-        const adapter = new ModelArkAdapter(f.operations.config.modelark);
+        const adapter = new ModelArkAdapter({ config: f.operations.config, dataDirectory: f.operations.dataDirectory });
         let submissions = 0;
         adapter.id = 'runway-unlimited';
         adapter.submit = async (_take, _references, _draft, _signal, _project, startSubmission) => {

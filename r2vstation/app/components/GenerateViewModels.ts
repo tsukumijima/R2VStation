@@ -133,13 +133,13 @@ export const IMAGE_QUALITY_LABELS: Partial<Record<string, string>> = {
 /** モデルの能力 (エンジンとの組み合わせごと) */
 export interface ModelCapability {
     model: ModelId;
-    /** 表示名 (Seedance 2.5・H3 Max T2V など) */
+    /** 表示名 (Seedance 2.5・H3 Max R2V など) */
     label: string;
     /** 同じモデルの作り方違いをまとめる名前 (minimax/h3-max など。作り方が分かれないモデルは model と同じ) */
     family: string;
     /** モデルの表示名 (作り方を含まない。H3 Max など) */
     familyLabel: string;
-    /** 作り方 (R2V・T2V・I2V)。作り方が分かれないモデルは null */
+    /** 作り方 (R2V など)。作り方が分かれないモデルは null */
     mode: { id: string; label: string; description: string } | null;
     resolutions: string[];
     ratios: string[];
@@ -151,6 +151,10 @@ export interface ModelCapability {
     /** 展開後の文字数の上限 (上限が公表されていないエンジンは null) */
     promptMaxChars: number | null;
     referenceLimits: ReferenceLimits;
+    /** プロンプトを空にしたまま生成できるか (公式仕様で省略できるモデルだけ true) */
+    isPromptOptional: boolean;
+    /** 参照が1件以上必要か */
+    requiresReference: boolean;
     /** 1回に作れる画像の枚数 (動画のモデルは空) */
     imageCounts: number[];
     /** 選べる画像の品質 (品質を選べないモデルは空) */
@@ -175,6 +179,8 @@ export interface CostEstimate {
     credits: number | null;
     /** 円換算の額 */
     jpy: number;
+    /** ドルの額 (ドルの記録がない古い見積もりは null) */
+    usd: number | null;
     /** 円相場 (1 USD あたりの円) と、相場の日付 (YYYY-MM-DD) */
     fxRate: number | null;
     fxDate: string | null;
@@ -272,6 +278,7 @@ export interface TakeItem {
 export interface FinalizeOption {
     resolution: string;
     estimateJpy: number;
+    estimateUsd: number | null;
     isBillable: boolean;
 }
 
@@ -297,6 +304,8 @@ export interface ApprovalItem {
     /** そのテイクを開く URL (作品・セッションが分からないときは null) */
     takePath: string | null;
     estimateJpy: number;
+    /** 見積もりのドルの額 (ドルの記録がない予約は null) */
+    estimateUsd: number | null;
     /** どこから来た予約か */
     via: 'ui' | 'mcp';
     /** 投入できない理由 (アダプタがまだないエンジンの予約)。投入できるなら null */

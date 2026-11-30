@@ -9,7 +9,7 @@ import { TwoStepButton } from '~/components/TwoStepButton';
 import { VideoPlayer } from '~/components/VideoPlayer';
 import { showSnackbar } from '~/contexts/snackbar';
 import { useLongPress } from '~/hooks/useLongPress';
-import { formatJpy } from '~/utils/PromptDoc';
+import { formatEstimate, formatJpy, formatPrice } from '~/utils/PromptDoc';
 
 import styles from './TakeCard.module.scss';
 
@@ -1010,7 +1010,7 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                             }}
                         >
                             {option => (
-                                <DropdownItem key={option.resolution} description={option.isBillable === true ? `約 ¥${formatJpy(option.estimateJpy)}` : '追加の料金なし'}>
+                                <DropdownItem key={option.resolution} description={option.isBillable === true ? formatEstimate(option.estimateJpy, option.estimateUsd) : '追加の料金なし'}>
                                     {option.resolution}
                                 </DropdownItem>
                             )}
@@ -1022,7 +1022,7 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                         // 判定できないときは課金ありとして2段階にする
                         isTwoStep={finalizeOption.isBillable}
                         label="このテイクを本生成"
-                        armedLabel={`約 ¥${formatJpy(finalizeOption.estimateJpy)} で本生成`}
+                        armedLabel={`${formatEstimate(finalizeOption.estimateJpy, finalizeOption.estimateUsd)} で本生成`}
                         icon="solar:rocket-2-linear"
                         onConfirm={() => onFinalize(finalizeOption.resolution)}
                     />
@@ -1128,8 +1128,8 @@ function ApprovalFooter({ focusTake: take, approval, budget, onApprove, onCancel
                             <TwoStepButton
                                 size="sm"
                                 isTwoStep={approval.estimateJpy > 0}
-                                label={approval.estimateJpy > 0 ? `約 ¥${formatJpy(approval.estimateJpy)} で投入` : '追加の料金なしで投入'}
-                                armedLabel={`もう一度押して ¥${formatJpy(approval.estimateJpy)} で投入`}
+                                label={approval.estimateJpy > 0 ? `${formatEstimate(approval.estimateJpy, approval.estimateUsd)} で投入` : '追加の料金なしで投入'}
+                                armedLabel={`もう一度押して ${formatPrice(approval.estimateJpy, approval.estimateUsd)} で投入`}
                                 icon="solar:videocamera-record-linear"
                                 isDisabled={isOverBudget || approval.unavailableReason !== null}
                                 onConfirm={onApprove}

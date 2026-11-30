@@ -6,12 +6,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import sharp from 'sharp';
 
-import { TransientPollError } from '~/.server/engines/adapter';
-import { capabilities, imageModels, isImageEngine, selectNextTakes } from '~/.server/engines/capabilities';
-import { HiggsfieldAdapter } from '~/.server/engines/higgsfield';
-import { SubmissionUnknownError } from '~/.server/engines/modelark';
-import { modelarkTokenPrice } from '~/.server/engines/pricing';
-import { prepareReferences, ReferenceDelivery } from '~/.server/engines/references';
+import { SubmissionUnknownError, TransientPollError } from '~/.server/engines/adapter';
+import { capabilities, isImageEngine } from '~/.server/engines/capabilities';
+import { resolveModel } from '~/.server/engines/providers';
+import { selectNextTakes } from '~/.server/engines/providers/runway/queue';
+import { ReferenceDelivery } from '~/.server/engines/references';
 import { RunwayError } from '~/.server/engines/runway';
 import { drainFileOperations, identify, resolveInside, sameFile, serialize, videoExtensions, writeJSON } from '~/.server/fs';
 import { generationGroup } from '~/.server/schema';
@@ -371,16 +370,7 @@ export class GenerationRunner {
                 if (take.draftOf && !draftTaskID) throw new Error('本生成の元の下書きタスクが見つかりません。');
                 step = 'references';
                 // API 経由では送信先に合わせて参照を用意し、Runway はブラウザから元ファイルをアップロードする
-                const references = !draftTaskID && (adapter.id === 'modelark' || adapter.id === 'fal' || adapter.id === 'higgsfield') ?
-                    await prepareReferences(
-                        this.operations.config,
-                        this.dataDirectory,
-                        take.sentReferences ?? [],
-                        delivery,
-                        signal,
-                        adapter.id,
-                        adapter instanceof HiggsfieldAdapter ? (filePath, contentType, uploadSignal) => adapter.uploadFile(filePath, contentType, uploadSignal) : undefined,
-                    ) : [];
+                const references = !draftTaskID && adapter.prepareReferences ? await adapter.prepareReferences(take.sentReferences ?? [], { delivery, signal }) : [];
                 signal.throwIfAborted();
                 const project = adapter.id.startsWith('runway-') ? (await this.operations.listProjects()).projects.find((item) => item.id === entry.projectID) : undefined;
                 const result = await adapter.submit(take, references, draftTaskID, signal, project ? { ...project, sessionID: entry.sessionID } : undefined, async () => {
@@ -394,7 +384,8 @@ export class GenerationRunner {
                         if (target.status !== 'preparing') throw new Error('投入前のテイクの状態が変わりました。');
                         for (const member of generationGroup(data, target)) {
                             member.status = 'submitting';
-                            member.job = { ...member.job, submittedAt: new Date().toISOString(), error: undefined };
+                            // 同期型の画像 API は応答までが生成時間なので、投入時点で実行中として記録する
+                            member.job = { ...member.job, submittedAt: new Date().toISOString(), ...(adapter.isSynchronous === true ? { engineStatus: 'running' as const } : {}), error: undefined };
                         }
                     });
                     step = 'submit';
@@ -458,8 +449,12 @@ export class GenerationRunner {
                     if (target.job?.error?.step === 'poll') delete target.job.error;
                     if (target.cost && result.tokens !== undefined) {
                         target.cost.tokens = result.tokens;
-                        target.cost.usd = result.tokens / 1_000_000 * modelarkTokenPrice(target.engine!, (target.cost.referenceVideoSeconds ?? 0) > 0);
-                        target.cost.actualJpy = target.cost.usd * target.cost.fxRate;
+                        // 使用量から実績額を求められるモデルだけ、見積もり額を実績額で置き換える
+                        const usd = resolveModel(target.engine!).model.priceFromUsage?.(target.engine!, result.tokens, target.cost.referenceVideoSeconds ?? 0);
+                        if (usd !== undefined) {
+                            target.cost.usd = usd;
+                            target.cost.actualJpy = usd * target.cost.fxRate;
+                        }
                     }
                     if (target.cost && result.actualUsd !== undefined) {
                         target.cost.usd = result.actualUsd;
@@ -491,7 +486,7 @@ export class GenerationRunner {
                                 const extension = metadata.format === 'jpeg' ? 'jpg' : metadata.format!;
                                 outputStep = 'import';
                                 const suffix = (target.groupSize ?? 1) > 1 ? String.fromCharCode(97 + index) : '';
-                                const modelName = imageModels[target.engine!.model as keyof typeof imageModels].replaceAll(' ', '');
+                                const modelName = resolveModel(target.engine!).model.fileLabel;
                                 const name = `Take${String(target.number).padStart(2, '0')}${suffix}_${modelName}.${extension}`;
                                 await this.importOutput(entry, target.id, imagePath, name);
                             }
@@ -536,10 +531,7 @@ export class GenerationRunner {
                 signal.throwIfAborted();
                 step = 'import';
                 const engine = take.engine!;
-                const modelName = engine.model.startsWith('minimax/') ?
-                    (engine.model.startsWith('minimax/h3-max-turbo/') ? 'H3MaxTurbo' : engine.model.startsWith('minimax/h3-max/') ? 'H3Max' : 'H3') :
-                    engine.model.startsWith('sand/magi-2/') ? 'MAGI2' :
-                        engine.model === 'h3' ? 'H3' : engine.model === 'seedance-2.5' ? 'Seedance2.5' : engine.model === 'seedance-2.5-flash' ? 'Seedance2.5Flash' : 'Seedance2.0';
+                const modelName = resolveModel(engine).model.fileLabel;
                 const name = `Take${String(take.number).padStart(2, '0')}_${modelName}${engine.draft ? '_draft' : ''}.mp4`;
                 await this.importOutput(entry, take.id, downloaded, name);
                 downloaded = undefined;

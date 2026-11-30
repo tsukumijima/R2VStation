@@ -6,9 +6,8 @@ import { chromium, errors, type BrowserContext, type Locator, type Page } from '
 import { z } from 'zod';
 
 import { TransientPollError } from '~/.server/engines/adapter';
-import { capabilities, imageModels, isImageEngine } from '~/.server/engines/capabilities';
-import { estimateCost } from '~/.server/engines/pricing';
-import { formatReference } from '~/.server/engines/prompt';
+import { capabilities, isImageEngine } from '~/.server/engines/capabilities';
+import { runwayModelLabel } from '~/.server/engines/providers/runway';
 import { resolveSendFile } from '~/.server/engines/references';
 import { identify, readJSON, sameFile, serialize, writeJSON } from '~/.server/fs';
 import { identitySchema } from '~/.server/schema';
@@ -18,7 +17,6 @@ import type { EngineAdapter, GenerationProject, PollResult, PreparedReference, S
 import type { Operations } from '~/.server/operations';
 import type { Take } from '~/.server/schema';
 
-const models = { 'seedance-2.5': 'Seedance 2.5', 'seedance-2.5-flash': 'Seedance 2.5 Flash', 'seedance-2.0': 'Seedance 2.0', h3: 'MiniMax H3', ...imageModels };
 const stepNames: Record<string, string> = {
     browser: 'ブラウザの起動', login: 'ログインの確認', session: 'セッションの準備', model: 'モデルの選択',
     mode: '生成モードの選択', settings: '設定の指定', references: '参照の追加', prompt: 'プロンプトの入力',
@@ -427,8 +425,7 @@ export class RunwayBrowser {
         setStep('settings');
         const engine = take.engine;
         if (!engine || !engine.engineId.startsWith('runway-')) throw new Error('Runway のエンジンを選んでください。');
-        if (!(engine.model in models)) throw new Error('Runway ではこのモデルを使えません。');
-        const model = models[engine.model as keyof typeof models];
+        const model = runwayModelLabel(engine);
         const isImage = isImageEngine(engine);
         const ability = capabilities(engine);
         if (isImage && !ability.imageCounts.includes(engine.imageCount ?? 1)) throw new Error('Runway の画像枚数は1枚か4枚にしてください。');
@@ -1224,10 +1221,6 @@ export class RunwayBrowser {
 
 /** Unlimited とクレジットの画面操作を共有し、生成エンジンのアダプタとして提供する。 */
 export class RunwayAdapter implements EngineAdapter {
-    readonly capabilities = capabilities;
-    readonly formatReference = formatReference;
-    readonly estimate = estimateCost;
-
     /**
      * @param id 料金と同時実行の規則を区別するエンジン ID
      * @param browser サーバーが所有する1つのブラウザ

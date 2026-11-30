@@ -4,7 +4,7 @@ import dayjs from 'dayjs';
 
 import { IMAGE_QUALITY_LABELS } from '~/components/GenerateViewModels';
 import { TwoStepButton } from '~/components/TwoStepButton';
-import { formatJpy } from '~/utils/PromptDoc';
+import { formatEstimate, formatJpy } from '~/utils/PromptDoc';
 
 import styles from './GenerateBar.module.scss';
 
@@ -105,7 +105,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
     if (engine.isBillable === true && budget.limitJpy !== null && estimate !== null && spentJpy + estimate.jpy > budget.limitJpy) {
         reasons.push(`今月の上限 ¥${formatJpy(budget.limitJpy)} を超えるため生成できません (実績 ¥${formatJpy(budget.usedJpy)}・投入済み ¥${formatJpy(budget.committedJpy)})`);
     }
-    // 作り方 (R2V・T2V・I2V) が分かれるモデルは、モデルの名前と作り方を別々に選ぶ
+    // 作り方 (R2V など) が分かれるモデルは、モデルの名前と作り方を別々に選ぶ
     const families = [...new Map(engine.models.map(item => [item.family, item])).values()];
     const modes = engine.models.filter(item => item.family === model.family);
     const notes = estimate?.note !== null && estimate?.note !== undefined && engine.isBillable === true
@@ -116,7 +116,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
         ? (isEstimatePending === true ? '計算中' : '見積もれません')
         : engine.isBillable === false
             ? '追加の料金なし'
-            : estimate.credits !== null ? `${estimate.credits.toLocaleString('ja-JP')} クレジット / 約 ¥${formatJpy(estimate.jpy)}` : `約 ¥${formatJpy(estimate.jpy)}`;
+            : estimate.credits !== null ? `${estimate.credits.toLocaleString('ja-JP')} クレジット / ${formatEstimate(estimate.jpy, estimate.usd)}` : formatEstimate(estimate.jpy, estimate.usd);
     const estimateTooltip = [
         estimate === null
             ? (isEstimatePending === true ? '見積もりを計算しています' : '入力を直すと見積もりを出します')
@@ -157,7 +157,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
             isTwoStep={engine.isBillable}
             label="生成"
             // 畳んだシートは隣に見積もりが出ているので、2回目の文言を短くしてモデル名の幅を残す
-            armedLabel={variant === 'compact' ? '生成を確定' : `約 ¥${formatJpy(estimate?.jpy ?? 0)} で生成`}
+            armedLabel={variant === 'compact' ? '生成を確定' : `${formatEstimate(estimate?.jpy ?? 0, estimate?.usd)} で生成`}
             icon={isImage === true ? 'solar:gallery-add-linear' : 'solar:videocamera-record-linear'}
             className={styles['generate-bar__generate']}
             isDisabled={reasons.length > 0 || estimate === null}

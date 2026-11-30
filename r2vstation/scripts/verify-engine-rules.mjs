@@ -6,10 +6,20 @@ import path from 'node:path';
 
 import { tsImport } from 'tsx/esm/api';
 
-const { selectNextTakes, capabilities } = await tsImport('../app/.server/engines/capabilities.ts', import.meta.url);
-const { estimateCost, readExchangeRate } = await tsImport('../app/.server/engines/pricing.ts', import.meta.url);
+const { capabilities } = await tsImport('../app/.server/engines/capabilities.ts', import.meta.url);
+const { selectNextTakes } = await tsImport('../app/.server/engines/providers/runway/queue.ts', import.meta.url);
+const { estimateCost: estimate, readExchangeRate } = await tsImport('../app/.server/engines/pricing.ts', import.meta.url);
 const { expandPrompt, countPromptCharacters } = await tsImport('../app/.server/engines/prompt.ts', import.meta.url);
-const { ModelArkAdapter } = await tsImport('../app/.server/engines/modelark.ts', import.meta.url);
+const { referenceFormatter } = await tsImport('../app/.server/engines/providers/index.ts', import.meta.url);
+
+/** 出力設定と参照の集計から見積もる。
+ * @param engine 出力設定
+ * @param referenceVideoSeconds 参照動画の合計秒数
+ * @param imageCount 参照画像の枚数
+ * @param fx 相場
+ * @returns 見積もり
+ */
+const estimateCost = (engine, referenceVideoSeconds, imageCount, fx) => estimate({ engine, referenceVideoSeconds, imageCount, referenceTokens: 0, promptCharacters: 0 }, fx);
 const engine = { engineId: 'modelark', model: 'seedance-2.5', resolution: '720p', ratio: '16:9', duration: 5, generateAudio: true, draft: false };
 
 /** モデルと課金経路だけが異なる待ち行列の行を作る。
@@ -48,6 +58,7 @@ const prices = [
     [{ engineId: 'runway-credits', duration: 10 }, 5, 0, 3.75],
     [{ engineId: 'runway-credits', duration: 10, resolution: '1080p' }, 5, 0, 8.5],
     [{ engineId: 'runway-credits', duration: 10, draft: true, resolution: '1080p' }, 0, 0, 2],
+    // 720p は Runway の画面で確認した1秒30クレジット
     [{ engineId: 'runway-credits', model: 'seedance-2.0', duration: 10 }, 0, 0, 3],
     [{ engineId: 'runway-credits', model: 'seedance-2.0', duration: 10, resolution: '1080p' }, 0, 0, 4],
     [{ engineId: 'runway-credits', model: 'h3', duration: 10, resolution: '2K' }, 5, 2, 2.19],
@@ -74,8 +85,7 @@ const second = { refId: randomUUID(), identity: { ...identity, ino: '3' }, path:
 const block = { id: randomUUID(), content: { paragraphs: [[{ type: 'text', text: 'Block ' }, { type: 'ref', refId: second.refId }]] } };
 const input = { engine, references: [second, first], prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: 'Subject ' }, { type: 'ref', refId: first.refId }]] }, { type: 'block', blockId: block.id }] } };
 assert.equal(expandPrompt(input, [block]), 'Subject @Image 2\nBlock @Image 1');
-const adapter = new ModelArkAdapter({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:10607/api/v3' });
-assert.equal(expandPrompt(input, [block], adapter.formatReference), 'Subject @Image2\nBlock @Image1');
+assert.equal(expandPrompt(input, [block], referenceFormatter('modelark')), 'Subject @Image2\nBlock @Image1');
 assert.equal(countPromptCharacters('A😀日'), 3);
 assert.throws(() => expandPrompt({ ...input, references: [] }, [block]), /参照/);
 const identityBlock = { ...block, content: { paragraphs: [[{ type: 'ref', identity: first.identity, path: first.path }]] } };

@@ -40,7 +40,7 @@ import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
 import { useSaveUIState } from '~/hooks/useUIState';
 import { isSessionPaneCollapsed } from '~/stores/navigation';
 import { adoptStoredUploadDestination, describeUploadDestination, lastUploadDestination, rememberUploadDestination } from '~/stores/uploadDestination';
-import { expandPromptDoc, formatJpy, getReferenceLimitProblems, isSameIdentity } from '~/utils/PromptDoc';
+import { expandPromptDoc, formatEstimate, getReferenceLimitProblems, isSameIdentity } from '~/utils/PromptDoc';
 import { stableStringify } from '~/utils/stableStringify';
 import { createUUID } from '~/utils/uuid';
 
@@ -521,7 +521,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
         const fresh = added
             .filter(reference => draft.value.references.some(existing => isSameIdentity(existing.identity, reference.identity)) === false)
             .map(reference => ({ ...reference, refId: createUUID() }));
-        // 参照を1件だけ使う作り方 (I2V) では、足した参照で置き換える
+        // 参照を1件だけ受け付けるモデルでは、追加した参照で置き換える
         // 本文のチップは refId で参照を指すので、置き換える前の参照の refId を引き継いで対応を保つ
         const replacing = fresh.at(-1);
         if (model.referenceLimits.total === 1 && replacing !== undefined) {
@@ -656,17 +656,14 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     // 見積もりは保存済みの下書きで loader が作るので、手元の変更が保存されて読み直されるまでは「計算中」にする
     const isDraftSaved = stableStringify(draft.value) === stableStringify(session.draft);
     const quote = isDraftSaved === true ? generation?.estimate ?? null : null;
-    // 多くのモデルでは空のプロンプトでの意図しない課金を防ぐが、MAGI-2 の I2V・R2V は公式仕様どおりプロンプト省略を許可する
-    const isPromptOptional = model.model === 'sand/magi-2/image-to-video' || model.model === 'sand/magi-2/reference-to-video';
-    const isPromptEmpty = isPromptOptional === false && promptText.trim() === '';
+    // 空のプロンプトでの意図しない課金を防ぎ、公式仕様でプロンプトを省略できるモデルだけ空のまま生成できる
+    const isPromptEmpty = model.isPromptOptional === false && promptText.trim() === '';
     const selectedEngine = engines.find(engine => engine.engineId === (draft.value.engine as EngineSettings).engineId);
     const localProblems = [
         ...(isPromptEmpty === true ? ['プロンプトを書くと生成できます'] : []),
         ...limitProblems,
-        // 1枚の画像を動かす作り方 (I2V) は、画像がないと生成できない
-        ...(model.mode?.id === 'image-to-video' && references.every(reference => reference.kind !== 'image') ? ['動かす画像を参照に1枚追加すると生成できます'] : []),
-        // MAGI-2 R2V は参照が1件以上必須
-        ...(model.model === 'sand/magi-2/reference-to-video' && references.length === 0 ? ['MAGI-2 R2V は参照を1件以上追加すると生成できます (参照なしは T2V を選択)'] : []),
+        // 参照が必須のモデルは、参照を1件以上追加するまで生成できない
+        ...(model.requiresReference === true && references.length === 0 ? [`${model.label} は参照を1件以上追加すると生成できます`] : []),
         ...(isOverPromptLimit === true ? [`プロンプトが ${promptText.length - (model.promptMaxChars ?? 0)} 文字多すぎます`] : []),
     ];
     const blockedReasons = [
@@ -682,16 +679,17 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
      *
      * @param take 積んだテイク
      * @param estimateJpy 承認した見積もり
+     * @param estimateUsd 承認した見積もりのドルの額
      * @returns スナックバーの文
      */
-    const queuedMessage = (take: TakeView, estimateJpy: number): string => {
+    const queuedMessage = (take: TakeView, estimateJpy: number, estimateUsd: number | undefined): string => {
         const takeEngine = take.engine;
         // 課金のないエンジン (Runway Unlimited) では金額を出さない
         const isBillable = takeEngine !== undefined && findCapabilityEntry(generation?.capabilities ?? [], takeEngine)?.isBillable !== false;
-        const price = isBillable === true ? ` (約 ¥${formatJpy(estimateJpy)})` : '';
+        const price = isBillable === true ? `${formatEstimate(estimateJpy, estimateUsd)} で` : '';
         // 画像の組は、何枚を同時に作るかも添える
         const count = (take.groupSize ?? 1) > 1 ? ` (${take.groupSize}枚)` : '';
-        return `${formatTakeName({ number: take.number })}${count} を待ち行列に積みました${price}。順番が来たら投入し、届いたら結果の流れの一番下に並びます。`;
+        return `${formatTakeName({ number: take.number })}${count} を${price}待ち行列に積みました。順番が来たら投入し、届いたら結果の流れの一番下に並びます。`;
     };
 
     /**
@@ -710,7 +708,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
         // 生成したら結果の流れの一番下へ送り、スマホではシートを畳んで結果が入るのを見せる
         revealRequest.value = { takeId: result.result.id, key: (revealRequest.value?.key ?? 0) + 1 };
         isSheetOpen.value = false;
-        void showSnackbar('success', queuedMessage(result.result, quote.cost.estimatedJpy));
+        void showSnackbar('success', queuedMessage(result.result, quote.cost.estimatedJpy, quote.cost.usd));
     };
 
     // 完了した下書きのテイクを選んだら、本生成の見積もりを1回だけ問い合わせる
@@ -1348,7 +1346,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             />
             <ReferencePickerModal
                 isOpen={isPickerOpen.value}
-                // いまの作り方で使えない種類 (I2V の動画・音声など) は選ぶ面に出さない
+                // いまのモデルで使えない種類の参照は選ぶ面に出さない
                 references={catalog.map(toCatalogItem).filter(reference => model.referenceLimits[reference.kind] > 0)}
                 // 選んだ状態は、身元で引き当てた現在地で示す
                 selectedPaths={new Set(references.filter(item => item.isMissing === false).map(item => item.path))}
@@ -1610,6 +1608,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             finalizeOptions={canFinalize === true && finalizeQuote !== null ? [{
                 resolution: finalizeQuote.composition.engine.resolution,
                 estimateJpy: finalizeQuote.cost.estimatedJpy,
+                estimateUsd: finalizeQuote.cost.usd ?? null,
                 // 課金は本生成で実際に投入するエンジン (下書きのテイクのエンジン) で決める。編集中のエンジンの設定では決めない
                 isBillable: finalizeQuote.capabilities.isBillable,
             }] : []}
@@ -1625,7 +1624,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     return;
                 }
                 revealRequest.value = { takeId: result.result.id, key: (revealRequest.value?.key ?? 0) + 1 };
-                void showSnackbar('success', `${source !== undefined ? formatTakeName({ number: source.number }) : '下書き'} を ${finalizeQuote.composition.engine.resolution} で本生成します。${queuedMessage(result.result, finalizeQuote.cost.estimatedJpy)}`);
+                void showSnackbar('success', `${source !== undefined ? formatTakeName({ number: source.number }) : '下書き'} を ${finalizeQuote.composition.engine.resolution} で本生成します。${queuedMessage(result.result, finalizeQuote.cost.estimatedJpy, finalizeQuote.cost.usd)}`);
             }}
             onRestorePrompt={restoreFromTake}
             onRecoverGeneration={(takeId) => {

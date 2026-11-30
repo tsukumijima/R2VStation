@@ -14,7 +14,7 @@ import type { SettingsLoaderData } from '~/routes/settings';
 
 
 type EditableConfig = SettingsLoaderData['config'];
-type ProviderKey = 'higgsfield' | 'modelark' | 'fal' | 'openai' | 'google';
+type ProviderKey = 'higgsfield' | 'wavespeed' | 'modelark' | 'fal' | 'openai' | 'google';
 type RestartRequiredField = SettingsLoaderData['pendingRestartFields'][number];
 
 interface ConfigPatch {
@@ -22,6 +22,7 @@ interface ConfigPatch {
     modelark?: { apiKey?: string; baseUrl?: string };
     fal?: { apiKey?: string; baseUrl?: string };
     higgsfield?: { apiKey?: string; baseUrl?: string };
+    wavespeed?: { apiKey?: string; baseUrl?: string };
     openai?: { apiKey?: string; baseUrl?: string };
     google?: { apiKey?: string; baseUrl?: string };
     runway?: { userDataDir?: string };
@@ -58,12 +59,22 @@ const PROVIDER_SPECS: ProviderSpec[] = [
     {
         key: 'higgsfield',
         title: 'Higgsfield',
-        subtitle: 'MAGI-2 (R2V / I2V / T2V・1080p・$0.08/秒)',
+        subtitle: 'MAGI-2 R2V (1080p・$0.08/秒)',
         icon: 'solar:clapperboard-play-linear',
         apiKeyLabel: 'API キー (KEY_ID:KEY_SECRET)',
         apiKeyPlaceholder: 'your-key-id:your-key-secret',
         apiKeyHint: 'Higgsfield コンソールで発行した Key ID と Key Secret をコロン区切りで入力します',
         defaultBaseUrl: 'https://api.higgsfield.ai',
+    },
+    {
+        key: 'wavespeed',
+        title: 'WaveSpeedAI',
+        subtitle: 'MAGI-2 R2V (1080p・$0.08/秒)',
+        icon: 'solar:clapperboard-play-linear',
+        apiKeyLabel: 'API キー',
+        apiKeyPlaceholder: 'API キーを入力',
+        apiKeyHint: 'WaveSpeedAI のダッシュボードで発行した API キーを入力します',
+        defaultBaseUrl: 'https://api.wavespeed.ai/api/v3',
     },
     {
         key: 'modelark',
@@ -78,7 +89,7 @@ const PROVIDER_SPECS: ProviderSpec[] = [
     {
         key: 'fal',
         title: 'fal.ai',
-        subtitle: 'H3 / H3 Max / H3 Max Turbo',
+        subtitle: 'H3 R2V / H3 Max R2V / H3 Max Turbo R2V',
         icon: 'solar:clapperboard-play-linear',
         apiKeyLabel: 'API キー (KEY_ID:KEY_SECRET)',
         apiKeyPlaceholder: 'your-key-id:your-key-secret',
@@ -122,7 +133,7 @@ function mergePatch(base: ConfigPatch, next: ConfigPatch): ConfigPatch {
     if (next.runway !== undefined) merged.runway = { ...base.runway, ...next.runway };
     if (next.worker !== undefined) merged.worker = { ...base.worker, ...next.worker };
     if (next.budget !== undefined) merged.budget = { ...base.budget, ...next.budget };
-    for (const key of ['higgsfield', 'modelark', 'fal', 'openai', 'google'] as const) {
+    for (const key of ['higgsfield', 'wavespeed', 'modelark', 'fal', 'openai', 'google'] as const) {
         if (next[key] !== undefined) {
             merged[key] = { ...base[key], ...next[key] };
         }
@@ -152,6 +163,10 @@ function mergeIncomingConfig(current: EditableConfig, incoming: EditableConfig, 
         higgsfield: {
             apiKey: dirtyFields.has('higgsfield.apiKey') === true ? current.higgsfield.apiKey : incoming.higgsfield.apiKey,
             baseUrl: dirtyFields.has('higgsfield.baseUrl') === true ? current.higgsfield.baseUrl : incoming.higgsfield.baseUrl,
+        },
+        wavespeed: {
+            apiKey: dirtyFields.has('wavespeed.apiKey') === true ? current.wavespeed.apiKey : incoming.wavespeed.apiKey,
+            baseUrl: dirtyFields.has('wavespeed.baseUrl') === true ? current.wavespeed.baseUrl : incoming.wavespeed.baseUrl,
         },
         openai: {
             apiKey: dirtyFields.has('openai.apiKey') === true ? current.openai.apiKey : incoming.openai.apiKey,

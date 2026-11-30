@@ -24,6 +24,7 @@ const PROVIDER_META: { key: string; label: string; isCreditBased: boolean; isFre
     { key: 'modelark', label: 'ModelArk (Seedance)', isCreditBased: false, isFree: false },
     { key: 'fal', label: 'fal.ai (H3)', isCreditBased: false, isFree: false },
     { key: 'higgsfield', label: 'Higgsfield (MAGI-2)', isCreditBased: false, isFree: false },
+    { key: 'wavespeed', label: 'WaveSpeedAI (MAGI-2)', isCreditBased: false, isFree: false },
     { key: 'openai', label: 'OpenAI (GPT Image)', isCreditBased: false, isFree: false },
     { key: 'google', label: 'Google (Nano Banana)', isCreditBased: false, isFree: false },
 ];
@@ -42,6 +43,7 @@ export function defaultSessionAutoPolicy(): SessionAutoPolicy {
             modelark: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 1000 },
             fal: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 500 },
             higgsfield: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 500 },
+            wavespeed: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 500 },
             openai: { enabled: false, maxTakes: 6, maxCredits: null, maxJpy: 300 },
             google: { enabled: false, maxTakes: 6, maxCredits: null, maxJpy: 200 },
         },

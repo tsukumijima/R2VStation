@@ -15,7 +15,9 @@ import dayjs from 'dayjs';
 import { chromium } from 'patchright';
 import { UNSAFE_decodeViaTurboStream as decode } from 'react-router';
 import sharp from 'sharp';
+import { tsImport } from 'tsx/esm/api';
 
+const { identify } = await tsImport('../app/.server/fs.ts', import.meta.url);
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const directory = await mkdtemp(path.join(tmpdir(), 'r2vstation-resilience-'));
 const preload = path.join(directory, 'preload.mjs');
@@ -29,7 +31,7 @@ const higgsRequests = new Map();
 const googleInteractions = new Map();
 const sockets = new Set();
 const engine = { engineId: 'modelark', model: 'seedance-2.5', resolution: '720p', ratio: '16:9', duration: 5, generateAudio: true, draft: false };
-const higgs = { ...engine, engineId: 'higgsfield', model: 'sand/magi-2/text-to-video', resolution: '1080p' };
+const higgs = { ...engine, engineId: 'higgsfield', model: 'sand/magi-2/reference-to-video', resolution: '1080p' };
 const openai = { ...engine, engineId: 'openai', model: 'gpt-image-2.6-flare', resolution: '1K', duration: 0, generateAudio: false, imageCount: 1 };
 const google = { ...openai, engineId: 'google', model: 'gemini-nano-banana-2.1', imageCount: 4 };
 const now = new Date().toISOString();
@@ -51,6 +53,11 @@ async function mockRequest(request, response) {
     const url = new URL(request.url, mockBase);
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
+    if (request.method === 'PUT' && url.pathname.startsWith('/upload/')) {
+        response.writeHead(200);
+        response.end();
+        return;
+    }
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
     const send = (status, value) => {
         response.writeHead(status, { 'Content-Type': 'application/json' });
@@ -62,6 +69,10 @@ async function mockRequest(request, response) {
     const token = request.headers.authorization;
     if (request.method === 'POST') {
         assert.ok(token?.includes('mock') || request.headers['x-goog-api-key'] === 'mock-google');
+        if (url.pathname === '/files/generate-upload-url') {
+            const uploadId = randomUUID();
+            return send(200, { public_url: `${mockBase}/files/${uploadId}`, upload_url: `${mockBase}/upload/${uploadId}`, upload_headers: {} });
+        }
         requests.push({ pathname: url.pathname, token, body });
     }
     if (request.method === 'POST' && url.pathname === '/api/v3/contents/generations/tasks') {
@@ -234,7 +245,15 @@ async function createSession(f, name, settings = engine) {
     const folder = path.join(f.projectPath, '04_Media', 'Generated', kind === 'image' ? 'Images' : 'Videos', name);
     const id = randomUUID();
     const file = path.join(folder, 'Session.json');
-    const draft = { engine: settings, references: [], prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: name }]] }] } };
+    const references = [];
+    if (settings.engineId === 'higgsfield') {
+        const refDir = path.join(f.projectPath, '02_Reference', 'Other');
+        const refPath = path.join(refDir, 'ref.png');
+        await mkdir(refDir, { recursive: true });
+        await writeFile(refPath, Buffer.from(png, 'base64'));
+        references.push({ refId: randomUUID(), kind: 'image', path: 'Sample Project/02_Reference/Other/ref.png', identity: await identify(refPath) });
+    }
+    const draft = { engine: settings, references, prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: name }]] }] } };
     await mkdir(folder, { recursive: true });
     await writeFile(file, JSON.stringify({ schemaVersion: 1, id, name, kind, createdAt: now, draft, versions: [], takes: [] }));
     return { id, folder, file, route: `/projects/${f.projectID}/sessions/${id}`, projectID: f.projectID };
