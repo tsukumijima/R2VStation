@@ -17,7 +17,7 @@ export interface WaveSpeedModel extends ModelDefinition {
 
 export const waveSpeedModels: WaveSpeedModel[] = [
     {
-        id: 'sand-ai/magi-2/reference-to-video', label: 'MAGI-2 R2V', fileLabel: 'MAGI2',
+        id: 'sand-ai/magi-2/reference-to-video', label: 'MAGI-2', fileLabel: 'MAGI2',
         // WaveSpeedAI では参照なしのテキストだけでも生成でき、prompt は必須
         // https://wavespeed.ai/docs/docs-api/sand-ai/magi-2/reference-to-video
         capabilities: magi2Capabilities({ requiresPrompt: true }),

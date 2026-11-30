@@ -32,12 +32,16 @@ R2VStation は、動画生成 AI で映像作品を作るための個人用の�
 | `projectsRoot` | 作品フォルダの置き場 (既定 `~/Documents/R2VStation Projects`) |
 | `modelark.apiKey` / `modelark.baseUrl` | ModelArk の API キーと接続先 |
 | `fal.apiKey` / `fal.baseUrl` | fal.ai の API キーとキュー API の接続先 |
-| `runway.userDataDir` | Runway の自動操作に使う専用の Chrome プロファイル |
+| `wavespeed.apiKey` / `wavespeed.baseUrl` | WaveSpeedAI の API キーと接続先 |
+| `higgsfield.apiKey` / `higgsfield.baseUrl` | Higgsfield の API キーと接続先 |
+| `openai.apiKey` / `openai.baseUrl` | OpenAI の API キーと接続先 |
+| `google.apiKey` / `google.baseUrl` | Google (Gemini API) の API キーと接続先 |
 | `worker.url` | Worker の接続先 |
 | `budget.monthlyLimitJpy` | 課金のある投入の月の上限 (円)。`null` なら上限なし |
 | `cloudflaredPath` | quick tunnel に使う cloudflared の場所 |
 
-次回の起動でも残す画面の状態 (列の幅・直前のアップロード先・最後に開いた作品) は `r2vstation/data/ui-state.json` に、作り直せるもの (縮小画像・サムネイル・為替レート・素材ツールの結果) は `r2vstation/data/cache/` に置く。
+次回の起動でも残す画面の状態 (列の幅・直前のアップロード先・最後に開いた作品) は `r2vstation/data/ui-state.json` に、作り直せるもの (縮小画像・サムネイル・為替レート・素材ツールの結果) は `r2vstation/data/cache/` に置く。  
+Web サービスの自動操作に使う Chrome のプロファイルは `r2vstation/data/headless-chrome-profile/` に固定し、設定では変えない。
 
 ## 画面の構成
 
@@ -136,20 +140,24 @@ R2VStation Projects/
 - 定型文ブロックは、プロンプトの中でブロックとして表示し、元と連動する。段落ごとに「このプロンプトだけ書き換える」ことができ、書き換えた段落だけがそのプロンプト固有になる (色と印で見分けられ、元の定型文を直しても上書きされない。元の段落とは位置で対応させる)。ブロック全体を自由に直したいときはインライン化して普通の文に戻す。版には、そのとき使った定型文の写しを残す
 - ModelArk と fal に送る参照画像は元の画質のまま送り、エンジンの上限 (ModelArk は各辺 6000px 以下・30MB 未満) を超える画像だけを縮小する。料金は画像の大きさで変わらないので、大きさを選ぶ設定は持たない
 - 動画生成で使う参照の上限は、どのエンジンでも Seedance 2.0 に合わせる (画像9枚・動画3本・音声3本・合計15件、動画と音声の尺はそれぞれ合計15秒)。  
-  エンジン側の上限がさらに厳しいときはそちらに従う (fal の R2V は合計12件、T2V は参照なし、I2V は画像1枚)。  
+  エンジン側の上限がさらに厳しいときはそちらに従う (fal は合計12件)。  
   Seedance 2.5 の公式上限は動画・音声それぞれ30秒だが、アプリでは各15秒にそろえる ([公式 API の Video / Audio input requirements](https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api?redirect=1))
 
 ## 生成
 
 | エンジン | モデル | 課金 |
 |---|---|---|
-| ModelArk | Seedance 2.5 / 2.0 | あり (Seedance 2.5 は Draft に対応) |
-| Runway Unlimited | Seedance 2.5 / 2.0 | なし (480p・720p のみ) |
-| Runway クレジット | Seedance 2.5 / 2.0、MiniMax H3 | あり |
-| fal.ai | MiniMax H3 R2V 、H3 Max R2V / T2V 、H3 Max Turbo T2V / I2V | あり (必ず音声つき) |
+| Runway Unlimited | Seedance 2.5 / 2.5 Flash / 2.0 | なし (480p・720p のみ) |
+| Runway クレジット | Seedance 2.5 / 2.5 Flash / 2.0、MiniMax H3 | あり |
+| ModelArk | Seedance 2.5 / 2.5 Flash / 2.0 | あり (Seedance 2.5 は Draft に対応) |
+| fal.ai | MiniMax H3 / H3 Max / H3 Max Turbo | あり (必ず音声つき) |
+| WaveSpeedAI | MAGI-2 | あり |
+| Higgsfield | MAGI-2 | あり |
 
 尺はどのエンジンでも最大15秒にそろえる。  
-エンジンの選択肢は、サーバーが返す能力表 (モデルごとの解像度・縦横比・尺・音声・参照の上限・課金の有無) から作る。
+エンジンの選択肢は、サーバーが返す能力表 (モデルごとの解像度・縦横比・尺・音声・参照の上限・課金の有無) から作る。  
+動画のモデルはすべて参照から作る R2V (Reference to Video) なので、生成バーはエンジンとモデルの2つだけを選ぶ。  
+エンジンは上の表の順 (Runway の2つ、ModelArk、fal.ai、WaveSpeedAI、Higgsfield) に並べ、画像のエンジンは Runway の2つ、OpenAI、Google の順に並べる。設定画面と自律生成ポリシーも同じ順にする。
 
 - 生成ボタンの隣に、現在の入力でのクレジットと日本円の見積もりを出す。円相場は公開の為替 API から1日1回取得してキャッシュする
 - 課金のある投入は2段階で押す。1回目で「約 ¥X で生成」に変わり、もう一度押すと投入する
@@ -169,7 +177,8 @@ R2VStation Projects/
 
 Runway は API ではなく、利用者が普段使う Web アプリを Playwright で自動操作する。  
 API で投入した生成は Web のセッションに残らず、Unlimited の枠も使えないためである。  
-ブラウザは `runway.userDataDir` の専用プロファイルで、画面に見えるウィンドウ (ダークモード、画面に収まる大きさ) として開く。  
+ブラウザは `r2vstation/data/headless-chrome-profile/` の専用プロファイルで、画面に見えるウィンドウ (ダークモード、画面に収まる大きさ) として開く。  
+Chrome の起動・終了と操作の直列化は Web サービスに依存しない共通の部品 (`r2vstation/app/.server/headless-browser.ts`) が受け持ち、Runway 固有の画面操作はその上に載せる。同じプロファイルを開ける Chrome は1つだけなので、ほかの Web サービスを自動操作するときも同じ Chrome を共有する。  
 ログインは利用者が一度だけ手で行い、切れていたら投入を止めて理由を返す。
 
 - R2VStation のセッションと Runway のセッションは 1:1 にする。最初の投入で作った Runway のセッションの URL を `Session.json` に記録し、以後の投入は同じセッションに入れる。名前は「作品名 / セッション名」にそろえる。セッションのフォルダを複製したときは、複製先が最初の投入で自分の Runway セッションを作る

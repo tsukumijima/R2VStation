@@ -17,7 +17,7 @@ export interface HiggsfieldModel extends ModelDefinition {
 
 export const higgsfieldModels: HiggsfieldModel[] = [
     {
-        id: 'sand/magi-2/reference-to-video', label: 'MAGI-2 R2V', fileLabel: 'MAGI2',
+        id: 'sand/magi-2/reference-to-video', label: 'MAGI-2', fileLabel: 'MAGI2',
         // Higgsfield の R2V は参照が1件以上必須で、プロンプトは省略できる
         capabilities: magi2Capabilities({ isPromptOptional: true, requiresReference: true }),
         price: magi2Price,

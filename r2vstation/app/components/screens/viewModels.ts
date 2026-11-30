@@ -10,7 +10,6 @@ import type {
     EngineId,
     EngineOption,
     ModelCapability,
-    ModelId,
     MonthlyBudget,
     PromptBlockItem,
     ReferenceItem,
@@ -39,12 +38,6 @@ type ReferenceAvailability = SessionDetailView['referenceAvailability'][number];
 export type GenerationEstimate = NonNullable<GenerationData['estimate']>;
 type EstimateCost = GenerationEstimate['cost'];
 
-/** 作り方の表示名と説明 (モデルの識別子の末尾の xxx-to-video) */
-const MODEL_MODES: Partial<Record<string, { label: string; description: string }>> = {
-    'reference-to-video': { label: 'R2V', description: '参照の画像・動画・音声から作ります' },
-};
-
-
 // ***** エンジンと見積もり *****
 
 /**
@@ -67,7 +60,6 @@ export function toEngineOptions(capabilities: GenerationData['capabilities']): E
                 models: entries.map((entry): ModelCapability => ({
                     model: entry.model,
                     label: entry.modelLabel,
-                    ...describeModel(entry.model, entry.modelLabel),
                     resolutions: entry.resolutions,
                     ratios: entry.ratios,
                     durations: entry.durations,
@@ -143,28 +135,6 @@ export function toMonthlyBudget(usage: GenerationData['monthlyUsage']): MonthlyB
 export function findCapabilityEntry(capabilities: readonly CapabilityEntry[], engine: Pick<CapabilityEntry, 'engineId' | 'model'>): CapabilityEntry | undefined {
     return capabilities.find(entry => entry.engineId === engine.engineId && entry.model === engine.model);
 }
-
-/**
- * モデルの識別子を、モデルの名前と作り方に分ける
- *
- * fal のモデルは minimax/h3-max/reference-to-video のように、末尾に作り方 (xxx-to-video) を持つ。
- * サーバーの表示名は「H3 Max R2V」のように作り方を含むので、末尾の作り方を外した部分をモデルの名前にする。
- *
- * @param model モデル
- * @param label サーバーが返すモデルの表示名
- * @returns モデルの名前・表示名と、作り方 (作り方が分かれないモデルは null)
- */
-function describeModel(model: ModelId, label: string): Pick<ModelCapability, 'family' | 'familyLabel' | 'mode'> {
-    const match = /^(.+)\/([a-z]+-to-video)$/.exec(model);
-    if (match === null) {
-        return { family: model, familyLabel: label, mode: null };
-    }
-    const mode = MODEL_MODES[match[2]];
-    const modeLabel = mode?.label ?? match[2];
-    const familyLabel = label.endsWith(` ${modeLabel}`) === true ? label.slice(0, -modeLabel.length - 1) : label;
-    return { family: match[1], familyLabel, mode: { id: match[2], label: modeLabel, description: mode?.description ?? '' } };
-}
-
 
 // ***** ファイルの URL *****
 

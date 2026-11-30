@@ -97,11 +97,13 @@ for (const model of retired) {
     assert.equal(legacy.model, model);
     assert.throws(() => resolveModel(legacy), /提供を終えました/);
 }
+// 画面の選択肢・設定画面・自律生成ポリシーと同じ提供元の順に並ぶ
+assert.deepEqual(providers.map((provider) => provider.id), ['runway-unlimited', 'runway-credits', 'modelark', 'fal', 'wavespeed', 'higgsfield', 'openai', 'google']);
 assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'fal').map((item) => [item.model, item.modelLabel]), [
-    ['minimax/h3/reference-to-video', 'H3 R2V'], ['minimax/h3-max/reference-to-video', 'H3 Max R2V'], ['minimax/h3-max-turbo/reference-to-video', 'H3 Max Turbo R2V'],
+    ['minimax/h3/reference-to-video', 'H3'], ['minimax/h3-max/reference-to-video', 'H3 Max'], ['minimax/h3-max-turbo/reference-to-video', 'H3 Max Turbo'],
 ]);
 assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'higgsfield').map((item) => item.model), ['sand/magi-2/reference-to-video']);
-assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'wavespeed').map((item) => [item.model, item.modelLabel]), [['sand-ai/magi-2/reference-to-video', 'MAGI-2 R2V']]);
+assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'wavespeed').map((item) => [item.model, item.modelLabel]), [['sand-ai/magi-2/reference-to-video', 'MAGI-2']]);
 record('retired-models', { retired: retired.length, absentFromCapabilities: true, legacyTakesParse: true, newEstimatesRejected: true });
 
 // 公式仕様の能力 (fal Turbo の OpenAPI と WaveSpeedAI の MAGI-2)
@@ -289,7 +291,8 @@ global.fetch = (input, init) => {
     return originalFetch(input, init);
 };
 try {
-    await writeFile(path.join(dataDirectory, 'config.json'), JSON.stringify({ wavespeed: { apiKey: 'mock-only', baseUrl: `${mockState.base}/api/v3` } }));
+    // 以前の版が保存した Runway のプロファイル設定が残っていても読み込める
+    await writeFile(path.join(dataDirectory, 'config.json'), JSON.stringify({ wavespeed: { apiKey: 'mock-only', baseUrl: `${mockState.base}/api/v3` }, runway: { userDataDir: 'data/runway-profile' } }));
     const operations = new Operations(config, new FileSync(projectsRoot), dataDirectory, directory);
     const adapter = operations.adapters.find((item) => item.id === 'wavespeed');
     assert.ok(adapter instanceof WaveSpeedAdapter);
@@ -403,10 +406,12 @@ try {
     assert.equal(settings.config.wavespeed.apiKey, 'rotated-key');
     assert.equal(settings.config.wavespeed.baseUrl, `${mockState.base}/api/v3`);
     assert.equal(JSON.parse(await readFile(path.join(dataDirectory, 'config.json'), 'utf8')).wavespeed.apiKey, 'rotated-key');
+    // 廃止したプロファイルの設定は、次の保存で config.json から落ちる
+    assert.equal('runway' in JSON.parse(await readFile(path.join(dataDirectory, 'config.json'), 'utf8')), false);
     mockState.expectedKey = 'rotated-key';
     await adapter.submit(transportTake, [], undefined, signal);
     assert.equal(mockState.authorizations.at(-1), 'Bearer rotated-key');
-    record('wavespeed-settings', { savedToConfig: true, appliedWithoutRestart: true });
+    record('wavespeed-settings', { savedToConfig: true, appliedWithoutRestart: true, legacyRunwayProfileDropped: true });
 
     // fal の参照は Base64 に展開する前にサイズの上限で止める (16MB の音声・201MB の動画・送信合計64MB超)
     const fal = operations.adapters.find((item) => item.id === 'fal');

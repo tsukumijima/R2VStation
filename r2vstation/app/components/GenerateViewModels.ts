@@ -133,14 +133,8 @@ export const IMAGE_QUALITY_LABELS: Partial<Record<string, string>> = {
 /** モデルの能力 (エンジンとの組み合わせごと) */
 export interface ModelCapability {
     model: ModelId;
-    /** 表示名 (Seedance 2.5・H3 Max R2V など) */
+    /** 表示名 (Seedance 2.5・H3 Max など) */
     label: string;
-    /** 同じモデルの作り方違いをまとめる名前 (minimax/h3-max など。作り方が分かれないモデルは model と同じ) */
-    family: string;
-    /** モデルの表示名 (作り方を含まない。H3 Max など) */
-    familyLabel: string;
-    /** 作り方 (R2V など)。作り方が分かれないモデルは null */
-    mode: { id: string; label: string; description: string } | null;
     resolutions: string[];
     ratios: string[];
     durations: { min: number; max: number };

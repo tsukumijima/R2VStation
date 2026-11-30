@@ -219,7 +219,7 @@ async function fixture(name) {
     const projectPath = path.join(root, 'Sample Project');
     const projectID = randomUUID();
     const config = {
-        projectsRoot: root, runway: { userDataDir: path.join(data, 'runway-profile') },
+        projectsRoot: root,
         modelark: { baseUrl: mockBase + '/api/v3', apiKey: 'mock-modelark' },
         higgsfield: { baseUrl: mockBase, apiKey: 'mock-higgs:original' },
         openai: { baseUrl: mockBase + '/v1', apiKey: 'mock-openai' },

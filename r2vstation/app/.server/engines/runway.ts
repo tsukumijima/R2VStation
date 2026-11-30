@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 
-import { chromium, errors, type BrowserContext, type Locator, type Page } from 'patchright';
+import { errors, type Locator, type Page } from 'patchright';
 import { z } from 'zod';
 
 import { TransientPollError } from '~/.server/engines/adapter';
@@ -14,6 +14,7 @@ import { identitySchema } from '~/.server/schema';
 
 import type { Config } from '~/.server/config';
 import type { EngineAdapter, GenerationProject, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
+import type { HeadlessBrowser } from '~/.server/headless-browser';
 import type { Operations } from '~/.server/operations';
 import type { Take } from '~/.server/schema';
 
@@ -54,88 +55,68 @@ export class RunwayError extends Error {
      * @param message 利用者に返す理由
      * @param screenshot 保存できたスクリーンショットのパス
      * @param isSubmissionUnknown 生成ボタンの操作後で受付が未確定か
+     * @param cause 元のエラー
      */
-    constructor(readonly step: string, message: string, readonly screenshot?: string, readonly isSubmissionUnknown = false) {
-        super(message);
+    constructor(readonly step: string, message: string, readonly screenshot?: string, readonly isSubmissionUnknown = false, cause?: unknown) {
+        super(message, { cause });
     }
 }
 
-/** server.js が所有する1つの Chrome で、画面操作を直列に実行する。 */
+/** 共有の自動操作ブラウザで、Runway の画面操作・アップロード・ダウンロード・履歴の回収を行う。 */
 export class RunwayBrowser {
-    private context?: BrowserContext;
-    private page?: Page;
-    private pending: Promise<unknown> = Promise.resolve();
-    private isClosed = false;
     private readonly directory: string;
 
     /**
-     * @param config プロファイルと作品フォルダの設定
+     * @param config 作品フォルダの設定
      * @param dataDirectory アセットの対応とジョブの保存先
+     * @param browser server.js が所有する自動操作ブラウザ
      * @param operations Runway セッションの URL を保存する操作層
      */
-    constructor(private readonly config: Config, private readonly dataDirectory: string, private readonly operations?: Pick<Operations, 'readSession' | 'changeSession'>) {
+    constructor(private readonly config: Config, private readonly dataDirectory: string, private readonly browser: HeadlessBrowser, private readonly operations?: Pick<Operations, 'readSession' | 'changeSession'>) {
         this.directory = path.join(dataDirectory, 'runway');
     }
 
-    /** 同じプロファイルの画面操作を、エンジンの種類にかかわらず1本ずつ行う。
+    /** 共有ブラウザの画面操作を1本ずつ行い、失敗した工程とスクリーンショットを記録する。
      * @param signal サーバー終了時の中断通知
      * @param operation 画面を使う処理
      * @returns 操作の結果
      */
     private async operate<T>(signal: AbortSignal, operation: (page: Page, setStep: SetStep) => Promise<T>): Promise<T> {
-        const job = this.pending.catch(() => undefined).then(async () => {
-            signal.throwIfAborted();
-            if (this.isClosed) throw new Error('Runway の自動操作を終了しています。');
-            let step = 'browser';
-            try {
-                // 初めて使うときだけ専用プロファイルを開き、普段使いの Chrome へは接続しない
-                if (!this.context) {
-                    this.context = await chromium.launchPersistentContext(this.config.runway.userDataDir, {
-                        channel: 'chrome', headless: false, chromiumSandbox: true, colorScheme: 'dark', viewport: null,
-                        args: ['--start-maximized'], acceptDownloads: true,
-                        handleSIGINT: false, handleSIGTERM: false,
-                    });
-                    this.context.setDefaultTimeout(15000);
-                    this.page = this.context.pages()[0] ?? await this.context.newPage();
-                    this.context.on('close', () => { this.context = undefined; this.page = undefined; });
-                    // 起動待ちの間に終了が要求された場合も、起動した Chrome を残さない
-                    if (this.isClosed) { await this.context.close(); throw new Error('Runway の自動操作を終了しています。'); }
-                }
-                if (!this.page || this.page.isClosed()) this.page = await this.context.newPage();
-                return await operation(this.page, (value) => { step = value; signal.throwIfAborted(); });
-            } catch (error) {
-                // 時間切れになったページ移動は裏で続くため、次の操作中に別画面へ移らないよう終了させる
-                if (error instanceof errors.TimeoutError && error.message.startsWith('page.goto:') && this.page && !this.page.isClosed()) {
-                    try {
-                        const browserSession = await this.page.context().newCDPSession(this.page);
-                        try { await browserSession.send('Page.stopLoading'); }
-                        finally { await browserSession.detach(); }
-                    } catch (stopError) { console.error('Runway navigation stop failed', stopError); }
-                }
-                // 生成枠の待機は正常な状態なので、エラー画像を作らず待ち行列へ返す
-                if (step === 'capacity') throw new RunwayError(step, error instanceof Error ? error.message : String(error));
-                // DOM の変更やログイン切れを、失敗した工程と実画面で追えるようにする
-                const screenshot = path.join(this.directory, 'errors', `${Date.now()}-${step}.png`);
-                let saved: string | undefined;
+        let step = 'browser';
+        let hasStarted = false;
+        try {
+            return await this.browser.run(signal, async (page) => {
+                hasStarted = true;
                 try {
-                    await mkdir(path.dirname(screenshot), { recursive: true });
-                    if (this.page && !this.page.isClosed()) { await this.page.screenshot({ path: screenshot, timeout: 5000 }); saved = screenshot; }
-                } catch (captureError) { console.error('Runway screenshot failed', captureError); }
-                const message = error instanceof Error ? error.message : String(error);
-                const isUnknown = error instanceof RunwayError && error.isSubmissionUnknown;
-                if (['poll', 'download'].includes(step) && error instanceof TransientPollError) {
-                    throw new TransientPollError(`${message}${saved ? ` スクリーンショット: ${saved}` : ''}`, { cause: error });
+                    return await operation(page, (value) => { step = value; signal.throwIfAborted(); });
+                } catch (error) {
+                    // 生成枠の待機は正常な状態なので、エラー画像を作らず待ち行列へ返す
+                    if (step === 'capacity') throw new RunwayError(step, error instanceof Error ? error.message : String(error), undefined, false, error);
+                    // DOM の変更やログイン切れを、失敗した工程と実画面で追えるようにする (次の操作がページを使う前に撮る)
+                    const screenshot = path.join(this.directory, 'errors', `${Date.now()}-${step}.png`);
+                    let saved: string | undefined;
+                    try {
+                        await mkdir(path.dirname(screenshot), { recursive: true });
+                        if (!page.isClosed()) { await page.screenshot({ path: screenshot, timeout: 5000 }); saved = screenshot; }
+                    } catch (captureError) { console.error('Runway screenshot failed', captureError); }
+                    const message = error instanceof Error ? error.message : String(error);
+                    const isUnknown = error instanceof RunwayError && error.isSubmissionUnknown;
+                    if (['poll', 'download'].includes(step) && error instanceof TransientPollError) {
+                        throw new TransientPollError(`${message}${saved ? ` スクリーンショット: ${saved}` : ''}`, { cause: error });
+                    }
+                    // 完了確認中の接続エラーや読み込み待ちの時間切れは、同じジョブで再試行する
+                    if (step === 'poll' && (error instanceof errors.TimeoutError || /page\.(goto|reload): net::ERR_/.test(message))) {
+                        throw new TransientPollError(`Runway の完了状況を取得できませんでした。通信の回復を待って再試行します。${message}${saved ? ` スクリーンショット: ${saved}` : ''}`, { cause: error });
+                    }
+                    if (step === 'download') throw new TransientPollError(`Runway から取得できませんでした。${message}`, { cause: error });
+                    throw new RunwayError(step, `Runway の${stepNames[step] ?? step}で失敗しました。${message}`, saved, isUnknown, error);
                 }
-                // 完了確認中の接続エラーや読み込み待ちの時間切れは、同じジョブで再試行する
-                if (step === 'poll' && (error instanceof errors.TimeoutError || /page\.(goto|reload): net::ERR_/.test(message))) {
-                    throw new TransientPollError(`Runway の完了状況を取得できませんでした。通信の回復を待って再試行します。${message}${saved ? ` スクリーンショット: ${saved}` : ''}`, { cause: error });
-                }
-                if (step === 'download') throw new TransientPollError(`Runway から取得できませんでした。${message}`, { cause: error });
-                throw new RunwayError(step, `Runway の${stepNames[step] ?? step}で失敗しました。${message}`, saved, isUnknown);
-            }
-        });
-        this.pending = job;
-        return job;
+            });
+        } catch (error) {
+            // 中断と終了の通知はそのまま返し、Chrome を起動できなかった場合だけ工程名を付ける
+            if (hasStarted || signal.aborted || this.browser.isClosed) throw error;
+            throw new RunwayError(step, `Runway の${stepNames[step]}で失敗しました。${error instanceof Error ? error.message : String(error)}`, undefined, false, error);
+        }
     }
 
     /** 目的の画面が読み込まれるか、ログインが必要だと分かるまで待つ。
@@ -1208,14 +1189,6 @@ export class RunwayBrowser {
     private async saveJob(takeID: string, job: RunwayJob): Promise<void> {
         const filePath = path.join(this.directory, 'jobs', z.string().uuid().parse(takeID) + '.json');
         await serialize(filePath, () => writeJSON(filePath, jobSchema, job));
-    }
-
-    /** 自分が起動した Chrome を閉じ、待機していた画面操作も終了させる。 */
-    async close(): Promise<void> {
-        this.isClosed = true;
-        await this.context?.close();
-        await this.pending.catch(() => undefined);
-        await this.context?.close();
     }
 }
 

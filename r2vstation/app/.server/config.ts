@@ -14,11 +14,11 @@ export const configSchema = z.object({
     fal: z.object({
         apiKey: z.string().default(''), baseUrl: z.string().url('fal.ai の Base URL が正しくありません。').default('https://queue.fal.run'),
     }).prefault({}),
-    higgsfield: z.object({
-        apiKey: z.string().default(''), baseUrl: z.string().url('Higgsfield の Base URL が正しくありません。').default('https://api.higgsfield.ai'),
-    }).prefault({}),
     wavespeed: z.object({
         apiKey: z.string().default(''), baseUrl: z.string().url('WaveSpeedAI の Base URL が正しくありません。').default('https://api.wavespeed.ai/api/v3'),
+    }).prefault({}),
+    higgsfield: z.object({
+        apiKey: z.string().default(''), baseUrl: z.string().url('Higgsfield の Base URL が正しくありません。').default('https://api.higgsfield.ai'),
     }).prefault({}),
     openai: z.object({
         apiKey: z.string().default(''), baseUrl: z.string().url('OpenAI の Base URL が正しくありません。').default('https://api.openai.com/v1'),
@@ -26,7 +26,6 @@ export const configSchema = z.object({
     google: z.object({
         apiKey: z.string().default(''), baseUrl: z.string().url('Google の Base URL が正しくありません。').default('https://generativelanguage.googleapis.com'),
     }).prefault({}),
-    runway: z.object({ userDataDir: z.string().trim().min(1, 'Runway プロファイルのフォルダを入力してください。').default('data/runway-profile') }).prefault({}),
     worker: z.object({ url: z.string().url('GPU Worker の URL が正しくありません。').default('http://127.0.0.1:10602') }).prefault({}),
     budget: z.object({
         monthlyLimitJpy: z.number().nonnegative('今月の予算上限は0円以上にしてください。').nullable().default(null),
@@ -37,7 +36,7 @@ export const configSchema = z.object({
 export type Config = z.infer<typeof configSchema>;
 
 /** 再起動が必要な設定項目の識別子 */
-export type RestartRequiredField = 'projectsRoot' | 'runwayUserDataDir' | 'workerUrl';
+export type RestartRequiredField = 'projectsRoot' | 'workerUrl';
 
 const providerPatchSchema = z.object({
     apiKey: z.string().optional(),
@@ -49,13 +48,10 @@ export const configPatchSchema = z.object({
     projectsRoot: z.string().trim().min(1, '作品の置き場を入力してください。').optional(),
     modelark: providerPatchSchema.optional(),
     fal: providerPatchSchema.optional(),
-    higgsfield: providerPatchSchema.optional(),
     wavespeed: providerPatchSchema.optional(),
+    higgsfield: providerPatchSchema.optional(),
     openai: providerPatchSchema.optional(),
     google: providerPatchSchema.optional(),
-    runway: z.object({
-        userDataDir: z.string().trim().min(1, 'Runway プロファイルのフォルダを入力してください。').optional(),
-    }).strict().optional(),
     worker: z.object({
         url: z.string().url('GPU Worker の URL が正しくありません。').optional(),
     }).strict().optional(),
@@ -92,7 +88,6 @@ export function resolveConfigPaths(appRoot: string, raw: Config): Config {
     return {
         ...raw,
         projectsRoot: path.resolve(appRoot, raw.projectsRoot.replace(/^~(?=[/\\]|$)/, homedir())),
-        runway: { ...raw.runway, userDataDir: path.resolve(appRoot, raw.runway.userDataDir) },
     };
 }
 
@@ -129,13 +124,13 @@ export async function saveConfigPatch(appRoot: string, dataDirectory: string, pa
                 apiKey: patch.fal?.apiKey !== undefined ? patch.fal.apiKey : existing.fal.apiKey,
                 baseUrl: patch.fal?.baseUrl ?? existing.fal.baseUrl,
             },
-            higgsfield: {
-                apiKey: patch.higgsfield?.apiKey !== undefined ? patch.higgsfield.apiKey : existing.higgsfield.apiKey,
-                baseUrl: patch.higgsfield?.baseUrl ?? existing.higgsfield.baseUrl,
-            },
             wavespeed: {
                 apiKey: patch.wavespeed?.apiKey !== undefined ? patch.wavespeed.apiKey : existing.wavespeed.apiKey,
                 baseUrl: patch.wavespeed?.baseUrl ?? existing.wavespeed.baseUrl,
+            },
+            higgsfield: {
+                apiKey: patch.higgsfield?.apiKey !== undefined ? patch.higgsfield.apiKey : existing.higgsfield.apiKey,
+                baseUrl: patch.higgsfield?.baseUrl ?? existing.higgsfield.baseUrl,
             },
             openai: {
                 apiKey: patch.openai?.apiKey !== undefined ? patch.openai.apiKey : existing.openai.apiKey,
@@ -144,9 +139,6 @@ export async function saveConfigPatch(appRoot: string, dataDirectory: string, pa
             google: {
                 apiKey: patch.google?.apiKey !== undefined ? patch.google.apiKey : existing.google.apiKey,
                 baseUrl: patch.google?.baseUrl ?? existing.google.baseUrl,
-            },
-            runway: {
-                userDataDir: patch.runway?.userDataDir ?? existing.runway.userDataDir,
             },
             worker: {
                 url: patch.worker?.url ?? existing.worker.url,
@@ -172,13 +164,12 @@ export async function saveConfigPatch(appRoot: string, dataDirectory: string, pa
 export function listPendingRestartFields(live: Config, savedResolved: Config): RestartRequiredField[] {
     const pending: RestartRequiredField[] = [];
     if (live.projectsRoot !== savedResolved.projectsRoot) pending.push('projectsRoot');
-    if (live.runway.userDataDir !== savedResolved.runway.userDataDir) pending.push('runwayUserDataDir');
     if (live.worker.url !== savedResolved.worker.url) pending.push('workerUrl');
     return pending;
 }
 
 /** 実行中の設定オブジェクトのうち、再起動不要な項目だけをインプレース更新する。
- * 起動時に固定される監視パス・Runway プロファイル・GPU Worker URL は稼働中クライアントとの整合のため保持する。
+ * 起動時に固定される監視パス・GPU Worker URL は稼働中クライアントとの整合のため保持する。
  * @param current 現在プロセスが保持している設定
  * @param next 新しい展開済み設定
  * @returns 再起動が必要な項目の一覧
@@ -186,8 +177,8 @@ export function listPendingRestartFields(live: Config, savedResolved: Config): R
 export function applyConfigInPlace(current: Config, next: Config): { pendingRestartFields: RestartRequiredField[] } {
     Object.assign(current.modelark, next.modelark);
     Object.assign(current.fal, next.fal);
-    Object.assign(current.higgsfield, next.higgsfield);
     Object.assign(current.wavespeed, next.wavespeed);
+    Object.assign(current.higgsfield, next.higgsfield);
     Object.assign(current.openai, next.openai);
     Object.assign(current.google, next.google);
     Object.assign(current.budget, next.budget);
