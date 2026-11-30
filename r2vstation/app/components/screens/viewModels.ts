@@ -43,7 +43,7 @@ type EstimateCost = GenerationEstimate['cost'];
 const MODEL_MODES: Partial<Record<string, { label: string; description: string }>> = {
     'reference-to-video': { label: 'R2V', description: '参照の画像・動画・音声から作ります' },
     'text-to-video': { label: 'T2V', description: 'プロンプトの文だけから作ります。参照は使いません' },
-    'image-to-video': { label: 'I2V', description: '1枚の画像を動かして作ります' },
+    'image-to-video': { label: 'I2V', description: '画像を動かして作ります' },
 };
 
 
@@ -161,7 +161,10 @@ function describeModel(model: ModelId, label: string): Pick<ModelCapability, 'fa
     const mode = MODEL_MODES[match[2]];
     const modeLabel = mode?.label ?? match[2];
     const familyLabel = label.endsWith(` ${modeLabel}`) === true ? label.slice(0, -modeLabel.length - 1) : label;
-    return { family: match[1], familyLabel, mode: { id: match[2], label: modeLabel, description: mode?.description ?? '' } };
+    const description = model === 'sand/magi-2/image-to-video'
+        ? '画像 (開始・終了フレーム) を動かして作ります'
+        : mode?.description ?? '';
+    return { family: match[1], familyLabel, mode: { id: match[2], label: modeLabel, description } };
 }
 
 

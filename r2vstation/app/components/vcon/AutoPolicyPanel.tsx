@@ -23,6 +23,7 @@ const PROVIDER_META: { key: string; label: string; isCreditBased: boolean; isFre
     { key: 'runway-credits', label: 'Runway クレジット', isCreditBased: true, isFree: false },
     { key: 'modelark', label: 'ModelArk (Seedance)', isCreditBased: false, isFree: false },
     { key: 'fal', label: 'fal.ai (H3)', isCreditBased: false, isFree: false },
+    { key: 'higgsfield', label: 'Higgsfield (MAGI-2)', isCreditBased: false, isFree: false },
     { key: 'openai', label: 'OpenAI (GPT Image)', isCreditBased: false, isFree: false },
     { key: 'google', label: 'Google (Nano Banana)', isCreditBased: false, isFree: false },
 ];
@@ -40,6 +41,7 @@ export function defaultSessionAutoPolicy(): SessionAutoPolicy {
             'runway-credits': { enabled: false, maxTakes: 3, maxCredits: 500, maxJpy: 1000 },
             modelark: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 1000 },
             fal: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 500 },
+            higgsfield: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 500 },
             openai: { enabled: false, maxTakes: 6, maxCredits: null, maxJpy: 300 },
             google: { enabled: false, maxTakes: 6, maxCredits: null, maxJpy: 200 },
         },
@@ -61,6 +63,8 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
     // 入力途中の空欄で意図せず無制限 (null) が保存されないよう、編集中の文字列だけローカルに保持する
     const editingDrafts = useSignal<Record<string, string>>({});
 
+    const defaultProviders = defaultSessionAutoPolicy().providers;
+
     /**
      * プロバイダごとの設定を部分更新する
      *
@@ -68,7 +72,7 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
      * @param patch 更新項目
      */
     const patchProvider = (key: string, patch: Partial<ProviderAutoPolicy>) => {
-        const current = policy.providers[key] ?? { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: null };
+        const current = policy.providers[key] ?? defaultProviders[key] ?? { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: null };
         onChange({
             ...policy,
             providers: {
@@ -195,7 +199,7 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
             {policy.enabled === true && (
                 <div className={styles['auto-policy__grid']}>
                     {PROVIDER_META.map((provider) => {
-                        const row = policy.providers[provider.key] ?? { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: null };
+                        const row = policy.providers[provider.key] ?? defaultProviders[provider.key] ?? { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: null };
                         return (
                             <div
                                 key={provider.key}

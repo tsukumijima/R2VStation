@@ -651,14 +651,17 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     // 見積もりは保存済みの下書きで loader が作るので、手元の変更が保存されて読み直されるまでは「計算中」にする
     const isDraftSaved = stableStringify(draft.value) === stableStringify(session.draft);
     const quote = isDraftSaved === true ? generation?.estimate ?? null : null;
-    // 空のプロンプトでは生成しても意味のある結果にならず、課金だけが起きるので押せなくする
-    const isPromptEmpty = promptText.trim() === '';
+    // 多くのモデルでは空のプロンプトでの意図しない課金を防ぐが、MAGI-2 の I2V・R2V は公式仕様どおりプロンプト省略を許可する
+    const isPromptOptional = model.model === 'sand/magi-2/image-to-video' || model.model === 'sand/magi-2/reference-to-video';
+    const isPromptEmpty = isPromptOptional === false && promptText.trim() === '';
     const selectedEngine = engines.find(engine => engine.engineId === (draft.value.engine as EngineSettings).engineId);
     const localProblems = [
         ...(isPromptEmpty === true ? ['プロンプトを書くと生成できます'] : []),
         ...limitProblems,
         // 1枚の画像を動かす作り方 (I2V) は、画像がないと生成できない
         ...(model.mode?.id === 'image-to-video' && references.every(reference => reference.kind !== 'image') ? ['動かす画像を参照に1枚追加すると生成できます'] : []),
+        // MAGI-2 R2V は参照が1件以上必須
+        ...(model.model === 'sand/magi-2/reference-to-video' && references.length === 0 ? ['MAGI-2 R2V は参照を1件以上追加すると生成できます (参照なしは T2V を選択)'] : []),
         ...(isOverPromptLimit === true ? [`プロンプトが ${promptText.length - (model.promptMaxChars ?? 0)} 文字多すぎます`] : []),
     ];
     const blockedReasons = [

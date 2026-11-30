@@ -18,7 +18,7 @@ import type { RootLoaderData } from '~/.server/route-handlers';
 export const APP_FRAME_RAIL_PX = 80;
 
 /** 全体のナビゲーションの場所 */
-type FrameSection = 'vcon' | 'sessions' | 'materials' | 'library' | 'approvals';
+type FrameSection = 'vcon' | 'sessions' | 'materials' | 'library' | 'settings' | 'approvals';
 
 interface NavEntry {
     key: FrameSection;
@@ -36,6 +36,7 @@ const PROJECT_SECTIONS: NavEntry[] = [
 /** 作品をまたぐグローバルセクション (作品の切り替え・管理は各画面左上の作品ボタンとモーダルで行う) */
 const GLOBAL_SECTIONS: NavEntry[] = [
     { key: 'library', label: 'ライブラリ', icon: 'solar:library-linear' },
+    { key: 'settings', label: '設定', icon: 'solar:settings-linear' },
 ];
 
 
@@ -59,6 +60,9 @@ function projectIdOf(pathname: string): string | null {
 function sectionOf(pathname: string): FrameSection | null {
     if (pathname.startsWith('/approvals')) {
         return 'approvals';
+    }
+    if (pathname.startsWith('/settings')) {
+        return 'settings';
     }
     if (pathname.startsWith('/library')) {
         return 'library';
@@ -149,6 +153,9 @@ export function AppFrame({ children }: { children: ReactNode }) {
     const pathFor = (section: FrameSection): string => {
         if (section === 'library') {
             return '/library';
+        }
+        if (section === 'settings') {
+            return '/settings';
         }
         if (section === 'approvals') {
             return '/approvals';

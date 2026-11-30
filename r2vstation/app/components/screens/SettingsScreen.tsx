@@ -1,0 +1,711 @@
+import { Button, Input, Tooltip } from '@heroui/react';
+import { Icon } from '@iconify-icon/react';
+import { useSignal } from '@preact/signals-react';
+import { useEffect, useRef } from 'react';
+import { useLoaderData } from 'react-router';
+
+import { ScreenHeader } from '~/components/screens/ScreenHeader';
+import { showSnackbar } from '~/contexts/snackbar';
+import { isSucceeded, useOperation } from '~/hooks/useOperation';
+
+import styles from './SettingsScreen.module.scss';
+
+import type { SettingsLoaderData } from '~/routes/settings';
+
+
+type EditableConfig = SettingsLoaderData['config'];
+type ProviderKey = 'higgsfield' | 'modelark' | 'fal' | 'openai' | 'google';
+type RestartRequiredField = SettingsLoaderData['pendingRestartFields'][number];
+
+interface ConfigPatch {
+    projectsRoot?: string;
+    modelark?: { apiKey?: string; baseUrl?: string };
+    fal?: { apiKey?: string; baseUrl?: string };
+    higgsfield?: { apiKey?: string; baseUrl?: string };
+    openai?: { apiKey?: string; baseUrl?: string };
+    google?: { apiKey?: string; baseUrl?: string };
+    runway?: { userDataDir?: string };
+    worker?: { url?: string };
+    budget?: { monthlyLimitJpy?: number | null; defaultUsdJpy?: number };
+    cloudflaredPath?: string;
+}
+
+interface ProviderSpec {
+    key: ProviderKey;
+    title: string;
+    subtitle: string;
+    icon: string;
+    apiKeyLabel: string;
+    apiKeyPlaceholder: string;
+    apiKeyHint: string;
+    defaultBaseUrl: string;
+}
+
+const DEFAULT_WORKER_URL = 'http://127.0.0.1:10601';
+const DEFAULT_CLOUDFLARED_PATH = 'cloudflared';
+const DEFAULT_USD_JPY = 150;
+const SETTINGS_INPUT_CLASS_NAMES = {
+    inputWrapper: 'bg-app-dark border-app-light/50 data-[hover=true]:border-app-light group-data-[focus=true]:border-app-primary',
+};
+
+const RESTART_FIELD_LABELS: Record<RestartRequiredField, string> = {
+    projectsRoot: '作品の置き場',
+    runwayUserDataDir: 'Runway プロファイルフォルダ',
+    workerUrl: 'GPU Worker URL',
+};
+
+const PROVIDER_SPECS: ProviderSpec[] = [
+    {
+        key: 'higgsfield',
+        title: 'Higgsfield',
+        subtitle: 'MAGI-2 (R2V / I2V / T2V・1080p・$0.08/秒)',
+        icon: 'solar:clapperboard-play-linear',
+        apiKeyLabel: 'API キー (KEY_ID:KEY_SECRET)',
+        apiKeyPlaceholder: 'your-key-id:your-key-secret',
+        apiKeyHint: 'Higgsfield コンソールで発行した Key ID と Key Secret をコロン区切りで入力します',
+        defaultBaseUrl: 'https://api.higgsfield.ai',
+    },
+    {
+        key: 'modelark',
+        title: 'ModelArk',
+        subtitle: 'Seedance 2.5 / 2.5 Flash / 2.0 (BytePlus)',
+        icon: 'solar:clapperboard-play-linear',
+        apiKeyLabel: 'API キー',
+        apiKeyPlaceholder: 'API キーを入力',
+        apiKeyHint: 'BytePlus ModelArk コンソールで発行した API キーを入力します',
+        defaultBaseUrl: 'https://ark.ap-southeast.bytepluses.com/api/v3',
+    },
+    {
+        key: 'fal',
+        title: 'fal.ai',
+        subtitle: 'H3 / H3 Max / H3 Max Turbo',
+        icon: 'solar:clapperboard-play-linear',
+        apiKeyLabel: 'API キー (KEY_ID:KEY_SECRET)',
+        apiKeyPlaceholder: 'your-key-id:your-key-secret',
+        apiKeyHint: 'fal.ai ダッシュボードで発行した API キーを入力します',
+        defaultBaseUrl: 'https://queue.fal.run',
+    },
+    {
+        key: 'openai',
+        title: 'OpenAI',
+        subtitle: 'GPT Image 2.5 Flare / Sunburst',
+        icon: 'solar:gallery-linear',
+        apiKeyLabel: 'API キー',
+        apiKeyPlaceholder: 'sk-...',
+        apiKeyHint: 'OpenAI Platform で発行した API キーを入力します',
+        defaultBaseUrl: 'https://api.openai.com/v1',
+    },
+    {
+        key: 'google',
+        title: 'Google',
+        subtitle: 'Nano Banana 2.1 / Nano Banana 2 Lite',
+        icon: 'solar:gallery-linear',
+        apiKeyLabel: 'API キー',
+        apiKeyPlaceholder: 'AIza...',
+        apiKeyHint: 'Google AI Studio で発行した Gemini API キーを入力します',
+        defaultBaseUrl: 'https://generativelanguage.googleapis.com',
+    },
+];
+
+
+/**
+ * 2つの設定部分パッチを合成する
+ *
+ * @param base 先に積まれていたパッチ
+ * @param next 後から加わったパッチ
+ * @returns 合成後のパッチ
+ */
+function mergePatch(base: ConfigPatch, next: ConfigPatch): ConfigPatch {
+    const merged: ConfigPatch = { ...base };
+    if (next.projectsRoot !== undefined) merged.projectsRoot = next.projectsRoot;
+    if (next.cloudflaredPath !== undefined) merged.cloudflaredPath = next.cloudflaredPath;
+    if (next.runway !== undefined) merged.runway = { ...base.runway, ...next.runway };
+    if (next.worker !== undefined) merged.worker = { ...base.worker, ...next.worker };
+    if (next.budget !== undefined) merged.budget = { ...base.budget, ...next.budget };
+    for (const key of ['higgsfield', 'modelark', 'fal', 'openai', 'google'] as const) {
+        if (next[key] !== undefined) {
+            merged[key] = { ...base[key], ...next[key] };
+        }
+    }
+    return merged;
+}
+
+/**
+ * サーバーから届いた設定のうち、現在ユーザーが編集中でない項目だけを下書きへ反映する
+ *
+ * @param current 現在フォームに表示している下書き
+ * @param incoming サーバーの最新設定
+ * @param dirtyFields 未保存・送信中のフィールドキー集合
+ * @returns マージ後の下書き
+ */
+function mergeIncomingConfig(current: EditableConfig, incoming: EditableConfig, dirtyFields: ReadonlySet<string>): EditableConfig {
+    return {
+        projectsRoot: dirtyFields.has('projectsRoot') === true ? current.projectsRoot : incoming.projectsRoot,
+        modelark: {
+            apiKey: dirtyFields.has('modelark.apiKey') === true ? current.modelark.apiKey : incoming.modelark.apiKey,
+            baseUrl: dirtyFields.has('modelark.baseUrl') === true ? current.modelark.baseUrl : incoming.modelark.baseUrl,
+        },
+        fal: {
+            apiKey: dirtyFields.has('fal.apiKey') === true ? current.fal.apiKey : incoming.fal.apiKey,
+            baseUrl: dirtyFields.has('fal.baseUrl') === true ? current.fal.baseUrl : incoming.fal.baseUrl,
+        },
+        higgsfield: {
+            apiKey: dirtyFields.has('higgsfield.apiKey') === true ? current.higgsfield.apiKey : incoming.higgsfield.apiKey,
+            baseUrl: dirtyFields.has('higgsfield.baseUrl') === true ? current.higgsfield.baseUrl : incoming.higgsfield.baseUrl,
+        },
+        openai: {
+            apiKey: dirtyFields.has('openai.apiKey') === true ? current.openai.apiKey : incoming.openai.apiKey,
+            baseUrl: dirtyFields.has('openai.baseUrl') === true ? current.openai.baseUrl : incoming.openai.baseUrl,
+        },
+        google: {
+            apiKey: dirtyFields.has('google.apiKey') === true ? current.google.apiKey : incoming.google.apiKey,
+            baseUrl: dirtyFields.has('google.baseUrl') === true ? current.google.baseUrl : incoming.google.baseUrl,
+        },
+        runway: {
+            userDataDir: dirtyFields.has('runway.userDataDir') === true ? current.runway.userDataDir : incoming.runway.userDataDir,
+        },
+        worker: {
+            url: dirtyFields.has('worker.url') === true ? current.worker.url : incoming.worker.url,
+        },
+        budget: {
+            monthlyLimitJpy: dirtyFields.has('budget.monthlyLimitJpy') === true ? current.budget.monthlyLimitJpy : incoming.budget.monthlyLimitJpy,
+            defaultUsdJpy: dirtyFields.has('budget.defaultUsdJpy') === true ? current.budget.defaultUsdJpy : incoming.budget.defaultUsdJpy,
+        },
+        cloudflaredPath: dirtyFields.has('cloudflaredPath') === true ? current.cloudflaredPath : incoming.cloudflaredPath,
+    };
+}
+
+
+/**
+ * 設定画面: API キー・接続先・予算・為替レート・フォルダ・外部ツールを一元管理する
+ *
+ * 変更された項目だけを部分パッチとして直列キューで自動保存し、編集中の入力消失や他タブの上書きを防ぐ。
+ * API キーや予算などのランタイム設定はサーバー再起動なしで即座に反映される。
+ */
+export function SettingsScreen() {
+    const data = useLoaderData() as SettingsLoaderData;
+    const operation = useOperation();
+    const draft = useSignal<EditableConfig>(structuredClone(data.config));
+    const monthlyLimitInput = useSignal(data.config.budget.monthlyLimitJpy === null ? '' : String(data.config.budget.monthlyLimitJpy));
+    const defaultRateInput = useSignal(String(data.config.budget.defaultUsdJpy));
+    const revealedKeys = useSignal<Partial<Record<ProviderKey, boolean>>>({});
+    const isSaving = useSignal(false);
+    const saveError = useSignal<string | null>(null);
+    const pendingRestartFields = useSignal<RestartRequiredField[]>(data.pendingRestartFields);
+    // 編集中・送信待ちのフィールド集合と未送信パッチ (保存中の再取得で新しい入力が上書きされないように保つ)
+    const dirtyFieldsRef = useRef<Set<string>>(new Set());
+    const pendingPatchRef = useRef<ConfigPatch>({});
+    const pendingFieldKeysRef = useRef<Set<string>>(new Set());
+    const isDrainingRef = useRef(false);
+    const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    // loader が最新の設定を返したとき、編集中でない項目だけを同期する
+    useEffect(() => {
+        draft.value = mergeIncomingConfig(draft.peek(), data.config, dirtyFieldsRef.current);
+        if (dirtyFieldsRef.current.has('budget.monthlyLimitJpy') === false) {
+            monthlyLimitInput.value = data.config.budget.monthlyLimitJpy === null ? '' : String(data.config.budget.monthlyLimitJpy);
+        }
+        if (dirtyFieldsRef.current.has('budget.defaultUsdJpy') === false) {
+            defaultRateInput.value = String(data.config.budget.defaultUsdJpy);
+        }
+        pendingRestartFields.value = data.pendingRestartFields;
+    }, [data.config, data.pendingRestartFields, draft, monthlyLimitInput, defaultRateInput, pendingRestartFields]);
+
+    // アンマウント時に未発火の自動保存タイマーを掃除する
+    useEffect(() => () => {
+        if (timerRef.current !== null) {
+            clearTimeout(timerRef.current);
+        }
+    }, []);
+
+    /**
+     * 蓄積されている部分パッチを1件ずつ直列でサーバーへ送信する
+     */
+    const drainSaveQueue = async (): Promise<void> => {
+        if (timerRef.current !== null) {
+            clearTimeout(timerRef.current);
+            timerRef.current = null;
+        }
+        if (isDrainingRef.current === true) {
+            return;
+        }
+        isDrainingRef.current = true;
+        isSaving.value = true;
+        try {
+            while (pendingFieldKeysRef.current.size > 0) {
+                const patchToSend = pendingPatchRef.current;
+                const sentKeys = [...pendingFieldKeysRef.current];
+                pendingPatchRef.current = {};
+                pendingFieldKeysRef.current = new Set();
+                saveError.value = null;
+
+                const response = await operation.run<SettingsLoaderData>(
+                    { intent: 'updateSettings', patch: patchToSend },
+                    '/settings',
+                );
+                if (isSucceeded(response)) {
+                    // 送信中にさらに追加入力されなかった項目だけ dirty を解除する
+                    for (const fieldKey of sentKeys) {
+                        if (pendingFieldKeysRef.current.has(fieldKey) === false) {
+                            dirtyFieldsRef.current.delete(fieldKey);
+                        }
+                    }
+                    pendingRestartFields.value = response.result.pendingRestartFields;
+                    if (pendingFieldKeysRef.current.size === 0) {
+                        void showSnackbar('success', response.message);
+                    }
+                } else {
+                    saveError.value = response.error;
+                    break;
+                }
+            }
+        } finally {
+            isDrainingRef.current = false;
+            isSaving.value = false;
+        }
+    };
+
+    /**
+     * 変更項目を下書きと未送信パッチへ積み、短い debounce または即座に保存キューへ流す
+     *
+     * @param fieldKey 変更されたフィールドの識別キー
+     * @param patch サーバーへ送る部分パッチ
+     * @param updater 下書きの変換関数
+     * @param isImmediate true のときは待たずに即座に保存する
+     */
+    const queueFieldUpdate = (
+        fieldKey: string,
+        patch: ConfigPatch,
+        updater: (current: EditableConfig) => EditableConfig,
+        isImmediate = false,
+    ) => {
+        draft.value = updater(draft.peek());
+        dirtyFieldsRef.current.add(fieldKey);
+        pendingFieldKeysRef.current.add(fieldKey);
+        pendingPatchRef.current = mergePatch(pendingPatchRef.current, patch);
+        saveError.value = null;
+        if (timerRef.current !== null) {
+            clearTimeout(timerRef.current);
+            timerRef.current = null;
+        }
+        if (isImmediate === true) {
+            void drainSaveQueue();
+            return;
+        }
+        timerRef.current = setTimeout(() => {
+            timerRef.current = null;
+            void drainSaveQueue();
+        }, 600);
+    };
+
+    /**
+     * API プロバイダーのキーまたは Base URL を更新する
+     *
+     * @param key 対象プロバイダー
+     * @param field 更新対象フィールド
+     * @param value 新しい値
+     * @param isImmediate 即時保存するか
+     */
+    const updateProviderField = (key: ProviderKey, field: 'apiKey' | 'baseUrl', value: string, isImmediate = false) => {
+        queueFieldUpdate(
+            `${key}.${field}`,
+            { [key]: { [field]: value } },
+            current => ({ ...current, [key]: { ...current[key], [field]: value } }),
+            isImmediate,
+        );
+    };
+
+    /**
+     * 今月の予算上限の入力文字列を解釈する (空欄にしただけでは自動解除せず、明示ボタンで上限を外す)
+     *
+     * @param raw 入力された文字列
+     */
+    const handleMonthlyLimitChange = (raw: string) => {
+        monthlyLimitInput.value = raw;
+        dirtyFieldsRef.current.add('budget.monthlyLimitJpy');
+        const trimmed = raw.trim();
+        if (trimmed === '') {
+            // 入力途中の空欄で意図せず上限解除されないよう、保存せず案内だけ出す
+            if (draft.peek().budget.monthlyLimitJpy !== null) {
+                saveError.value = '予算上限を外す場合は右の「上限なし」ボタンを押してください。';
+            }
+            return;
+        }
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed) === false || parsed < 0) {
+            saveError.value = '今月の予算上限は 0 以上の数値を入力してください。';
+            return;
+        }
+        queueFieldUpdate(
+            'budget.monthlyLimitJpy',
+            { budget: { monthlyLimitJpy: Math.round(parsed) } },
+            current => ({ ...current, budget: { ...current.budget, monthlyLimitJpy: Math.round(parsed) } }),
+        );
+    };
+
+    /**
+     * 今月の予算上限を明示的に解除 (上限なし) して保存する
+     */
+    const clearMonthlyLimit = () => {
+        monthlyLimitInput.value = '';
+        queueFieldUpdate(
+            'budget.monthlyLimitJpy',
+            { budget: { monthlyLimitJpy: null } },
+            current => ({ ...current, budget: { ...current.budget, monthlyLimitJpy: null } }),
+            true,
+        );
+    };
+
+    /**
+     * 既定為替レートの入力文字列を解釈して更新する
+     *
+     * @param raw 入力された文字列
+     */
+    const handleDefaultRateChange = (raw: string) => {
+        defaultRateInput.value = raw;
+        dirtyFieldsRef.current.add('budget.defaultUsdJpy');
+        const parsed = Number(raw.trim());
+        if (Number.isFinite(parsed) === false || parsed <= 0) {
+            saveError.value = '既定の為替レートは 0 より大きい数値を入力してください。';
+            return;
+        }
+        queueFieldUpdate(
+            'budget.defaultUsdJpy',
+            { budget: { defaultUsdJpy: parsed } },
+            current => ({ ...current, budget: { ...current.budget, defaultUsdJpy: parsed } }),
+        );
+    };
+
+    /**
+     * 設定ファイルのフルパスをクリップボードへコピーする
+     */
+    const copyConfigPath = async () => {
+        try {
+            await navigator.clipboard.writeText(data.filePath);
+            void showSnackbar('info', '設定ファイルのパスをコピーしました。');
+        } catch {
+            void showSnackbar('error', 'クリップボードへのコピーに失敗しました。');
+        }
+    };
+
+    /**
+     * フォーカス離脱時に未保存の変更を即座に確定保存する
+     */
+    const flushSave = () => {
+        if (saveError.value === null && pendingFieldKeysRef.current.size > 0) {
+            void drainSaveQueue();
+        }
+    };
+
+    const current = draft.value;
+    const restartFieldSummary = pendingRestartFields.value.map(field => RESTART_FIELD_LABELS[field]).join('・');
+
+    return (
+        <div className={styles['settings-screen']}>
+            <ScreenHeader
+                title="設定"
+                icon="solar:settings-linear"
+                actions={(
+                    <div className={styles['settings-screen__header-status']}>
+                        <span className={styles['settings-screen__autosave']}>
+                            <Icon icon={isSaving.value === true ? 'solar:restart-linear' : 'solar:check-circle-linear'} width="15" />
+                            {isSaving.value === true ? '保存中...' : '変更は自動で保存されます'}
+                        </span>
+                        <Tooltip content={`設定ファイルのパスをコピー: ${data.filePath}`}>
+                            <Button
+                                size="sm"
+                                variant="flat"
+                                color="default"
+                                startContent={<Icon icon="solar:copy-linear" width="15" />}
+                                onPress={() => void copyConfigPath()}
+                            >
+                                config.json パス
+                            </Button>
+                        </Tooltip>
+                    </div>
+                )}
+            />
+
+            <div className={`${styles['settings-screen__scroll']} scrollbar-thin`}>
+                <div className={styles['settings-screen__container']}>
+                    {saveError.value !== null && (
+                        <div className={styles['settings-screen__banner--error']} role="alert">
+                            <Icon icon="solar:danger-triangle-linear" width="18" className="shrink-0" />
+                            <span>{saveError.value}</span>
+                        </div>
+                    )}
+                    {pendingRestartFields.value.length > 0 && (
+                        <div className={styles['settings-screen__banner--warning']} role="status">
+                            <Icon icon="solar:danger-triangle-linear" width="18" className="shrink-0" />
+                            <span>{restartFieldSummary} の変更を保存しました。これらの設定はサーバー再起動後に反映されます。</span>
+                        </div>
+                    )}
+
+                    <section className={styles['settings-section']}>
+                        <div className={styles['settings-section__head']}>
+                            <Icon icon="solar:key-linear" width="18" className="text-app-primary-light" />
+                            <h2 className={styles['settings-section__title']}>生成プロバイダー (API キー・接続先)</h2>
+                            <span className={styles['settings-section__hint']}>保存するとサーバー再起動なしですぐ反映されます</span>
+                        </div>
+                        <div className={styles['settings-grid']}>
+                            {PROVIDER_SPECS.map((spec) => {
+                                const providerConfig = current[spec.key];
+                                const hasKey = providerConfig.apiKey.trim() !== '';
+                                const isRevealed = revealedKeys.value[spec.key] === true;
+                                const isCustomBaseUrl = providerConfig.baseUrl !== spec.defaultBaseUrl;
+                                return (
+                                    <article key={spec.key} className={styles['provider-card']}>
+                                        <div className={styles['provider-card__head']}>
+                                            <div className={styles['provider-card__title-group']}>
+                                                <Icon icon={spec.icon} width="18" className="text-app-primary-light shrink-0" />
+                                                <div className="min-w-0">
+                                                    <h3 className={styles['provider-card__title']}>{spec.title}</h3>
+                                                    <p className={styles['provider-card__subtitle']}>{spec.subtitle}</p>
+                                                </div>
+                                            </div>
+                                            <span className={hasKey === true ? styles['status-pill--configured'] : styles['status-pill--empty']}>
+                                                {hasKey === true ? '設定済み' : '未設定'}
+                                            </span>
+                                        </div>
+
+                                        <div className={styles['provider-card__fields']}>
+                                            <Input
+                                                size="sm"
+                                                variant="bordered"
+                                                classNames={SETTINGS_INPUT_CLASS_NAMES}
+                                                label={spec.apiKeyLabel}
+                                                labelPlacement="outside"
+                                                placeholder={spec.apiKeyPlaceholder}
+                                                description={spec.apiKeyHint}
+                                                type={isRevealed === true ? 'text' : 'password'}
+                                                autoComplete="off"
+                                                value={providerConfig.apiKey}
+                                                onValueChange={value => updateProviderField(spec.key, 'apiKey', value)}
+                                                onBlur={flushSave}
+                                                endContent={(
+                                                    <Tooltip content={isRevealed === true ? 'API キーを隠す' : 'API キーを表示する'}>
+                                                        <Button
+                                                            isIconOnly
+                                                            size="sm"
+                                                            variant="light"
+                                                            aria-label={isRevealed === true ? `${spec.title} の API キーを隠す` : `${spec.title} の API キーを表示する`}
+                                                            onPress={() => {
+                                                                revealedKeys.value = { ...revealedKeys.peek(), [spec.key]: !isRevealed };
+                                                            }}
+                                                        >
+                                                            <Icon icon={isRevealed === true ? 'solar:eye-closed-linear' : 'solar:eye-linear'} width="16" />
+                                                        </Button>
+                                                    </Tooltip>
+                                                )}
+                                            />
+
+                                            <div className={styles['field-with-reset']}>
+                                                <Input
+                                                    size="sm"
+                                                    variant="bordered"
+                                                    classNames={SETTINGS_INPUT_CLASS_NAMES}
+                                                    label="Base URL"
+                                                    labelPlacement="outside"
+                                                    placeholder={spec.defaultBaseUrl}
+                                                    autoComplete="off"
+                                                    value={providerConfig.baseUrl}
+                                                    onValueChange={value => updateProviderField(spec.key, 'baseUrl', value)}
+                                                    onBlur={flushSave}
+                                                />
+                                                {isCustomBaseUrl === true && (
+                                                    <Tooltip content={`既定の URL (${spec.defaultBaseUrl}) に戻す`}>
+                                                        <Button
+                                                            isIconOnly
+                                                            size="sm"
+                                                            variant="flat"
+                                                            className={styles['field-with-reset__btn']}
+                                                            aria-label={`${spec.title} の Base URL を既定値に戻す`}
+                                                            onPress={() => updateProviderField(spec.key, 'baseUrl', spec.defaultBaseUrl, true)}
+                                                        >
+                                                            <Icon icon="solar:restart-linear" width="16" />
+                                                        </Button>
+                                                    </Tooltip>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </article>
+                                );
+                            })}
+                        </div>
+                    </section>
+
+                    <section className={styles['settings-section']}>
+                        <div className={styles['settings-section__head']}>
+                            <Icon icon="solar:wallet-money-linear" width="18" className="text-app-primary-light" />
+                            <h2 className={styles['settings-section__title']}>予算・為替レート</h2>
+                        </div>
+                        <div className={styles['settings-card']}>
+                            <div className={styles['settings-grid']}>
+                                <div className={styles['field-with-reset']}>
+                                    <Input
+                                        size="sm"
+                                        variant="bordered"
+                                        classNames={SETTINGS_INPUT_CLASS_NAMES}
+                                        type="number"
+                                        min={0}
+                                        step={500}
+                                        label="今月の予算上限 (円)"
+                                        labelPlacement="outside"
+                                        placeholder="上限なし"
+                                        description="実績と投入済み見積もりの合計がこの金額を超えると投入を止めます"
+                                        value={monthlyLimitInput.value}
+                                        onValueChange={handleMonthlyLimitChange}
+                                        onBlur={flushSave}
+                                    />
+                                    {current.budget.monthlyLimitJpy !== null && (
+                                        <Tooltip content="今月の予算上限を外して上限なしにする">
+                                            <Button
+                                                size="sm"
+                                                variant="flat"
+                                                className={styles['field-with-reset__btn']}
+                                                startContent={<Icon icon="solar:close-circle-linear" width="15" />}
+                                                onPress={clearMonthlyLimit}
+                                            >
+                                                上限なし
+                                            </Button>
+                                        </Tooltip>
+                                    )}
+                                </div>
+                                <div className={styles['field-with-reset']}>
+                                    <Input
+                                        size="sm"
+                                        variant="bordered"
+                                        classNames={SETTINGS_INPUT_CLASS_NAMES}
+                                        type="number"
+                                        min={1}
+                                        step={0.1}
+                                        label="既定の為替レート (1 USD → JPY)"
+                                        labelPlacement="outside"
+                                        placeholder={String(DEFAULT_USD_JPY)}
+                                        description="公開 API から相場を取得できない場合だけ使うフォールバック値です"
+                                        value={defaultRateInput.value}
+                                        onValueChange={handleDefaultRateChange}
+                                        onBlur={flushSave}
+                                    />
+                                    {current.budget.defaultUsdJpy !== DEFAULT_USD_JPY && (
+                                        <Tooltip content={`既定値 (${DEFAULT_USD_JPY} 円) に戻す`}>
+                                            <Button
+                                                isIconOnly
+                                                size="sm"
+                                                variant="flat"
+                                                className={styles['field-with-reset__btn']}
+                                                aria-label="既定の為替レートを 150 に戻す"
+                                                onPress={() => {
+                                                    defaultRateInput.value = String(DEFAULT_USD_JPY);
+                                                    queueFieldUpdate(
+                                                        'budget.defaultUsdJpy',
+                                                        { budget: { defaultUsdJpy: DEFAULT_USD_JPY } },
+                                                        prev => ({ ...prev, budget: { ...prev.budget, defaultUsdJpy: DEFAULT_USD_JPY } }),
+                                                        true,
+                                                    );
+                                                }}
+                                            >
+                                                <Icon icon="solar:restart-linear" width="16" />
+                                            </Button>
+                                        </Tooltip>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <section className={styles['settings-section']}>
+                        <div className={styles['settings-section__head']}>
+                            <Icon icon="solar:folder-with-files-linear" width="18" className="text-app-primary-light" />
+                            <h2 className={styles['settings-section__title']}>フォルダ・外部ツール</h2>
+                        </div>
+                        <div className={styles['settings-card']}>
+                            <div className={styles['settings-grid']}>
+                                <Input
+                                    size="sm"
+                                    variant="bordered"
+                                    classNames={SETTINGS_INPUT_CLASS_NAMES}
+                                    label="作品の置き場"
+                                    labelPlacement="outside"
+                                    placeholder="~/Documents/R2VStation Projects"
+                                    description={`稼働中: ${data.resolvedProjectsRoot} (変更後はサーバー再起動で反映)`}
+                                    value={current.projectsRoot}
+                                    onValueChange={value => queueFieldUpdate('projectsRoot', { projectsRoot: value }, prev => ({ ...prev, projectsRoot: value }))}
+                                    onBlur={flushSave}
+                                />
+                                <Input
+                                    size="sm"
+                                    variant="bordered"
+                                    classNames={SETTINGS_INPUT_CLASS_NAMES}
+                                    label="Runway プロファイルフォルダ"
+                                    labelPlacement="outside"
+                                    placeholder="data/runway-profile"
+                                    description={`稼働中: ${data.resolvedRunwayUserDataDir} (変更後はサーバー再起動で反映)`}
+                                    value={current.runway.userDataDir}
+                                    onValueChange={value => queueFieldUpdate('runway.userDataDir', { runway: { userDataDir: value } }, prev => ({ ...prev, runway: { ...prev.runway, userDataDir: value } }))}
+                                    onBlur={flushSave}
+                                />
+                                <div className={styles['field-with-reset']}>
+                                    <Input
+                                        size="sm"
+                                        variant="bordered"
+                                        classNames={SETTINGS_INPUT_CLASS_NAMES}
+                                        label="GPU Worker URL"
+                                        labelPlacement="outside"
+                                        placeholder={DEFAULT_WORKER_URL}
+                                        description={`稼働中: ${data.resolvedWorkerUrl} (変更後はサーバー再起動で反映)`}
+                                        value={current.worker.url}
+                                        onValueChange={value => queueFieldUpdate('worker.url', { worker: { url: value } }, prev => ({ ...prev, worker: { ...prev.worker, url: value } }))}
+                                        onBlur={flushSave}
+                                    />
+                                    {current.worker.url !== DEFAULT_WORKER_URL && (
+                                        <Tooltip content={`既定の URL (${DEFAULT_WORKER_URL}) に戻す`}>
+                                            <Button
+                                                isIconOnly
+                                                size="sm"
+                                                variant="flat"
+                                                className={styles['field-with-reset__btn']}
+                                                aria-label="GPU Worker URL を既定値に戻す"
+                                                onPress={() => queueFieldUpdate('worker.url', { worker: { url: DEFAULT_WORKER_URL } }, prev => ({ ...prev, worker: { ...prev.worker, url: DEFAULT_WORKER_URL } }), true)}
+                                            >
+                                                <Icon icon="solar:restart-linear" width="16" />
+                                            </Button>
+                                        </Tooltip>
+                                    )}
+                                </div>
+                                <div className={styles['field-with-reset']}>
+                                    <Input
+                                        size="sm"
+                                        variant="bordered"
+                                        classNames={SETTINGS_INPUT_CLASS_NAMES}
+                                        label="cloudflared パス"
+                                        labelPlacement="outside"
+                                        placeholder={DEFAULT_CLOUDFLARED_PATH}
+                                        description="ModelArk へ参照動画を一時配信する際に使うコマンド名またはパスです"
+                                        value={current.cloudflaredPath}
+                                        onValueChange={value => queueFieldUpdate('cloudflaredPath', { cloudflaredPath: value }, prev => ({ ...prev, cloudflaredPath: value }))}
+                                        onBlur={flushSave}
+                                    />
+                                    {current.cloudflaredPath !== DEFAULT_CLOUDFLARED_PATH && (
+                                        <Tooltip content={`既定値 (${DEFAULT_CLOUDFLARED_PATH}) に戻す`}>
+                                            <Button
+                                                isIconOnly
+                                                size="sm"
+                                                variant="flat"
+                                                className={styles['field-with-reset__btn']}
+                                                aria-label="cloudflared パスを既定値に戻す"
+                                                onPress={() => queueFieldUpdate('cloudflaredPath', { cloudflaredPath: DEFAULT_CLOUDFLARED_PATH }, prev => ({ ...prev, cloudflaredPath: DEFAULT_CLOUDFLARED_PATH }), true)}
+                                            >
+                                                <Icon icon="solar:restart-linear" width="16" />
+                                            </Button>
+                                        </Tooltip>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+            </div>
+        </div>
+    );
+}
