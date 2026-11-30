@@ -1,0 +1,330 @@
+import { createReadStream } from 'node:fs';
+import { mkdir, readdir, readFile, rename, stat, truncate, writeFile } from 'node:fs/promises';
+import { get, type ClientRequest, type IncomingMessage } from 'node:http';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+import dayjs from 'dayjs';
+import sharp from 'sharp';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { createTestAudio, ffmpeg, solidPng } from '../helpers/media';
+import { RouteClient } from '../helpers/route-client';
+import { TestServer } from '../helpers/server';
+import { createTempDirectory } from '../helpers/temp';
+import { waitFor } from '../helpers/wait';
+import { startWorkerMock, type WorkerMock } from '../mocks/worker';
+
+import type { MaterialsLoaderData, ProjectLoaderData, ProjectsLoaderData, SessionLoaderData, ApprovalsLoaderData } from '~/.server/route-handlers';
+
+
+const directory = await createTempDirectory('server');
+const projectsRoot = path.join(directory, 'projects');
+const dataDirectory = path.join(directory, 'data');
+const eventsAbort = new AbortController();
+let worker: WorkerMock;
+let server: TestServer;
+let client: RouteClient;
+
+type MaterialJob = MaterialsLoaderData['jobs'][number];
+
+/** 検証用の開発サーバーを起動し、loader が応答するまで待つ。
+ * @param name ログの名前
+ */
+async function startServer(name: string): Promise<void> {
+    server = await TestServer.start({ name, dataDirectory, logDirectory: directory });
+    client = new RouteClient(server.base);
+    await waitFor('root loader', async () => (await client.loader<ProjectsLoaderData>('/')).projects, { diagnostics: () => server.tail() });
+}
+
+/** 変更通知 (SSE) を購読し、受け取った changed の件数を数える。
+ * @returns 件数を読む処理と、購読の終了を待つ Promise
+ */
+async function countChangeEvents() {
+    const response = await fetch(server.base + '/api/events', { signal: eventsAbort.signal });
+    const reader = response.body!.getReader();
+    let count = 0;
+    const finished = (async () => {
+        try {
+            while (true) {
+                const part = await reader.read();
+                if (part.done) break;
+                count += (new TextDecoder().decode(part.value).match(/event: changed/g) ?? []).length;
+            }
+        } catch {
+            // 購読の取り消しと、サーバーの再起動による切断で終わる
+        }
+    })();
+    return { get count() { return count; }, finished };
+}
+
+beforeAll(async () => {
+    worker = await startWorkerMock(directory);
+    await mkdir(path.join(dataDirectory, 'cache'), { recursive: true });
+    await mkdir(projectsRoot);
+    const today = dayjs().format('YYYY-MM-DD');
+    // ModelArk の接続先は待ち受けのないループバックにして、生成を投入しないこのテストでは使わない
+    await writeFile(path.join(dataDirectory, 'config.json'), JSON.stringify({ projectsRoot, worker: { url: worker.url }, modelark: { apiKey: 'mock-only', baseUrl: 'http://127.0.0.1:9/api/v3' } }));
+    await writeFile(path.join(dataDirectory, 'cache/usd-jpy.json'), JSON.stringify({ rate: 150, date: today, checkedOn: today }));
+    await startServer('server');
+});
+
+afterAll(async () => {
+    eventsAbort.abort();
+    await TestServer.stopAll();
+    await worker?.close();
+});
+
+describe('開発サーバーの loader・action と素材ツール', () => {
+    let storageEvents: Awaited<ReturnType<typeof countChangeEvents>>;
+    let project: { id: string; path: string };
+    let projectRoute: string;
+    let session: { id: string; path: string };
+    let route: string;
+    let takeID: string;
+    let input: { path: string; identity: unknown };
+    let png: Buffer;
+    const sessionJSON = () => readFile(path.join(projectsRoot, session.path, 'Session.json'), 'utf8').then(JSON.parse);
+
+    it('手で置いた動画を監視が取り込み、JPEG のタイルを作る', async () => {
+        storageEvents = await countChangeEvents();
+        project = await client.action('/', { intent: 'createProject', name: 'Sample Project' });
+        projectRoute = `/projects/${project.id}`;
+        session = await client.action(projectRoute, { intent: 'createSession', name: 'Session A' });
+        route = `${projectRoute}/sessions/${session.id}`;
+        await ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24', '-t', '2', '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p', path.join(projectsRoot, session.path, 'source.mp4'));
+        await waitFor('manual tile', async () => (await sessionJSON()).takes[0]?.tile, { diagnostics: () => server.tail() });
+        const take = (await sessionJSON()).takes[0];
+        takeID = take.id;
+        expect(take.origin).toBe('manual');
+        expect('engine' in take).toBe(false);
+        expect((await sharp(path.join(projectsRoot, session.path, take.tile.name)).metadata()).format).toBe('jpeg');
+    });
+
+    it('監視と動画の配信の最中も改名でき、別のアプリが開いている間は次の一手を案内する', async () => {
+        session = await client.action(route, { intent: 'renameSession', name: 'Watching' });
+        expect((await stat(path.join(projectsRoot, session.path))).isDirectory()).toBe(true);
+        const streamPath = path.join(projectsRoot, session.path, 'playing.mp4');
+        await writeFile(streamPath, await readFile(path.join(projectsRoot, session.path, 'source.mp4')));
+        await truncate(streamPath, 64 * 1024 * 1024);
+        // 64MiB の動画の配信を途中で止めたまま改名する
+        const connection = await new Promise<{ request: ClientRequest; response: IncomingMessage }>((resolve, reject) => {
+            const request = get(server.base + '/api/files/' + session.path + '/playing.mp4', (response) => {
+                response.pause();
+                resolve({ request, response });
+            });
+            request.once('error', reject);
+        });
+        await delay(200);
+        session = await client.action(route, { intent: 'renameSession', name: 'Streaming' });
+        connection.request.destroy();
+        connection.response.destroy();
+        expect((await stat(path.join(projectsRoot, session.path, 'playing.mp4'))).size).toBe(64 * 1024 * 1024);
+        // 別アプリの読み取りロックは解除できないため、操作の案内を返すことを確認する
+        const external = createReadStream(path.join(projectsRoot, session.path, 'source.mp4'), { highWaterMark: 64 });
+        await new Promise<void>((resolve) => external.once('readable', () => resolve()));
+        try {
+            const locked = JSON.stringify(await client.rejectedAction(route, { intent: 'renameSession', name: 'Locked' }));
+            expect(locked).toMatch(/別のアプリ|使用中/);
+            expect(locked).toMatch(/閉じ/);
+        } finally {
+            const closed = new Promise<void>((resolve) => external.once('close', () => resolve()));
+            external.destroy();
+            await closed;
+        }
+    });
+
+    it('評価・不採用・メモ・採用の取り消しを順に戻し、メモは残す', async () => {
+        await client.action(route, { intent: 'rateTakes', takeIDs: [takeID], ratings: { video: 3 } });
+        await client.action(route, { intent: 'setRejected', takeIDs: [takeID], isRejected: true });
+        await client.action(route, { intent: 'saveTakeMemo', takeID, memo: 'Keep this note' });
+        await client.action(route, { intent: 'setRejected', takeIDs: [takeID], isRejected: false });
+        await client.action(route, { intent: 'undoTakeOperation' });
+        expect((await sessionJSON()).takes.find((entry: { id: string }) => entry.id === takeID).file.name.startsWith('Rejected/')).toBe(true);
+        await client.action(route, { intent: 'undoTakeOperation' });
+        await client.action(route, { intent: 'undoTakeOperation' });
+        const take = (await sessionJSON()).takes.find((entry: { id: string }) => entry.id === takeID);
+        expect(take.ratings.video).toBeNull();
+        expect(take.memo).toBe('Keep this note');
+        expect(take.file.name).toBe('source.mp4');
+    });
+
+    it('承認待ちの一覧と各画面のナビゲーションに、作品名・セッション名と全作品の予約を出す', async () => {
+        const otherProject = await client.action('/', { intent: 'createProject', name: 'Another Project' });
+        const otherSession = await client.action(`/projects/${otherProject.id}`, { intent: 'createSession', name: 'Session B' });
+        await client.action(route, { intent: 'reserveGeneration' });
+        await client.action(`/projects/${otherProject.id}/sessions/${otherSession.id}`, { intent: 'reserveGeneration' });
+        const approvals = await client.loader<ApprovalsLoaderData>('/approvals');
+        expect(approvals.reserved).toHaveLength(2);
+        const own = approvals.reserved.find((entry) => entry.projectID === project.id)!;
+        expect([own.sessionName, own.projectName]).toEqual(['Streaming', 'Sample Project']);
+        for (const target of [projectRoute, route]) {
+            const data = await client.loader<ProjectLoaderData | SessionLoaderData>(target);
+            expect(data.projects).toHaveLength(2);
+            expect(data.pendingApprovalCount).toBe(2);
+        }
+    });
+
+    it('参照の動画と音声の長さを読み、指紋のキャッシュを使い回し、差し替えた動画は読み直す', async () => {
+        const refPath = path.join(projectsRoot, project.path, '02_Reference/Other/reference.mp4');
+        await ffmpeg('-f', 'lavfi', '-i', 'color=s=320x180:d=3', '-c:v', 'libx264', '-threads', '1', refPath);
+        await createTestAudio(path.join(projectsRoot, project.path, '02_Reference/Other/reference.wav'), 2);
+        const references = (await client.loader<ProjectLoaderData>(projectRoute)).references;
+        const videoReference = references.find((entry) => entry.kind === 'video')!;
+        expect(videoReference.duration).toBe(3);
+        expect(references.find((entry) => entry.kind === 'audio')?.duration).toBe(2);
+        const durationCache = path.join(dataDirectory, 'cache/durations', videoReference.identity.fingerprint + '-media.json');
+        const cacheTime = (await stat(durationCache)).mtimeMs;
+        await client.loader(projectRoute);
+        expect((await stat(durationCache)).mtimeMs).toBe(cacheTime);
+        await ffmpeg('-f', 'lavfi', '-i', 'color=s=320x180:d=4', '-c:v', 'libx264', '-threads', '1', refPath);
+        expect((await client.loader<ProjectLoaderData>(projectRoute)).references.find((entry) => entry.kind === 'video')?.duration).toBe(4);
+    });
+
+    it('列幅は列ごとに合わせて保存し、アップロード先と前回の作品はサーバーの再起動後も残す', async () => {
+        await client.action(projectRoute, { intent: 'saveUIState', state: { columnWidths: { takes: 321 } } });
+        await client.action(projectRoute, { intent: 'saveUIState', state: { columnWidths: { references: 245 } } });
+        png = await solidPng(64, 64, '#808080');
+        const form = new FormData();
+        form.set('intent', 'uploadReference');
+        form.set('kind', 'Look');
+        form.set('file', new File([png], 'input.png'));
+        input = await client.formAction(projectRoute, form);
+        let ui = (await client.loader<ProjectLoaderData>(projectRoute)).uiState;
+        expect(ui.columnWidths).toEqual({ takes: 321, references: 245 });
+        expect(ui.lastUploadDestination).toEqual({ projectID: project.id, kind: 'Look' });
+        expect(ui.lastProjectID).toBe(project.id);
+        await server.stop();
+        await startServer('server-restarted');
+        ui = (await client.loader<ProjectsLoaderData>('/')).uiState;
+        expect(ui.columnWidths).toEqual({ takes: 321, references: 245 });
+        expect(ui.lastProjectID).toBe(project.id);
+    });
+
+    describe('素材ツール', () => {
+        let materialEvents: Awaited<ReturnType<typeof countChangeEvents>>;
+        const materialsRoute = () => projectRoute + '/materials';
+
+        /** 実行からキャッシュへの結果の受け取りまで待つ。
+         * @param source 入力の相対パス
+         * @param options Worker の設定
+         * @param initialCutoutPath 任意の初期マスク
+         * @returns 完了ジョブ
+         */
+        async function runMaterial(source: string, options: Record<string, string>, initialCutoutPath?: string): Promise<MaterialJob> {
+            const job = await client.action<{ id: string }>(materialsRoute(), { intent: 'executeMaterial', path: source, options, initialCutoutPath });
+            const completed = await waitFor('material result', async () => {
+                const entry = (await client.loader<MaterialsLoaderData>(materialsRoute())).jobs.find((item) => item.id === job.id);
+                if (entry?.worker.status === 'failed') throw new Error(entry.worker.error ?? 'Worker failed');
+                return entry && entry.files.length > 0 && entry;
+            });
+            const fileResponse = await fetch(server.base + completed.files[0].url);
+            expect(fileResponse.status).toBe(200);
+            expect((await fileResponse.arrayBuffer()).byteLength).toBeGreaterThan(0);
+            return completed;
+        }
+
+        it('画像の背景除去は保存するまで作品フォルダへ書かず、保存すると _rmbg・_rmbg-02 の順に名前を付けて元の身元を記録する', async () => {
+            materialEvents = await countChangeEvents();
+            const loaded = await client.loader<MaterialsLoaderData>(materialsRoute());
+            expect(loaded.worker.isOnline).toBe(true);
+            expect(loaded.materials.some((entry) => entry.path === input.path)).toBe(true);
+            for (const suffix of ['', '-02']) {
+                const job = await runMaterial(input.path, { tool: 'image-rmbg' });
+                const folderPath = path.dirname(path.join(projectsRoot, input.path));
+                expect((await readdir(folderPath)).includes(`input_rmbg${suffix}.png`)).toBe(false);
+                const saved = await client.action<{ path: string }>(materialsRoute(), { intent: 'saveMaterial', jobID: job.id });
+                expect(saved.path).toBe(input.path.replace('.png', `_rmbg${suffix}.png`));
+                const folder = JSON.parse(await readFile(path.join(folderPath, 'R2VStation.Folder.json'), 'utf8'));
+                const record = folder.files.find((entry: { name: string }) => entry.name === path.basename(saved.path));
+                expect(record.derivedFrom.identity).toEqual(input.identity);
+                expect(record.derivedFrom.tool).toBe('rmbg-image');
+                expect((await client.loader<MaterialsLoaderData>(materialsRoute())).jobs.some((entry) => entry.id === job.id)).toBe(false);
+            }
+        });
+
+        it('動画の背景除去・MatAnyone2・SAM の出力に名前を付け、テイクの一覧には加えない', async () => {
+            const videoInput = session.path + '/source.mp4';
+            for (const [tool, suffix] of [['video-rmbg', '_rmbg'], ['matanyone2', '_matte'], ['sam3', '_cutout']]) {
+                const job = await runMaterial(videoInput, tool === 'sam3' ? { tool } : { tool, output_format: 'H.264 MP4' }, tool === 'matanyone2' ? input.path : undefined);
+                const count = (await sessionJSON()).takes.length;
+                const saved = await client.action<{ path: string }>(materialsRoute(), { intent: 'saveMaterial', jobID: job.id });
+                expect(saved.path.endsWith(suffix + '.mp4')).toBe(true);
+                await delay(500);
+                expect((await client.loader<SessionLoaderData>(route)).session.takes).toHaveLength(count);
+            }
+            // 初期マスクのファイルが Worker まで届いている
+            expect(worker.jobs.some((job) => job.initialCutoutBytes > 0)).toBe(true);
+        });
+
+        it('透過 WebP・APNG の拡張子を保ち、ライブラリの素材は元のファイルを改名した後でも保存できる', async () => {
+            const videoInput = session.path + '/source.mp4';
+            for (const [format, extension] of [['Transparent WebP', '.webp'], ['Transparent APNG', '.apng']]) {
+                const job = await runMaterial(videoInput, { tool: 'video-rmbg', output_format: format });
+                const saved = await client.action<{ path: string }>(materialsRoute(), { intent: 'saveMaterial', jobID: job.id });
+                expect(saved.path.endsWith(extension)).toBe(true);
+            }
+            const form = new FormData();
+            form.set('intent', 'uploadReference');
+            form.set('scope', 'library');
+            form.set('kind', 'Capture');
+            form.set('character', 'Character A');
+            form.set('file', new File([png], 'library.png'));
+            const libraryUpload = await client.formAction<{ path: string }>(materialsRoute(), form);
+            expect(libraryUpload.path.startsWith('Library/Characters/Character A/Capture/')).toBe(true);
+            const libraryJob = await runMaterial(libraryUpload.path, { tool: 'image-rmbg' });
+            const renamed = libraryUpload.path.replace('library.png', 'renamed.png');
+            await rename(path.join(projectsRoot, libraryUpload.path), path.join(projectsRoot, renamed));
+            const saved = await client.action<{ path: string }>(materialsRoute(), { intent: 'saveMaterial', jobID: libraryJob.id });
+            expect(saved.path).toBe(renamed.replace('.png', '_rmbg.png'));
+        });
+
+        it('プレビュー・取り消し・破棄・失敗を扱い、保存していない結果は25時間を過ぎても破棄するまで残す', async () => {
+            const videoInput = session.path + '/source.mp4';
+            const preview = await runMaterial(videoInput, { tool: 'sam3-preview' });
+            expect(preview.files.map((file) => file.name)).toEqual(['mask.png', 'preview.png']);
+            await client.action(materialsRoute(), { intent: 'discardMaterial', jobID: preview.id });
+            const cancelled = await client.action<{ id: string }>(materialsRoute(), { intent: 'executeMaterial', path: input.path, options: { tool: 'image-rmbg' } });
+            await client.action(materialsRoute(), { intent: 'cancelMaterial', jobID: cancelled.id });
+            await client.action(materialsRoute(), { intent: 'discardMaterial', jobID: cancelled.id });
+            const discarded = await runMaterial(input.path, { tool: 'image-rmbg' });
+            await client.action(materialsRoute(), { intent: 'discardMaterial', jobID: discarded.id });
+            expect((await client.loader<MaterialsLoaderData>(materialsRoute())).jobs).toHaveLength(0);
+            const failure = await client.action<{ id: string }>(materialsRoute(), { intent: 'executeMaterial', path: videoInput, options: { tool: 'sam3', prompt: 'mock-fail' } });
+            const failed = await waitFor('Worker failure', async () => {
+                const entry = (await client.loader<MaterialsLoaderData>(materialsRoute())).jobs.find((item) => item.id === failure.id);
+                return entry?.worker.status === 'failed' && entry;
+            });
+            expect(failed.worker.error).toBe('Mock processing failure');
+            expect(failed.files).toHaveLength(0);
+            await client.action(materialsRoute(), { intent: 'discardMaterial', jobID: failed.id });
+            const expired = await runMaterial(input.path, { tool: 'image-rmbg' });
+            const expiredPath = path.join(dataDirectory, 'cache/materials', expired.id, 'job.json');
+            const expiredJSON = JSON.parse(await readFile(expiredPath, 'utf8'));
+            expiredJSON.updatedAt = new Date(Date.now() - 25 * 3600000).toISOString();
+            await writeFile(expiredPath, JSON.stringify(expiredJSON));
+            await delay(1500);
+            expect((await client.loader<MaterialsLoaderData>(materialsRoute())).jobs.some((entry) => entry.id === expired.id)).toBe(true);
+            expect((await stat(path.join(dataDirectory, 'cache/materials', expired.id, expired.files[0].name))).size).toBeGreaterThan(0);
+            await client.action(materialsRoute(), { intent: 'discardMaterial', jobID: expired.id });
+        });
+
+        it('Worker を止めると loader と action が起動の手順を案内し、正本と素材の変更は SSE で通知される', async () => {
+            await worker.close();
+            // 稼働確認のキャッシュが期限を迎えるまで、停止前の値を返す
+            await waitFor('Worker offline', async () => (await client.loader<MaterialsLoaderData>(materialsRoute())).worker.isOnline === false);
+            const offline = await client.loader<MaterialsLoaderData>(materialsRoute());
+            expect(offline.worker.isOnline).toBe(false);
+            expect(offline.worker.error).toMatch(/uv run task serve/);
+            const unavailable = JSON.stringify(await client.rejectedAction(materialsRoute(), { intent: 'executeMaterial', path: input.path, options: { tool: 'image-rmbg' } }));
+            expect(unavailable).toMatch(/起動|接続/);
+            expect(unavailable).toMatch(/uv run task serve/);
+            eventsAbort.abort();
+            await storageEvents.finished;
+            await materialEvents.finished;
+            // 再起動前に接続した購読でも、正本の変更が通知されていることを確認する
+            expect(storageEvents.count).toBeGreaterThan(0);
+            expect(materialEvents.count).toBeGreaterThan(0);
+        });
+    });
+});

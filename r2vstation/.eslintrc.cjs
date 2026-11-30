@@ -93,7 +93,7 @@ module.exports = {
 
         // SDK のワイルドカードの types 条件は .js.d.ts を指すため、実行用の export から型を解決する
         {
-            files: ['app/.server/mcp/**/*.ts'],
+            files: ['app/.server/mcp/**/*.ts', 'tests/**/*.ts'],
             settings: {
                 'import/resolver': {
                     typescript: {
