@@ -318,7 +318,8 @@ export async function prepareReferenceImage(filePath: string, identity: FileIden
     }
     const hasTransparency = metadata.hasAlpha && !(await sharp(filePath).stats()).isOpaque;
     const extension = hasTransparency ? '.png' : '.jpg';
-    const destination = path.join(directory, `${identity.fingerprint}-max-${rules.cacheTag}-transparent-png-jpeg85-v2${extension}`);
+    const edgeTag = Number.isFinite(rules.maxEdge) ? `${rules.maxEdge}px` : 'orig';
+    const destination = path.join(directory, `${identity.fingerprint}-max-${rules.cacheTag}-${edgeTag}-transparent-png-jpeg85-v2${extension}`);
     // 同じ素材を同時に投入した場合も、変換条件を含むキャッシュの作成を1回にまとめる
     await serialize(destination, async () => {
         try { await stat(destination); }

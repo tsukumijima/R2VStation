@@ -38,10 +38,10 @@ export class FalAdapter implements EngineAdapter {
     async prepareReferences(references: Composition['references'], { signal }: { delivery: ReferenceDelivery; signal: AbortSignal }): Promise<PreparedReference[]> {
         let dataUriBytes = 0;
         return mapReferences(this.context.config, this.context.dataDirectory, references, signal, async (reference, file) => {
-            // fal の OpenAPI に画像の辺・画素数・単体容量の上限がないため、アプリの送信上限64MBに収まる大きさにする
-            // https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max/reference-to-video
+            // fal は 5760x5760px 超の画像を image_too_large で拒否し、JSON 全体にも 64MB の送信上限がある
+            // 参照画像最大9枚を Base64 化しても 64MB に余裕で収まるよう、長辺 5760px・1枚 4MB 以下へ自動で縮小する
             const filePath = reference.kind === 'image' ?
-                (await prepareReferenceImage(file.filePath, file.identity, this.context.dataDirectory, { cacheTag: 'fal', maxEdge: Infinity, maxBytes: Math.floor((falRequestMaxBytes - 1024) * 3 / 4) }, signal)).filePath :
+                (await prepareReferenceImage(file.filePath, file.identity, this.context.dataDirectory, { cacheTag: 'fal', maxEdge: 5760, maxBytes: 4 * 1024 * 1024 }, signal)).filePath :
                 file.filePath;
             const contentType = referenceContentType(filePath);
             // 音声は ModelArk と同じ15MBを上限とし、画像と動画は下の送信全体の上限で抑える
