@@ -14,7 +14,8 @@ uv sync
 uv run task serve
 ```
 
-既定のポートは 10601 です。API の詳細は `/docs` で確認できます。  
+既定のポートは 10602 です。API の詳細は `/docs` で確認できます。
+
 モデルは最初の処理時に取得します。RMBG 2.0 と SAM 3.1 は Hugging Face の利用申請とログインが必要です。  
 モデルの取得には Hugging Face の標準キャッシュを使います。MatAnyone2 は公式の GitHub Releases から取得し、同じキャッシュ配下の `matanyone2/pretrained_models/` に保存します。
 
@@ -38,7 +39,7 @@ GPU を使うジョブは1件ずつ実行し、後続のジョブとプレビュ
 画像の背景除去は、次のリクエストで開始します。
 
 ```bash
-curl http://localhost:10601/api/jobs \
+curl http://localhost:10602/api/jobs \
   -F 'file=@sample.jpg' \
   -F 'options={"tool":"image-rmbg"}'
 ```
