@@ -366,6 +366,7 @@ export async function vconLoader({ context, params }: LoaderFunctionArgs) {
         isAutoPolicyEnabled: session.autoPolicy?.enabled === true,
         takes: session.takes.flatMap((take) => take.status === 'completed' && take.path !== undefined ? [{
             id: take.id, number: take.number, path: take.path, isRejected: take.isRejected, videoRating: take.ratings.video, engineDuration: take.engine?.duration,
+            isManual: take.origin === 'manual' && take.runwaySource === undefined,
             createdAt: take.runwaySource?.createdAt ?? take.job?.submittedAt ?? take.createdAt,
             submittedAt: take.job?.submittedAt ?? null,
             completedAt: take.job?.providerCompletedAt ?? take.job?.completedAt ?? null,
