@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -11,7 +11,7 @@ import sharp from 'sharp';
 import { z } from 'zod';
 
 import { falRequestMaxBytes } from '~/.server/engines/fal';
-import { identify, readJSON, resolveInside, sameFile, serialize, walk, writeJSON } from '~/.server/fs';
+import { identify, readJSON, replaceFile, resolveInside, sameFile, serialize, walk, writeJSON } from '~/.server/fs';
 
 import type { Server } from 'node:http';
 import type { Config } from '~/.server/config';
@@ -331,7 +331,7 @@ export async function prepareReferences(
                         const image = sharp(filePath).rotate().resize(edge, edge, { fit: 'inside', withoutEnlargement: true });
                         const { data, info } = await (hasTransparency ? image.png() : image.jpeg({ quality: 85 })).toBuffer({ resolveWithObject: true });
                         if (engineID === 'modelark' && Math.min(info.width, info.height) < 300) throw new Error('縮小した参照画像の短辺が300ピクセル未満になります。大きさの設定か参照画像を選び直してください。');
-                        if (data.length <= maxBytes) { await writeFile(destination, data); break; }
+                        if (data.length <= maxBytes) { await replaceFile(destination, data); break; }
                         if (edge <= 1) throw new Error('参照画像を送信できる容量に縮小できませんでした。別の画像を選んでください。');
                         edge = Math.max(1, Math.floor(edge * Math.min(0.9, Math.sqrt(maxBytes / data.length) * 0.95)));
                     }
@@ -456,7 +456,11 @@ export async function prepareReferences(
             try { await stat(destination); }
             catch (error) {
                 if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-                await execute('ffmpeg', ['-v', 'error', '-nostdin', '-threads', '1', '-i', filePath, '-vn', '-codec:a', 'libmp3lame', '-b:a', '192k', '-y', destination], { windowsHide: true, signal });
+                const temporary = path.join(directory, `.r2vtmp-${randomUUID()}.mp3`);
+                try {
+                    await execute('ffmpeg', ['-v', 'error', '-nostdin', '-threads', '1', '-i', filePath, '-vn', '-codec:a', 'libmp3lame', '-b:a', '192k', '-y', temporary], { windowsHide: true, signal });
+                    await rename(temporary, destination);
+                } finally { await rm(temporary, { force: true }); }
             }
         });
         const bytes = await readFile(destination);

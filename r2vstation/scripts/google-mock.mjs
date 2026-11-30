@@ -24,7 +24,7 @@ const server = createServer(async (request, response) => {
         const isLite = body.model === 'gemini-3.1-flash-lite-image';
         if (!['gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image'].includes(body.model) || format?.type !== 'image' || format.mime_type !== 'image/jpeg' ||
             !ratios.includes(format.aspect_ratio) || !(isLite ? ['1K'] : ['1K', '2K', '4K']).includes(format.image_size) ||
-            !Array.isArray(body.input) || body.input[0]?.type !== 'text' || Object.keys(body).some((key) => !['model', 'input', 'response_format'].includes(key))) throw new Error('Invalid Interactions request');
+            !Array.isArray(body.input) || body.input[0]?.type !== 'text' || Object.keys(body).some((key) => !['model', 'input', 'response_format', 'background', 'store'].includes(key))) throw new Error('Invalid Interactions request');
         const refs = body.input.filter((item) => item.type === 'image');
         for (const ref of refs) { if (!ref.mime_type?.startsWith('image/') || !ref.data) throw new Error('Invalid image input'); await sharp(Buffer.from(ref.data, 'base64')).metadata(); }
         await appendFile(path.join(directory, 'requests.jsonl'), JSON.stringify({ headers: { 'x-goog-api-key': '[present]' }, body }) + '\n');

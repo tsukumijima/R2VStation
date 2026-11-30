@@ -10,6 +10,7 @@ import { z } from 'zod';
 import type { FileIdentity } from '~/.server/schema';
 
 const pending = new Map<string, Promise<unknown>>();
+const lockOwnerSchema = z.object({ pid: z.number().int().positive(), createdAt: z.number().int() });
 export const videoExtensions = new Set(['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v']);
 export const imageExtensions = new Set(['.jpg', '.jpeg', '.png', '.apng', '.webp', '.gif', '.avif', '.bmp']);
 export const audioExtensions = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac']);
@@ -20,9 +21,18 @@ export const audioExtensions = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', 
  * @returns 操作の結果
  */
 export async function serialize<T>(filePath: string, operation: () => Promise<T>): Promise<T> {
-    const key = path.resolve(filePath).toLowerCase();
+    const absolute = path.resolve(filePath);
+    const key = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
     const previous = pending.get(key) ?? Promise.resolve();
-    const result = previous.catch(() => undefined).then(operation);
+    const result = previous.catch(() => undefined).then(async () => {
+        let release: (() => Promise<void>) | undefined;
+        for (let attempt = 1; !release; attempt++) {
+            release = await tryFileLock(absolute);
+            if (!release) await delay(Math.min(attempt * 10, 200));
+        }
+        try { return await operation(); }
+        finally { await release(); }
+    });
     pending.set(key, result);
     try {
         return await result;
@@ -30,6 +40,61 @@ export async function serialize<T>(filePath: string, operation: () => Promise<T>
         // 後続があれば、その処理が終わるまで列を保持する
         if (pending.get(key) === result) pending.delete(key);
     }
+}
+
+/** 終了時の中断後に、すでに登録されたファイル操作の完了を待つ。 */
+export async function drainFileOperations(): Promise<void> {
+    await Promise.allSettled(pending.values());
+}
+
+/** 生存するプロセスのロックを保持し、空いていれば所有権を返す。
+ * @param target 排他対象の絶対パス
+ * @returns 排他を解放する関数。使用中なら undefined
+ */
+export async function tryFileLock(target: string): Promise<(() => Promise<void>) | undefined> {
+    const parent = path.dirname(target);
+    await mkdir(parent, { recursive: true });
+    const lockPath = path.join(parent, `.${path.basename(target)}.lock`);
+    const readOwner = async () => {
+        try { return await readJSON(lockPath, lockOwnerSchema); }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            return undefined;
+        }
+    };
+    const isAlive = (pid: number) => {
+        try { process.kill(pid, 0); return true; }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+            if ((error as NodeJS.ErrnoException).code === 'EPERM') return true;
+            throw error;
+        }
+    };
+    const owner = await readOwner();
+    if (owner) {
+        if (isAlive(owner.pid)) return undefined;
+        // 回収者同士を直列化し、古い PID を読んだ別の回収者が後継のロックを消す競合を防ぐ
+        const releaseReaper = await tryFileLock(lockPath + '.reaper');
+        if (!releaseReaper) return undefined;
+        try {
+            const current = await readOwner();
+            if (current && !isAlive(current.pid)) await unlink(lockPath);
+        } finally { await releaseReaper(); }
+    }
+    // O_EXCL で作った同一ボリューム上のファイルに所有者を書いてから、排他的なリンクで公開する
+    // 作成直後にクラッシュしても、他プロセスが空のロックを読むことはない
+    const temporary = path.join(parent, `.r2vtmp-lock-${process.pid}-${randomUUID()}`);
+    const handle = await open(temporary, 'wx', 0o600);
+    try {
+        try { await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() })); }
+        finally { await handle.close(); }
+        try { await link(temporary, lockPath); }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+            return undefined;
+        }
+        return () => unlink(lockPath);
+    } finally { await unlink(temporary); }
 }
 
 /** JSON を読み、スキーマで検証する。

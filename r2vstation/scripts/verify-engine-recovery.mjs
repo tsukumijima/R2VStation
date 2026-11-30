@@ -137,10 +137,14 @@ try {
     let prompt = 'Only @Image 1 is mentioned';
     const browser = new RunwayBrowser(refresh.config, refresh.data);
     browser.readPrompt = async () => prompt;
+    const referenceChip = { evaluateAll: async () => [{ label: '@Image 1', assetID: assetIDs['@Image 1'] }], last: () => ({ evaluate: async () => {} }) };
     const chipPage = {
-        getByRole: (role) => role === 'textbox' ? {
+        keyboard: { insertText: async (value) => { prompt += value; }, press: async (key) => { if (key === 'Backspace') prompt = prompt.slice(0, -1); } },
+        getByRole: (role, { name } = {}) => role === 'textbox' ? {
             fill: async (value) => { prompt = value; },
-            locator: () => ({ evaluateAll: async () => [{ label: '@Image 1', assetID: assetIDs['@Image 1'] }] }),
+            press: async () => {}, locator: () => referenceChip,
+        } : role === 'option' ? {
+            click: async () => { const label = Object.keys(assetIDs).find((label) => name.test(label.slice(1))); prompt += label.slice(1) + ' '; },
         } : { evaluateAll: async () => Object.keys(assetIDs) },
         locator: () => ({ filter: () => ({ waitFor: async () => {}, getAttribute: async () => assetIDs[prompt.trim()] }) }),
     };
@@ -148,7 +152,9 @@ try {
     assert.deepEqual(references, Object.entries(assetIDs).map(([label, assetID]) => ({ label, assetID })));
     assert.equal(prompt, 'Only @Image 1 is mentioned');
     const row = { getByText: () => ({ waitFor: async () => {} }), getByRole: () => ({ click: async () => {} }), locator: () => ({ count: async () => 0 }), count: async () => 1 };
-    const page = { url: () => 'https://example.test/?sessionId=fixture', locator: () => ({}) };
+    const feedView = { waitFor: async () => {}, getAttribute: async () => 'true' };
+    const page = { url: () => 'https://example.test/?sessionId=fixture', locator: () => ({}),
+        getByRole: (role) => role === 'radio' ? { or: () => ({ first: () => feedView }), isVisible: async () => false } : feedView };
     browser.resultRows = () => ({ first: () => ({ waitFor: async () => {} }), and: () => row });
     browser.lastResultIndex = async () => 0;
     browser.readReferenceAssetIDs = async () => references;
@@ -178,7 +184,7 @@ try {
             waitFor: async () => {}, click: async () => { if (isUpload) uploadCount++; }, dblclick: async () => {},
             getAttribute: async () => `https://example.test/?assetId=${assetID}`, inputValue: async () => 'reference.png', isVisible: async () => false };
     };
-    const uploadPage = { url: () => 'https://example.test/assets', goto: async () => {}, getByRole: (_role, options) => locator(options?.name === 'Upload'), getByText: () => locator(),
+    const uploadPage = { url: () => 'https://example.test/assets', goto: async () => {}, waitForURL: async () => {}, getByRole: (_role, options) => locator(options?.name === 'Upload'), getByText: () => locator(),
         waitForEvent: async () => ({ setFiles: async () => { if (shouldFailUpload) throw Error('Simulated chooser failure'); isUploaded = true; } }) };
     const uploader = new RunwayBrowser(upload.config, upload.data);
     uploader.assetIDs = async () => isUploaded ? [assetID] : [];
@@ -194,7 +200,8 @@ try {
 
     // 完了確認中の時間切れは再試行し、DOM の不一致や受付不明のエラーも区別する
     const polling = new RunwayBrowser(refresh.config, refresh.data);
-    polling.context = {}; polling.page = { isClosed: () => false, screenshot: async () => {} };
+    polling.context = {}; polling.page = { isClosed: () => false, screenshot: async () => {},
+        context: () => ({ newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) }) };
     for (const error of [new Error('page.goto: net::ERR_INTERNET_DISCONNECTED'), new errors.TimeoutError('page.goto: Timeout 30000ms exceeded.')]) {
         await assert.rejects(polling.operate(new AbortController().signal, async (_page, setStep) => { setStep('poll'); throw error; }), TransientPollError);
     }
@@ -213,7 +220,7 @@ try {
     try {
         const context = await mockBrowser.newContext();
         context.setDefaultTimeout(500);
-        let html = '<textarea aria-label="Prompt"></textarea>';
+        let html = '<textarea aria-label="Prompt"></textarea><button aria-label="Feed view" aria-pressed="true"></button>';
         await context.route('**/*', route => route.fulfill({ contentType: 'text/html', body: html }));
         const mockPage = await context.newPage();
         await mockPage.goto('https://example.test/?sessionId=other');

@@ -8,15 +8,15 @@ import { tsImport } from 'tsx/esm/api';
 
 const BUILD_PATH = './dist/server/index.js';
 const IS_DEVELOPMENT = process.env.NODE_ENV === 'development';
-// 既定は 10600 で、別の開発サーバーと並べて確かめるときだけ環境変数 PORT で変える
-const PORT = Number(process.env.PORT ?? 10600);
+// 検証用のサーバーは環境変数 PORT で既定のポートから分離する
+const PORT = Number(process.env.PORT ?? (IS_DEVELOPMENT ? 10600 : 10601));
 
 const app = express();
 
 // 常駐処理はここでプロセスごとに1回だけ起動し、Vite のモジュール再読み込みから切り離す
 // tsx で通常の Node モジュールとして読み、Vite の再読み込みから独立させる
 const { startServices } = await tsImport('./app/.server/services.ts', import.meta.url);
-const backgroundServices = await startServices(fileURLToPath(new URL('.', import.meta.url)));
+let viteDevServer;
 app.use((_request, response, next) => {
     response.locals.backgroundServices = backgroundServices;
     next();
@@ -26,7 +26,7 @@ app.use(compression());
 app.disable('x-powered-by');
 if (IS_DEVELOPMENT) {
     console.log('Starting development server');
-    const viteDevServer = await import('vite').then((vite) =>
+    viteDevServer = await import('vite').then((vite) =>
         vite.createServer({
             server: { middlewareMode: true },
         }),
@@ -55,19 +55,26 @@ if (IS_DEVELOPMENT) {
     app.use(express.static('dist/client', { maxAge: '1h' }));
     app.use(await import(BUILD_PATH).then((module) => module.app));
 }
+// 画面の読み込みに失敗した状態で、生成の再開だけが先に始まるのを防ぐ
+const backgroundServices = await startServices(fileURLToPath(new URL('.', import.meta.url)), IS_DEVELOPMENT);
 const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server is running on http://0.0.0.0:${PORT}`);
+    console.log(`Server is running on http://0.0.0.0:${server.address().port}`);
 });
 
 // 自分のプロセスが終了するときに監視を解放する
+let isClosing = false;
 for (const signal of ['SIGINT', 'SIGTERM']) {
-    process.once(signal, async () => {
-        // ブラウザを閉じる前に中断を通知し、生成中の状態を次の起動へ引き継ぐ
-        const generationClosing = backgroundServices.generation.close();
-        await backgroundServices.runway.close();
-        await generationClosing;
-        await backgroundServices.sync.close();
-        server.close();
-        process.exit(0);
+    process.on(signal, () => {
+        if (isClosing) return;
+        isClosing = true;
+        // SSE 接続を閉じ、進行中の action が正本への書き込みを終えてから常駐処理を閉じる
+        const httpClosed = new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        backgroundServices.shutdown.abort();
+        void httpClosed.then(() => backgroundServices.close()).then(() => viteDevServer?.close()).then(() => {
+            if (process.connected) process.disconnect();
+        }).catch((error) => {
+            console.error('Server shutdown failed', error);
+            process.exitCode = 1;
+        });
     });
 }

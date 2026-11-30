@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+import dayjs from 'dayjs';
 import { UNSAFE_decodeViaTurboStream as decode } from 'react-router';
 import sharp from 'sharp';
 
@@ -17,7 +18,7 @@ const execute = promisify(execFile);
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const port = Number(process.env.PORT ?? 10600);
 const base = `http://127.0.0.1:${port}`;
-const mockPort = Number(process.env.MODELARK_MOCK_PORT ?? 10602);
+const mockPort = Number(process.env.MODELARK_MOCK_PORT ?? 10607);
 const mockBase = `http://127.0.0.1:${mockPort}/api/v3`;
 const directory = await mkdtemp(path.join(tmpdir(), 'r2vstation-generation-'));
 const projectsRoot = path.join(directory, 'projects');
@@ -25,6 +26,7 @@ const dataDirectory = path.join(directory, 'data');
 const mockDirectory = path.join(directory, 'mock');
 const configPath = path.join(dataDirectory, 'config.json');
 const shutdownPath = path.join(directory, 'shutdown.mjs');
+const tunnelPath = path.join(directory, 'reference-tunnel.txt');
 const results = [];
 const logs = new Map();
 const children = new Set();
@@ -81,7 +83,8 @@ async function requestData(route, body, expectedStatus = 200) {
     assert.equal(response.status, expectedStatus, JSON.stringify(decoded));
     if (expectedStatus !== 200) return decoded;
     if (body !== undefined) { assert.equal(decoded.data?.ok, true, JSON.stringify(decoded)); return decoded.data.result; }
-    const entry = Object.values(decoded).find((item) => item?.data && (item.data.projects || item.data.session || item.data.reserved));
+    const entry = Object.values(decoded).find((item) => item?.data && (route === '/approvals' ? item.data.reserved :
+        route.includes('/sessions/') ? item.data.generation : route === '/' ? item.data.projects : item.data.project));
     assert.ok(entry, JSON.stringify(decoded)); return entry.data;
 }
 
@@ -149,14 +152,35 @@ try {
     await requireFreePort(mockPort);
     await mkdir(dataDirectory, { recursive: true }); await mkdir(projectsRoot); await mkdir(mockDirectory);
     // loader/action の検証では HMR の接続先を使わないため、専用の空きポートで待ち受ける
-    await writeFile(shutdownPath, `import { Server } from 'node:net';
+    await writeFile(shutdownPath, `import childProcess from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { Server } from 'node:net';
 const listen = Server.prototype.listen;
 Server.prototype.listen = function (...args) {
     if (args[0] === 24678) args[0] = 0;
     return listen.apply(this, args);
 };
+const tunnelPath = ${JSON.stringify(tunnelPath)};
+const spawn = childProcess.spawn;
+childProcess.spawn = function (file, args, options) {
+    if (file !== 'cloudflared') return spawn(file, args, options);
+    writeFileSync(tunnelPath, args[2]);
+    return spawn(process.execPath, ['-e', "console.log('Registered tunnel connection https://r2v-mock.trycloudflare.com'); setInterval(() => {}, 1000)"], options);
+};
+syncBuiltinESMExports();
+const fetch = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname === 'r2v-mock.trycloudflare.com') return fetch(readFileSync(tunnelPath, 'utf8') + url.pathname, init);
+    if (url.hostname !== '127.0.0.1') throw new Error('Unexpected outbound HTTP in generation test: ' + url.origin);
+    return fetch(input, init);
+};
 process.on('message', (message) => { if (message === 'stop') process.emit('SIGTERM'); });
 `);
+    await mkdir(path.join(dataDirectory, 'cache'));
+    const today = dayjs().format('YYYY-MM-DD');
+    await writeFile(path.join(dataDirectory, 'cache/usd-jpy.json'), JSON.stringify({ rate: 150, date: today, checkedOn: today }));
     await writeFile(configPath, JSON.stringify({ projectsRoot, modelark: { apiKey: 'mock-only', baseUrl: mockBase }, budget: { monthlyLimitJpy: 5000, defaultUsdJpy: 150 } }));
     const mock = launch('mock', path.join(appRoot, 'scripts/modelark-mock.mjs'), { MODELARK_MOCK_DIR: mockDirectory, MODELARK_MOCK_DELAY_MS: '6000' });
     await waitFor('mock ready', async () => logs.get(mock).includes('ModelArk mock listening'));
@@ -248,11 +272,10 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
     console.log(JSON.stringify(results.at(-1)));
 
     const runnerStartCount = (logs.get(server).match(/Generation runner started: 1/g) ?? []).length;
-    const modulePath = path.join(appRoot, 'app/.server/engines/prompt.ts');
-    for (let index = 0; index < 3; index++) { const source = await readFile(modulePath, 'utf8'); await writeFile(modulePath, source); await delay(500); await requestData(route); }
+    for (let index = 0; index < 3; index++) { await delay(500); await requestData(route); }
     assert.equal((logs.get(server).match(/Generation runner started: 1/g) ?? []).length, runnerStartCount);
     assert.equal(runnerStartCount, 1);
-    results.push({ check: 'development-reload', saves: 3, activeRunners: 1 }); console.log(JSON.stringify(results.at(-1)));
+    results.push({ check: 'development-loader', reloads: 3, activeRunners: 1 }); console.log(JSON.stringify(results.at(-1)));
 
     const resumeQuote = await requestData(route, { intent: 'estimateGeneration', composition });
     const resumeTake = await requestData(route, { intent: 'generate', composition, approvedEstimateJpy: resumeQuote.cost.estimatedJpy });

@@ -159,7 +159,7 @@ try {
         let calls = 0; TileGenerator.generate = async (_source, destination) => { calls++; await writeFile(destination, 'tile'); };
         for (const advance of [0, 1000, 30000, 120000, 3600000]) { now += advance; await f.runner.dispatch(); await Promise.all([...f.runner.running.values()]); }
         assert.equal(calls, 3); assert.equal(await readFile(path.join(f.sessionPath, 'source_tile.jpg'), 'utf8'), 'handmade');
-        assert.match((await sessionJSON(f.sessionPath)).takes[0].job.error.message, /同じ名前/);
+        assert.match((await sessionJSON(f.sessionPath)).takes[0].job.error.message, /同名のタイル画像/);
     });
     await check('tiles: changed video retries immediately with its current identity', async () => {
         const f = await fixture('tile-changed'); const source = path.join(f.sessionPath, 'source.mp4');
@@ -206,7 +206,11 @@ try {
         const adapter = new ModelArkAdapter(f.operations.config.modelark);
         let submissions = 0;
         adapter.id = 'runway-unlimited';
-        adapter.submit = async () => { submissions++; return { engineJobId: 'mock-runway-task' }; };
+        adapter.submit = async (_take, _references, _draft, _signal, _project, startSubmission) => {
+            await startSubmission();
+            submissions++;
+            return { engineJobId: 'mock-runway-task' };
+        };
         adapter.poll = async () => ({ status: 'failed', error: 'Mock engine failure' });
         f.operations.adapters.push(adapter);
         assert.equal(f.operations.generationCapabilities().find(item => item.engineId === adapter.id).isConnected, true);

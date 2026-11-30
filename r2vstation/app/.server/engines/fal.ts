@@ -1,18 +1,13 @@
-import { createWriteStream } from 'node:fs';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-
 import { z } from 'zod';
 
 import { TransientPollError } from '~/.server/engines/adapter';
 import { capabilities } from '~/.server/engines/capabilities';
-import { SubmissionUnknownError } from '~/.server/engines/modelark';
+import { downloadVideo, SubmissionUnknownError } from '~/.server/engines/modelark';
 import { estimateCost } from '~/.server/engines/pricing';
 import { formatReference } from '~/.server/engines/prompt';
-import { transfer } from '~/.server/transfer';
 
 import type { Config } from '~/.server/config';
-import type { EngineAdapter, PollResult, PreparedReference } from '~/.server/engines/adapter';
+import type { EngineAdapter, GenerationProject, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
 import type { Take } from '~/.server/schema';
 
 const submissionSchema = z.object({ request_id: z.string().min(1) });
@@ -44,9 +39,11 @@ export class FalAdapter implements EngineAdapter {
      * @param references data URI にした参照
      * @param draftTaskID 下書きのタスク ID (fal は未対応)
      * @param signal 終了通知
+     * @param _project Runway 用の作品情報
+     * @param startSubmission 課金リクエストの直前に正本へ記録する処理
      * @returns 再起動後も状態確認に使えるタスクのパス
      */
-    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal): Promise<{ engineJobId: string }> {
+    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, _project?: GenerationProject, startSubmission?: StartSubmission): Promise<{ engineJobId: string }> {
         const engine = take.engine;
         if (!engine || engine.engineId !== this.id) throw new Error('fal のエンジン設定がありません。');
         const ability = capabilities(engine);
@@ -72,6 +69,7 @@ export class FalAdapter implements EngineAdapter {
         if (bytes > falRequestMaxBytes) throw new Error('参照のファイルが大きすぎます。参照を減らすか圧縮して、送信データを64MB以下にしてください。');
         // 毎秒128KiBのアップロード時間に応答待ち30秒を加え、送信量に応じた待ち時間を確保する
         const timeoutMs = 30000 + Math.ceil(bytes / (128 * 1024)) * 1000;
+        await startSubmission?.();
         const result = await this.request('/' + engine.model, { method: 'POST', body: serialized, signal }, submissionSchema, timeoutMs);
         // 公式 JS クライアントと同じく、状態と結果はサブパスを外したモデルのルートで取得する
         // https://github.com/fal-ai/fal-js/blob/main/libs/client/src/queue.ts
@@ -98,9 +96,7 @@ export class FalAdapter implements EngineAdapter {
      * @param signal 終了通知
      */
     async download(url: string, destination: string, signal: AbortSignal): Promise<void> {
-        const response = await transfer(url, { signal });
-        if (!response.ok || !response.body) throw new Error(`動画の取得に失敗しました (${response.status})。`);
-        await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), createWriteStream(destination, { flags: 'wx' }), { signal });
+        await downloadVideo(url, destination, signal);
     }
 
     /** キュー API の応答を検証し、受付不明と再試行できる通信の失敗を区別する。

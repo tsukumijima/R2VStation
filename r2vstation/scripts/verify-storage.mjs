@@ -44,7 +44,7 @@ async function requestData(route, body) {
         assert.ok(decoded.data?.ok, JSON.stringify(decoded));
         return decoded.data.result;
     }
-    const result = Object.values(decoded).find((entry) => entry?.data && (entry.data.projects || entry.data.sessions || entry.data.blocks || entry.data.reserved));
+    const result = Object.values(decoded).reverse().find(entry => entry?.data && Object.keys(entry.data).length);
     assert.ok(result, JSON.stringify(decoded));
     return result.data;
 }
@@ -116,6 +116,8 @@ assert.equal(original.sentReferences, undefined);
 console.log(`New file: 1 manual take, 0 provenance records, ${elapsed}ms`);
 await requestData(firstRoute, { intent: 'rateTakes', takeIDs: [original.id], ratings: { video: 3, audio: 2 } });
 await requestData(firstRoute, { intent: 'saveTakeMemo', takeID: original.id, memo: 'Keep this note' });
+// Windows で FFmpeg が動画を開いている間の共有違反を避け、タイルも含めて移動を検証する
+await waitFor('first take tile', async () => (await readSession(firstPath)).takes[0].tile);
 
 shellFile('Move-Item', source, path.join(firstPath, 'renamed.mp4'));
 elapsed = await waitFor('rename', async () => (await readSession(firstPath)).takes[0].file.name === 'renamed.mp4');
@@ -149,6 +151,7 @@ assert.equal(duplicate.origin, 'manual');
 assert.deepEqual(duplicate.ratings, { video: null, audio: null });
 console.log(`Duplicate: 2 files, 2 IDs, 1 fingerprint, ${elapsed}ms`);
 
+await waitFor('duplicate take tile', async () => (await readSession(secondPath)).takes.find((entry) => entry.id === duplicate.id)?.tile);
 shellFile('Remove-Item', path.join(secondPath, 'duplicate.mp4'));
 elapsed = await waitFor('delete', async () => (await readSession(secondPath)).takes.find((entry) => entry.id === duplicate.id)?.status === 'deleted');
 assert.equal((await readSession(secondPath)).takes.length, 2);
@@ -157,6 +160,7 @@ console.log(`Delete: 1 deleted record retained, 1 completed record retained, ${e
 // 複数選択と取り消しは、同じ action を通してまとめて検証する
 shellFile('Copy-Item', path.join(secondPath, 'renamed.mp4'), path.join(secondPath, 'another.mp4'));
 await waitFor('second active take', async () => (await readSession(secondPath)).takes.length === 3);
+await waitFor('new take tile', async () => (await readSession(secondPath)).takes.find((entry) => entry.file?.name === 'another.mp4')?.tile);
 const activeIDs = (await readSession(secondPath)).takes.filter((entry) => entry.status === 'completed').map((entry) => entry.id);
 await requestData(secondRoute, { intent: 'rateTakes', takeIDs: activeIDs, ratings: { video: 1, audio: 1 } });
 assert.equal((await readSession(secondPath)).takes.filter((entry) => activeIDs.includes(entry.id) && entry.ratings.video === 1).length, 2);

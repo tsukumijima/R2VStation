@@ -101,7 +101,10 @@ try {
         let submissions = 0;
         operations.adapters.splice(operations.adapters.findIndex((adapter) => adapter.id === 'openai'), 1, {
             id: 'openai', capabilities, estimate: estimateCost, formatReference,
-            submit: async () => ({ engineJobId: `failed-image-${++submissions}` }),
+            submit: async (_take, _references, _draft, _signal, _project, startSubmission) => {
+                await startSubmission();
+                return { engineJobId: `failed-image-${++submissions}` };
+            },
             poll: async () => ({ status: 'failed', error: 'Generation failed' }),
         });
         const quote = await operations.estimateGeneration(project.id, session.id);
@@ -119,7 +122,10 @@ try {
         const image = await sharp({ create: { width: 16, height: 16, channels: 3, background: '#357087' } }).png().toBuffer();
         operations.adapters.splice(operations.adapters.findIndex((adapter) => adapter.id === 'openai'), 1, {
             id: 'openai', capabilities, estimate: estimateCost, formatReference,
-            submit: async () => ({ engineJobId: 'partial-image-job' }),
+            submit: async (_take, _references, _draft, _signal, _project, startSubmission) => {
+                await startSubmission();
+                return { engineJobId: 'partial-image-job' };
+            },
             poll: async () => ({ status: 'succeeded', imageUrls: ['first', 'second', 'third', 'fourth'], actualUsd: 0.2 }),
             download: async (url, destination) => { if (url === 'second') throw new Error('Mock second image download failed'); await writeFile(destination, image); },
         });
@@ -128,8 +134,10 @@ try {
         const take = await operations.generate(project.id, session.id, { composition, approvedEstimateJpy: quote.cost.estimatedJpy });
         await runner.dispatch(); await Promise.all([...runner.running.values()]);
         const group = (await operations.readSession(project.id, session.id)).session.takes.filter((member) => member.groupID === take.groupID);
-        assert.deepEqual(group.map((member) => member.status), ['completed', 'failed', 'failed', 'failed']);
-        assert.ok(group[0].file); assert.ok(group.slice(1).every((member) => !member.file));
+        assert.deepEqual(group.map((member) => member.status), ['completed', 'failed', 'completed', 'completed']);
+        assert.equal(group[1].file, undefined);
+        assert.equal(group[1].job.error.step, 'download');
+        assert.equal(group.filter((member) => member.file).length, 3);
         assert.equal(group[0].cost.actualJpy, 0.2 * quote.cost.fxRate);
         await operations.rateTakes(project.id, session.id, [group[0].id], { video: 3 });
         await runner.dispatch(); assert.equal(runner.running.size, 0);

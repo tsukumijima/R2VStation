@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
 const directory = process.env.MODELARK_MOCK_DIR ?? await mkdtemp(path.join(tmpdir(), 'r2vstation-modelark-'));
-const port = Number(process.env.MODELARK_MOCK_PORT ?? 10602);
+const port = Number(process.env.MODELARK_MOCK_PORT ?? 10607);
 const taskDelay = Number(process.env.MODELARK_MOCK_DELAY_MS ?? 4000);
 const tasks = new Map();
 const pending = new Set();

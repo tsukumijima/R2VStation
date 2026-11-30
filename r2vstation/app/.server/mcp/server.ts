@@ -256,18 +256,18 @@ export function createMcpServer(operations: Operations): McpServer {
 
     server.registerTool('reserve_generation', {
         description: '生成を承認待ちに予約します。有料・無料とも投入されず、人が画面で内容と日本円の見積もりを確認して投入します。composition 省略時は保存済みの下書き、draftTakeID 指定時はその下書きテイクの本生成を予約します。',
-        inputSchema: { ...sessionInput, composition: compositionSchema.optional(), draftTakeID: z.string().uuid().optional() },
-    }, async ({ projectID, sessionID, composition, draftTakeID }) => {
-        const take = await operations.reserveGeneration(projectID, sessionID, { composition, draftTakeID });
+        inputSchema: { ...sessionInput, composition: compositionSchema.optional(), draftTakeID: z.string().uuid().optional(), clientRequestId: z.string().uuid().optional().describe('同じ予約を再送するときに使う同一の ID') },
+    }, async ({ projectID, sessionID, composition, draftTakeID, clientRequestId }) => {
+        const take = await operations.reserveGeneration(projectID, sessionID, { composition, draftTakeID, clientRequestId });
         return textResult({ message: '承認待ちに予約しました。人が画面で確認して投入してください。', takeID: take.id, groupID: take.groupID, groupSize: take.groupSize, status: take.status, cost: take.cost });
     });
 
     server.registerTool('submit_generation', {
         description: 'セッションの自律生成ポリシーの枠内で、承認待ちに止めずに生成を待ち行列へ入れます。ポリシーが無効・提供元が許可されていない・本数やクレジットや金額の上限か今月の上限を超えるときは、理由 (error) と残りの枠 (remaining) を返して投入しません。先に estimate_generation で判定を確認できます。composition 省略時は保存済みの下書き、draftTakeID 指定時はその下書きテイクの本生成です。完了は get_session の status で確認し、view_media で検品してください。',
-        inputSchema: { ...sessionInput, composition: compositionSchema.optional(), draftTakeID: z.string().uuid().optional() },
-    }, async ({ projectID, sessionID, composition, draftTakeID }) => {
+        inputSchema: { ...sessionInput, composition: compositionSchema.optional(), draftTakeID: z.string().uuid().optional(), clientRequestId: z.string().uuid().optional().describe('同じ投入を再送するときに使う同一の ID') },
+    }, async ({ projectID, sessionID, composition, draftTakeID, clientRequestId }) => {
         try {
-            const take = await operations.submitAutonomousGeneration(projectID, sessionID, { composition, draftTakeID, via: 'mcp' });
+            const take = await operations.submitAutonomousGeneration(projectID, sessionID, { composition, draftTakeID, clientRequestId, via: 'mcp' });
             return textResult({ message: '自律生成ポリシーの枠内で、生成を待ち行列に追加しました。', takeID: take.id, groupID: take.groupID, groupSize: take.groupSize, status: take.status, cost: take.cost });
         } catch (error) {
             // ポリシーの枠を超えたときは、残りの枠を読める形で返す
@@ -275,6 +275,14 @@ export function createMcpServer(operations: Operations): McpServer {
             if (remaining === undefined) throw error;
             return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: error instanceof Error ? error.message : String(error), remaining }) }] };
         }
+    });
+
+    server.registerTool('resume_generation', {
+        description: '保存済みのジョブ ID で生成結果の取得を再開します。受付不明の ModelArk・fal.ai・Runway では、提供元の履歴で確認したジョブ ID (Runway は生成 ID またはアセット ID) を指定してください。新規の生成は行いません。',
+        inputSchema: { ...sessionInput, takeID: z.string().uuid(), providerJobId: z.string().trim().min(1).optional() },
+    }, async ({ projectID, sessionID, takeID, providerJobId }) => {
+        await operations.resumeGeneration(projectID, sessionID, takeID, providerJobId);
+        return textResult({ message: '生成結果の取得を再開しました。', takeID });
     });
 
     server.registerTool('cancel_generation', {

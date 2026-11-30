@@ -86,7 +86,8 @@ async function requestData(route, body, expectedStatus = 200) {
     assert.equal(response.status, expectedStatus, JSON.stringify(decoded));
     if (expectedStatus !== 200) return decoded;
     if (body !== undefined) { assert.equal(decoded.data?.ok, true, JSON.stringify(decoded)); return decoded.data.result; }
-    const entry = Object.values(decoded).find((item) => item?.data && (item.data.projects || item.data.session || item.data.reserved));
+    const entry = Object.values(decoded).find((item) => item?.data && (route === '/approvals' ? item.data.reserved :
+        route.includes('/sessions/') ? item.data.generation : route === '/' ? item.data.projects : item.data.project));
     assert.ok(entry, JSON.stringify(decoded)); return entry.data;
 }
 
@@ -158,7 +159,7 @@ globalThis.fetch = (input, init) => {
 };
 process.on('message', (message) => { if (message === 'stop') process.emit('SIGTERM'); });
 `);
-    const config = { projectsRoot, modelark: { apiKey: 'mock-only', baseUrl: 'http://127.0.0.1:10602/api/v3' }, fal: { apiKey: 'mock-only', baseUrl: mockBase }, budget: { monthlyLimitJpy: 1000, defaultUsdJpy: 150 } };
+    const config = { projectsRoot, modelark: { apiKey: 'mock-only', baseUrl: 'http://127.0.0.1:10607/api/v3' }, fal: { apiKey: 'mock-only', baseUrl: mockBase }, budget: { monthlyLimitJpy: 1000, defaultUsdJpy: 150 } };
     await writeFile(path.join(dataDirectory, 'config.json'), JSON.stringify(config));
     await writeFile(path.join(dataDirectory, 'cache/usd-jpy.json'), JSON.stringify({ rate: 150, date: dayjs().format('YYYY-MM-DD'), checkedOn: dayjs().format('YYYY-MM-DD') }));
     const mock = launch('mock', path.join(appRoot, 'scripts/fal-mock.mjs'), { FAL_MOCK_DIR: mockDirectory, FAL_MOCK_PORT: String(mockPort) });
@@ -332,12 +333,14 @@ process.on('message', (message) => { if (message === 'stop') process.emit('SIGTE
     await page.goto(base + '/approvals', { waitUntil: 'networkidle' });
     const rejectedApproval = page.waitForResponse((response) => response.request().postData()?.includes(requoted.id) && response.request().postData()?.includes('approveReservation'));
     await page.getByRole('button', { name: `約 ¥${oldEstimateJpy} で投入`, exact: true }).click();
+    await page.getByRole('button', { name: `もう一度押して ¥${oldEstimateJpy} で投入`, exact: true }).click();
     assert.equal((await rejectedApproval).status(), 400);
     await page.getByText(`見積もりが約${requoted.cost.estimatedJpy}円に変わりました。更新した金額を確認して、もう一度承認してください。`, { exact: true }).waitFor();
     const newApproval = page.getByRole('button', { name: `約 ¥${requoted.cost.estimatedJpy} で投入`, exact: true });
     await newApproval.waitFor();
     await page.screenshot({ path: path.join(directory, 'approval-requote.png'), fullPage: true });
     await newApproval.click();
+    await page.getByRole('button', { name: `もう一度押して ¥${requoted.cost.estimatedJpy} で投入`, exact: true }).click();
     const approved = await waitTake(sessionPath, requoted.id);
     assert.equal(approved.approval.estimateJpy, requoted.cost.estimatedJpy);
     results.push({ check: 'reservation-requote-ui', oldEstimateJpy, updatedEstimateJpy: requoted.cost.estimatedJpy, staleApprovalRejected: true, updatedButtonVisible: true, reapprovedAndCompleted: true });

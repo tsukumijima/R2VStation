@@ -48,13 +48,16 @@ const prices = [
     [{ engineId: 'runway-credits', duration: 10 }, 5, 0, 3.75],
     [{ engineId: 'runway-credits', duration: 10, resolution: '1080p' }, 5, 0, 8.5],
     [{ engineId: 'runway-credits', duration: 10, draft: true, resolution: '1080p' }, 0, 0, 2],
-    [{ engineId: 'runway-credits', model: 'seedance-2.0', duration: 10 }, 0, 0, 3.6],
+    [{ engineId: 'runway-credits', model: 'seedance-2.0', duration: 10 }, 0, 0, 3],
     [{ engineId: 'runway-credits', model: 'seedance-2.0', duration: 10, resolution: '1080p' }, 0, 0, 4],
     [{ engineId: 'runway-credits', model: 'h3', duration: 10, resolution: '2K' }, 5, 2, 2.19],
     [{ engineId: 'runway-credits', model: 'h3', duration: 10, resolution: '768p' }, 0, 0, 1],
     [{ engineId: 'runway-unlimited' }, 15, 9, 0],
 ];
-for (const [overrides, video, images, expected] of prices) assert.ok(Math.abs(estimateCost({ ...engine, ...overrides }, video, images, fx).usd - expected) < 1e-8);
+for (const [overrides, video, images, expected] of prices) {
+    const actual = estimateCost({ ...engine, ...overrides }, video, images, fx).usd;
+    assert.ok(Math.abs(actual - expected) < 1e-8, JSON.stringify({ overrides, video, images, expected, actual }));
+}
 assert.equal(estimateCost(engine, 0, 0, fx).tokens, 108000);
 assert.match(estimateCost(engine, 2, 0, fx).note, /公式の最低トークン数/);
 assert.doesNotMatch(estimateCost(engine, 5, 0, fx).note, /最低トークン数/);
@@ -71,7 +74,7 @@ const second = { refId: randomUUID(), identity: { ...identity, ino: '3' }, path:
 const block = { id: randomUUID(), content: { paragraphs: [[{ type: 'text', text: 'Block ' }, { type: 'ref', refId: second.refId }]] } };
 const input = { engine, references: [second, first], prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: 'Subject ' }, { type: 'ref', refId: first.refId }]] }, { type: 'block', blockId: block.id }] } };
 assert.equal(expandPrompt(input, [block]), 'Subject @Image 2\nBlock @Image 1');
-const adapter = new ModelArkAdapter({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:10602/api/v3' });
+const adapter = new ModelArkAdapter({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:10607/api/v3' });
 assert.equal(expandPrompt(input, [block], adapter.formatReference), 'Subject @Image2\nBlock @Image1');
 assert.equal(countPromptCharacters('A😀日'), 3);
 assert.throws(() => expandPrompt({ ...input, references: [] }, [block]), /参照/);

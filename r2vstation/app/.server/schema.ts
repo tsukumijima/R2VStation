@@ -66,13 +66,22 @@ export const runwaySourceSchema = z.object({
 export const takeSchema = z.object({
     id: z.string().uuid(), version: z.number().int().nonnegative(), number: z.number().int().positive(),
     groupID: z.string().uuid().optional(), groupIndex: z.number().int().min(1).max(4).optional(), groupSize: z.number().int().min(1).max(4).optional(),
-    status: z.enum(['reserved', 'queued', 'submitting', 'generating', 'completed', 'failed', 'deleted']),
+    status: z.enum(['reserved', 'queued', 'preparing', 'submitting', 'generating', 'completed', 'failed', 'deleted']),
+    clientRequestId: z.string().uuid().optional(), approvalRequestId: z.string().uuid().optional(),
     origin: z.enum(['generated', 'manual']), engine: engineSchema.optional(),
     runwaySource: runwaySourceSchema.optional(),
     sentPrompt: z.string().optional(), sentReferences: z.array(referenceSchema).optional(),
     file: fileSchema.optional(), tile: fileSchema.optional(),
+    pendingImport: z.object({
+        name: z.string().regex(/^Take\d+[^/\\]*\.(mp4|png|jpg|webp)$/i),
+        temporary: z.string().regex(/^\.r2vtmp-[0-9a-f-]{36}\.(mp4|image)$/i),
+        sha256: z.string().regex(/^[0-9a-f]{64}$/), size: z.number().int().positive(),
+    }).optional(),
     job: z.object({
         engineJobId: z.string().optional(), submittedAt: z.string().optional(), completedAt: z.string().optional(),
+        providerCompletedAt: z.string().optional(), resultAvailableAt: z.string().optional(),
+        connection: z.object({ baseUrl: z.string().url(), apiKeyFingerprint: z.string().regex(/^[0-9a-f]{64}$/) }).optional(),
+        isChargeUncertain: z.boolean().optional(),
         engineStatus: z.enum(['queued', 'running']).optional(), queuePosition: z.number().int().nonnegative().optional(),
         progress: z.number().min(0).max(1).optional(),
         error: z.object({ step: z.string(), message: z.string(), screenshot: z.string().optional() }).optional(),

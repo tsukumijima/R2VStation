@@ -17,6 +17,8 @@ export class FileSync {
     readonly events = new EventEmitter();
     private watcher?: FSWatcher;
     private timer?: ReturnType<typeof setTimeout>;
+    private flushTask?: Promise<void>;
+    private readonly projectScans = new Set<Promise<void>>();
     private dirtyProjects = new Set<string>();
     private isLibraryDirty = false;
     private isRootDirty = false;
@@ -31,7 +33,20 @@ export class FileSync {
     /**
      * @param root 作品ルート
      */
-    constructor(readonly root: string) {}
+    constructor(readonly root: string, private shouldReconcile = true) {}
+
+    /** リーダーだけがファイルの実体をセッションに登録する。
+     * @param shouldReconcile 自動で正本を更新してよいか
+     */
+    async setReconciliation(shouldReconcile: boolean): Promise<void> {
+        this.shouldReconcile = shouldReconcile;
+        this.cleanProjects.clear();
+        if (shouldReconcile) await this.scanAll();
+        else {
+            await this.flushTask;
+            await Promise.allSettled(this.projectScans);
+        }
+    }
 
     /** 画面に出す参照の現在地を調べるための索引を返す。
      * 監視の稼働中は、ファイルの変更通知で捨てる索引を読み出しの間で共有する。監視していないときは呼び出しごとに作り直す。
@@ -57,7 +72,9 @@ export class FileSync {
             else if (top) { this.dirtyProjects.add(top); this.cleanProjects.delete(top); }
             this.isRootDirty = true;
             if (this.timer) clearTimeout(this.timer);
-            this.timer = setTimeout(() => { void this.flush().catch((error) => console.error('Reconciliation failed', error)); }, 200);
+            this.timer = setTimeout(() => {
+                this.flushTask = Promise.resolve(this.flushTask).then(() => this.flush()).catch((error) => console.error('Reconciliation failed', error));
+            }, 200);
         });
         this.watcher.on('error', (error) => {
             console.error('File watcher failed', error);
@@ -67,7 +84,7 @@ export class FileSync {
             this.cleanProjects.clear();
             this.referencePaths.clear();
         });
-        await this.scanAll();
+        if (this.shouldReconcile) await this.scanAll();
         console.log('File watcher started: 1');
     }
 
@@ -89,6 +106,11 @@ export class FileSync {
         this.isLibraryDirty = false;
         this.isRootDirty = false;
         this.isAllDirty = false;
+        // フォロワーも OS の変更通知を画面へ届け、正本の更新はリーダーが行う
+        if (!this.shouldReconcile) {
+            if (isRootDirty) this.notify();
+            return;
+        }
         const { projects } = await listProjects(this.root);
         // セッション間の移動は作品単位で全体を突き合わせる
         for (const project of projects.filter((entry) => isAllDirty || directories.includes(entry.path))) await this.scanProject(project.path, true);
@@ -104,11 +126,12 @@ export class FileSync {
      * @param force 監視中に変更通知がなくても強制的に再走査するか
      */
     async scanProject(relativePath: string, force = false): Promise<void> {
+        if (!this.shouldReconcile) return;
         // 監視稼働中かつ変更検知されていない作品は前回の走査結果が有効なため再走査を省く
         if (!force && this.watcher !== undefined && this.cleanProjects.has(relativePath)) return;
         const directory = await resolveInside(this.root, relativePath);
-        await serialize(directory, async () => {
-            if (!force && this.watcher !== undefined && this.cleanProjects.has(relativePath)) return;
+        const scan = serialize(directory, async () => {
+            if (!this.shouldReconcile || (!force && this.watcher !== undefined && this.cleanProjects.has(relativePath))) return;
             const sessions = await listSessions(directory);
             const original = new Map(sessions.map((session) => [session.path, JSON.stringify(session.data)]));
             const locations = new Map<string, { key: string; birthtime: number }>();
@@ -148,12 +171,15 @@ export class FileSync {
                             file.isIdentityPending = true;
                         }
                         // 複製した待ち行列を自動投入すると二重課金になるため、コピー側は承認待ちに戻す
-                        if (['queued', 'submitting', 'generating'].includes(take.status)) {
+                        if (['queued', 'preparing', 'submitting', 'generating'].includes(take.status)) {
                             take.status = 'reserved';
                             delete take.approval;
                             delete take.queueKey;
                             delete take.job;
                         }
+                        delete take.clientRequestId;
+                        delete take.approvalRequestId;
+                        delete take.pendingImport;
                     }
                     delete copy.data.undo;
                     console.warn('Duplicate session ID repaired', { previousID: id, id: copy.data.id, path: copy.path });
@@ -180,6 +206,7 @@ export class FileSync {
                         throw error;
                     }
                     for (const name of names) {
+                        if (name.startsWith('.r2vtmp-') || (subdirectory === session.path && session.data.takes.some((take) => take.pendingImport?.name === name))) continue;
                         const extension = path.extname(name).toLowerCase();
                         if (!(session.data.kind === 'image' ? imageExtensions : videoExtensions).has(extension)) continue;
                         const filePath = await resolveInside(this.root, path.relative(this.root, path.join(subdirectory, name)));
@@ -320,6 +347,9 @@ export class FileSync {
             await this.scanFolders(directory);
             this.cleanProjects.add(relativePath);
         });
+        this.projectScans.add(scan);
+        try { await scan; }
+        finally { this.projectScans.delete(scan); }
     }
 
     /** フォルダの説明と来歴を、作品内の移動・複製へ追随させる。
@@ -370,7 +400,9 @@ export class FileSync {
     /** 監視と待機中の通知を終了する。 */
     async close(): Promise<void> {
         if (this.timer) clearTimeout(this.timer);
-        await this.watcher?.close();
+        this.watcher?.close();
+        await this.flushTask;
+        await Promise.allSettled(this.projectScans);
         this.events.removeAllListeners();
         console.log('File watcher stopped: 0');
     }

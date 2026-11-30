@@ -24,7 +24,7 @@ export const configSchema = z.object({
         apiKey: z.string().default(''), baseUrl: z.string().url('Google の Base URL が正しくありません。').default('https://generativelanguage.googleapis.com'),
     }).prefault({}),
     runway: z.object({ userDataDir: z.string().trim().min(1, 'Runway プロファイルのフォルダを入力してください。').default('data/runway-profile') }).prefault({}),
-    worker: z.object({ url: z.string().url('GPU Worker の URL が正しくありません。').default('http://127.0.0.1:10601') }).prefault({}),
+    worker: z.object({ url: z.string().url('GPU Worker の URL が正しくありません。').default('http://127.0.0.1:10602') }).prefault({}),
     budget: z.object({
         monthlyLimitJpy: z.number().nonnegative('今月の予算上限は0円以上にしてください。').nullable().default(null),
         defaultUsdJpy: z.number().positive('既定の為替レートは正の数にしてください。').default(150),

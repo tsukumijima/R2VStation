@@ -258,7 +258,13 @@ try {
         const submitted = await adapter.submit(entry.take, [], undefined, new AbortController().signal); await delay(60);
         await f.operations.changeSession(f.project.id, f.session.id, session => { session.takes[0].status = 'generating'; session.takes[0].job = submitted; });
         await f.runner.run((await f.operations.listGenerationTakes())[0], adapter);
-        const take = (await sessionJSON(f.sessionPath)).takes[0]; assert.equal(take.status, 'failed'); assert.equal(take.job.error.step, 'download'); assert.ok(take.cost.actualJpy > 0);
+        const take = (await sessionJSON(f.sessionPath)).takes[0];
+        assert.equal(take.status, 'generating'); assert.equal(take.job.error.step, 'download'); assert.ok(take.cost.actualJpy > 0);
+        assert.equal(f.runner.downloadFailures.get(take.id), 1);
+        f.runner.downloadFailures.set(take.id, 9);
+        await f.runner.run((await f.operations.listGenerationTakes())[0], adapter);
+        const exhausted = (await sessionJSON(f.sessionPath)).takes[0];
+        assert.equal(exhausted.status, 'failed'); assert.equal(exhausted.job.error.step, 'download'); assert.equal(exhausted.cost.actualJpy, take.cost.actualJpy);
     });
     await check('CR: missing reference search excludes other projects and other sizes', async () => {
         const f = await fixture('reference-search'); const file = path.join(f.root, f.project.path, '02_Reference/Other/source.png'); await writeFile(file, 'reference');

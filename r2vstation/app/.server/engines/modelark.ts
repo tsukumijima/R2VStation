@@ -11,7 +11,7 @@ import { formatReference } from '~/.server/engines/prompt';
 import { transfer } from '~/.server/transfer';
 
 import type { Config } from '~/.server/config';
-import type { EngineAdapter, PollResult, PreparedReference } from '~/.server/engines/adapter';
+import type { EngineAdapter, GenerationProject, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
 import type { Take } from '~/.server/schema';
 
 const taskSchema = z.object({
@@ -19,6 +19,7 @@ const taskSchema = z.object({
     content: z.object({ video_url: z.string().url().optional() }).optional(),
     usage: z.object({ completion_tokens: z.number().nonnegative().optional() }).optional(),
     error: z.object({ message: z.string() }).optional(),
+    updated_at: z.number().optional(),
 });
 const models = {
     'seedance-2.5': 'dreamina-seedance-2-5-260628',
@@ -51,9 +52,11 @@ export class ModelArkAdapter implements EngineAdapter {
      * @param references 送信可能な参照
      * @param draftTaskID 本生成の元になる下書きのタスク ID
      * @param signal 終了通知
+     * @param _project Runway 用の作品情報
+     * @param startSubmission 課金リクエストの直前に正本へ記録する処理
      * @returns 作成したタスクの ID
      */
-    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal): Promise<{ engineJobId: string }> {
+    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, _project?: GenerationProject, startSubmission?: StartSubmission): Promise<{ engineJobId: string }> {
         if (!take.engine) throw new Error('生成テイクのエンジン設定がありません。');
         if (!(take.engine.model in models)) throw new Error('ModelArk ではこのモデルを使えません。');
         const modelId = models[take.engine.model as keyof typeof models];
@@ -66,6 +69,7 @@ export class ModelArkAdapter implements EngineAdapter {
         };
         const serialized = JSON.stringify(body);
         if (Buffer.byteLength(serialized) > 64 * 1024 * 1024) throw new Error('参照を含む送信データが64MBを超えています。参照を減らしてください。');
+        await startSubmission?.();
         const result = await this.request('', { method: 'POST', body: serialized, signal });
         return { engineJobId: result.id };
     }
@@ -78,8 +82,9 @@ export class ModelArkAdapter implements EngineAdapter {
     async poll(engineJobId: string, signal: AbortSignal): Promise<PollResult> {
         const task = await this.request('/' + encodeURIComponent(engineJobId), { signal });
         const status = task.status === 'queued' || task.status === 'running' || task.status === 'succeeded' ? task.status :
-            ['failed', 'cancelled', 'expired'].includes(task.status ?? '') ? 'failed' : 'unknown';
-        return { status, videoUrl: task.content?.video_url, tokens: task.usage?.completion_tokens, error: task.error?.message ?? (status === 'failed' ? `タスクの状態: ${task.status}` : undefined) };
+            ['failed', 'cancelled'].includes(task.status ?? '') ? 'failed' : 'unknown';
+        const providerCompletedAt = status === 'succeeded' && task.updated_at ? new Date(task.updated_at * 1000).toISOString() : undefined;
+        return { status, providerCompletedAt, videoUrl: task.content?.video_url, tokens: task.usage?.completion_tokens, error: task.error?.message ?? (status === 'failed' ? `タスクの状態: ${task.status}` : undefined) };
     }
 
     /** 結果をメモリへ全量保持せず、一時ファイルへ保存する。
@@ -88,9 +93,7 @@ export class ModelArkAdapter implements EngineAdapter {
      * @param signal 終了通知
      */
     async download(url: string, destination: string, signal: AbortSignal): Promise<void> {
-        const response = await transfer(url, { signal });
-        if (!response.ok || !response.body) throw new Error(`動画の取得に失敗しました (${response.status})。`);
-        await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), createWriteStream(destination, { flags: 'wx' }), { signal });
+        await downloadVideo(url, destination, signal);
     }
 
     /** API の応答を検証し、失敗理由を呼び出し元へ返す。
@@ -127,5 +130,34 @@ export class ModelArkAdapter implements EngineAdapter {
             if (error instanceof TypeError) throw new TransientPollError('タスクの状態を受信できませんでした。通信の回復を待って再試行します。', { cause: error });
             throw error;
         }
+    }
+}
+
+/** 期限付きの URL から動画を取得し、一時障害は URL を取り直すために伝える。
+ * @param url 結果の URL
+ * @param destination 未作成の保存先
+ * @param signal 終了通知
+ */
+export async function downloadVideo(url: string, destination: string, signal: AbortSignal): Promise<void> {
+    const downloadSignal = AbortSignal.any([signal, AbortSignal.timeout(300000)]);
+    let response: Response;
+    try { response = await transfer(url, { signal: downloadSignal }); }
+    catch (error) { throw new TransientPollError('動画の取得中に通信が途切れました。', { cause: error }); }
+    if (!response.ok || !response.body) {
+        // レスポンスの破棄で AbortError が発生しても、取得の再試行は HTTP ステータスで判定する
+        await response.body?.cancel().catch(() => undefined);
+        const message = `動画の取得に失敗しました (${response.status})。`;
+        if ([403, 404, 429].includes(response.status) || response.status >= 500) {
+            const seconds = Number(response.headers.get('retry-after'));
+            const retryAfterMs = seconds > 0 ? Math.min(seconds * 1000, 300000) : undefined;
+            throw new TransientPollError(message, { retryAfterMs });
+        }
+        throw new Error(message);
+    }
+    try {
+        await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), createWriteStream(destination, { flags: 'wx' }), { signal: downloadSignal });
+    } catch (error) {
+        if (['EACCES', 'ENOSPC', 'EPERM', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+        throw new TransientPollError('動画のダウンロードが途中で中断されました。', { cause: error });
     }
 }

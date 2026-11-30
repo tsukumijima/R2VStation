@@ -1,21 +1,20 @@
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 
 import { z } from 'zod';
 
 import { TransientPollError } from '~/.server/engines/adapter';
 import { capabilities } from '~/.server/engines/capabilities';
-import { SubmissionUnknownError } from '~/.server/engines/modelark';
+import { downloadVideo, SubmissionUnknownError } from '~/.server/engines/modelark';
 import { estimateCost } from '~/.server/engines/pricing';
 import { formatReference } from '~/.server/engines/prompt';
 import { readJSON, serialize, writeJSON } from '~/.server/fs';
-import { transfer } from '~/.server/transfer';
 
 import type { Config } from '~/.server/config';
-import type { EngineAdapter, PollResult, PreparedReference } from '~/.server/engines/adapter';
+import type { EngineAdapter, GenerationConnection, GenerationProject, PollResult, PreparedReference, StartSubmission, SubmissionReceipt } from '~/.server/engines/adapter';
 import type { Take } from '~/.server/schema';
 
 const uploadUrlSchema = z.object({
@@ -38,7 +37,11 @@ const pendingSubmissionSchema = z.object({
     endpoint: z.string().min(1),
     idempotencyKey: z.string().min(1),
     body: z.record(z.string(), z.unknown()),
+    baseUrl: z.string().url().optional(),
+    apiKeyFingerprint: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    request_id: z.string().min(1).optional(),
 });
+class RejectedSubmissionError extends Error {}
 
 /** Higgsfield API を呼ぶ (MAGI-2 の R2V・I2V・T2V に対応)。接続先は設定の baseUrl で決まる。 */
 export class HiggsfieldAdapter implements EngineAdapter {
@@ -60,6 +63,8 @@ export class HiggsfieldAdapter implements EngineAdapter {
      * @param filePath アップロードするローカルファイルのパス
      * @param contentType ファイルの MIME タイプ
      * @param signal 終了通知
+     * @param _project Runway 用の作品情報
+     * @param startSubmission 課金リクエストの直前に正本へ記録する処理
      * @returns モデル入力に渡せる public_url
      */
     async uploadFile(filePath: string, contentType: string, signal: AbortSignal): Promise<string> {
@@ -104,8 +109,10 @@ export class HiggsfieldAdapter implements EngineAdapter {
      * @param signal 終了通知
      * @returns 再起動後も状態確認に使える request_id
      */
-    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal): Promise<{ engineJobId: string }> {
+    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, _project?: GenerationProject, startSubmission?: StartSubmission): Promise<SubmissionReceipt> {
         this.assertApiKey();
+        const config = { ...this.config };
+        const connection = this.connection(config);
         const engine = take.engine;
         if (!engine || engine.engineId !== this.id) throw new Error('Higgsfield のエンジン設定がありません。');
         const ability = capabilities(engine);
@@ -146,23 +153,23 @@ export class HiggsfieldAdapter implements EngineAdapter {
         }
         const endpoint = '/' + engine.model;
         const jobPath = this.jobFilePath(take.id);
-        await serialize(jobPath, async () => {
-            await mkdir(this.jobsDirectory, { recursive: true });
-            await writeJSON(jobPath, pendingSubmissionSchema, { endpoint, idempotencyKey: take.id, body });
-        });
+        const saved = { endpoint, idempotencyKey: take.id, body, ...connection };
+        await serialize(jobPath, () => writeJSON(jobPath, pendingSubmissionSchema, saved));
+        await startSubmission?.();
         try {
             const result = await this.request(endpoint, {
                 method: 'POST',
                 headers: { 'Idempotency-Key': take.id },
                 body: JSON.stringify(body),
                 signal,
-            }, submissionSchema, 30000, 'submit');
-            await this.removeJobFile(take.id);
-            return { engineJobId: result.request_id };
+            }, submissionSchema, 30000, 'submit', config);
+            await serialize(jobPath, () => writeJSON(jobPath, pendingSubmissionSchema, { ...saved, request_id: result.request_id }));
+            return { engineJobId: result.request_id, connection };
         } catch (error) {
-            // 受付不明以外 (4xx 拒否や 429 キュー満杯など未受付確定) のときは再照合用ファイルを掃除する
-            if (!(error instanceof SubmissionUnknownError)) await this.removeJobFile(take.id);
-            throw error;
+            // 明示的な入力拒否だけが、同じリクエストを照合する必要のない失敗
+            if (error instanceof RejectedSubmissionError) { await this.confirmSubmission(take.id); throw error; }
+            if (signal.aborted || error instanceof SubmissionUnknownError) throw error;
+            throw new SubmissionUnknownError(error instanceof Error ? error.message : String(error), { cause: error });
         }
     }
 
@@ -171,8 +178,10 @@ export class HiggsfieldAdapter implements EngineAdapter {
      * @param signal 終了通知
      * @returns 回収できた request_id。一時障害でまだ確認できないときは undefined
      */
-    async recoverSubmission(takeID: string, signal: AbortSignal): Promise<{ engineJobId: string } | undefined> {
+    async recoverSubmission(takeID: string, signal: AbortSignal): Promise<SubmissionReceipt | undefined> {
         this.assertApiKey();
+        const config = { ...this.config };
+        const connection = this.connection(config);
         const jobPath = this.jobFilePath(takeID);
         let saved: z.infer<typeof pendingSubmissionSchema>;
         try {
@@ -183,20 +192,21 @@ export class HiggsfieldAdapter implements EngineAdapter {
             }
             throw error;
         }
+        this.assertConnection(saved, connection);
+        if (saved.request_id) return { engineJobId: saved.request_id, connection };
         try {
             const result = await this.request(saved.endpoint, {
                 method: 'POST',
                 headers: { 'Idempotency-Key': saved.idempotencyKey },
                 body: JSON.stringify(saved.body),
                 signal,
-            }, submissionSchema, 30000, 'submit');
-            await this.removeJobFile(takeID);
-            return { engineJobId: result.request_id };
+            }, submissionSchema, 30000, 'submit', config);
+            await serialize(jobPath, () => writeJSON(jobPath, pendingSubmissionSchema, { ...saved, request_id: result.request_id }));
+            return { engineJobId: result.request_id, connection };
         } catch (error) {
             // 通信切断・5xx・429 の間は記録を残して次回間隔で再照合する
             if (error instanceof SubmissionUnknownError || error instanceof TransientPollError) return undefined;
-            // 4xx の確定拒否では再照合できないため記録を消して失敗へ進める
-            await this.removeJobFile(takeID);
+            // 再照合の拒否は以前のリクエストの未受付を証明しないため、記録は保持する
             throw error;
         }
     }
@@ -204,17 +214,19 @@ export class HiggsfieldAdapter implements EngineAdapter {
     /** 生成リクエストの状態を確認し、完了したら動画 URL を返す。
      * @param engineJobId 保存した request_id
      * @param signal 終了通知
+     * @param recorded 受付時の接続先と API キーの指紋
      * @returns 正規化した状態と結果
      */
-    async poll(engineJobId: string, signal: AbortSignal): Promise<PollResult> {
-        const task = await this.request(`/requests/${encodeURIComponent(engineJobId)}/status`, { signal }, statusSchema, 30000, 'poll');
+    async poll(engineJobId: string, signal: AbortSignal, recorded?: GenerationConnection): Promise<PollResult> {
+        const config = { ...this.config };
+        if (recorded) this.assertConnection(recorded, this.connection(config));
+        const task = await this.request(`/requests/${encodeURIComponent(engineJobId)}/status`, { signal }, statusSchema, 30000, 'poll', config);
         if (task.status === 'queued') return { status: 'queued' };
         if (task.status === 'in_progress') return { status: 'running' };
         if (task.status === 'failed') return { status: 'failed', error: task.error ?? 'Higgsfield で生成に失敗しました。' };
         if (task.status === 'nsfw') return { status: 'failed', error: 'Higgsfield のコンテンツ審査により生成が拒否されました (NSFW)。課金は返金されます。' };
         if (task.status === 'canceled') return { status: 'failed', error: 'Higgsfield 側で生成がキャンセルされました。' };
-        if (!task.video?.url) return { status: 'failed', error: '完了したタスクに動画の URL が含まれていません。' };
-        return { status: 'succeeded', videoUrl: task.video.url };
+        return { status: 'succeeded', videoUrl: task.video?.url };
     }
 
     /** 結果の動画を未作成の一時ファイルへストリーム保存する。一時的な通信障害は再試行対象として送出する。
@@ -223,25 +235,7 @@ export class HiggsfieldAdapter implements EngineAdapter {
      * @param signal 終了通知
      */
     async download(url: string, destination: string, signal: AbortSignal): Promise<void> {
-        let response: Response;
-        try {
-            response = await transfer(url, { signal });
-        } catch (error) {
-            if (signal.aborted) throw error;
-            throw new TransientPollError('動画の取得中に通信が途切れました。しばらく待って再試行します。', { cause: error });
-        }
-        if (response.status >= 500 || response.status === 429) {
-            const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
-            await response.body?.cancel().catch(() => undefined);
-            throw new TransientPollError(`動画の取得が一時的に失敗しました (${response.status})。しばらく待って再試行します。`, { retryAfterMs });
-        }
-        if (!response.ok || !response.body) throw new Error(`動画の取得に失敗しました (${response.status})。`);
-        try {
-            await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), createWriteStream(destination, { flags: 'wx' }), { signal });
-        } catch (error) {
-            if (signal.aborted) throw error;
-            throw new TransientPollError('動画のダウンロードが途中で中断されました。URL を取り直して再試行します。', { cause: error });
-        }
+        await downloadVideo(url, destination, signal);
     }
 
     /** API キーが設定されているか確認し、未設定なら設定画面へ案内する。 */
@@ -261,12 +255,38 @@ export class HiggsfieldAdapter implements EngineAdapter {
 
     /** 不要になった送信記録ファイルを削除する。
      * @param takeID テイク ID
+     * @param engineJobId 正本へ保存した受付 ID。明示的な入力拒否を処理するときは省略する
      */
-    private async removeJobFile(takeID: string): Promise<void> {
+    async confirmSubmission(takeID: string, engineJobId?: string): Promise<void> {
         const jobPath = this.jobFilePath(takeID);
+        try {
+            const saved = await readJSON(jobPath, pendingSubmissionSchema);
+            if (engineJobId && saved.request_id !== engineJobId) return;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+            throw error;
+        }
         await serialize(jobPath, async () => {
             await rm(jobPath, { force: true });
         });
+    }
+
+    /** 接続先と API キーの指紋を生成する。
+     * @param config リクエストで使用する接続設定
+     * @returns 保存する接続先と指紋
+     */
+    private connection(config: Config['higgsfield']): GenerationConnection {
+        return { baseUrl: config.baseUrl.replace(/\/$/, ''), apiKeyFingerprint: createHash('sha256').update(config.apiKey.trim()).digest('hex') };
+    }
+
+    /** 受付の照合を同じ接続先に限定する。
+     * @param saved 送信済みの接続情報
+     * @param current 今回使用する接続情報
+     */
+    private assertConnection(saved: Partial<GenerationConnection>, current: GenerationConnection): void {
+        if (saved.baseUrl !== current.baseUrl || saved.apiKeyFingerprint !== current.apiKeyFingerprint) {
+            throw new Error('Higgsfield の送信時と接続先または API キーが一致しません。送信時の設定に戻すと取得を再開できます。');
+        }
     }
 
     /** Higgsfield API の応答を検証し、受付不明と再試行できる通信障害を区別する。
@@ -275,16 +295,17 @@ export class HiggsfieldAdapter implements EngineAdapter {
      * @param schema 応答の Zod スキーマ
      * @param timeoutMs 応答を待つ時間
      * @param kind リクエスト種別 (生成投入 / 状態確認 / その他)
+     * @param config このリクエストで使用する接続設定
      * @returns 検証済みの応答
      */
-    private async request<T>(suffix: string, init: RequestInit, schema: z.ZodType<T>, timeoutMs: number, kind: 'submit' | 'poll' | 'other'): Promise<T> {
+    private async request<T>(suffix: string, init: RequestInit, schema: z.ZodType<T>, timeoutMs: number, kind: 'submit' | 'poll' | 'other', config = this.config): Promise<T> {
         const callerSignal = init.signal ?? undefined;
         let response: Response;
         try {
-            response = await fetch(this.config.baseUrl.replace(/\/$/, '') + suffix, {
+            response = await fetch(config.baseUrl.replace(/\/$/, '') + suffix, {
                 ...init,
                 headers: {
-                    Authorization: `Key ${this.config.apiKey.trim()}`,
+                    Authorization: `Key ${config.apiKey.trim()}`,
                     'Content-Type': 'application/json',
                     ...(init.headers as Record<string, string> | undefined),
                 },
@@ -315,7 +336,9 @@ export class HiggsfieldAdapter implements EngineAdapter {
             if (response.status === 403) {
                 throw new Error(`Higgsfield のクレジット残高不足または利用権限エラーです (403): ${detail}。Higgsfield コンソールで残高とモデルの利用権限を確認してください。`);
             }
-            throw new Error(`Higgsfield がリクエストを拒否しました (${response.status}): ${detail}`);
+            const message = `Higgsfield がリクエストを拒否しました (${response.status}): ${detail}`;
+            if (kind === 'submit' && [400, 422].includes(response.status) && !/idempotency[- ]key/i.test(detail)) throw new RejectedSubmissionError(message);
+            throw new Error(message);
         }
         try { return schema.parse(await response.json()); }
         catch (error) {

@@ -26,6 +26,7 @@ import { assertAbsent, type FileSync } from '~/.server/sync';
 import { readTileMetadata, tileMetadataPath, type TileMetadata } from '~/.server/tiles/metadata';
 import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSchema } from '~/.server/ui-state';
 import { VConStudio } from '~/.server/vcon';
+import { isRetrievalFailure, isSubmissionUnknown, supportsManualReceipt } from '~/utils/takeStatus';
 
 import type { EngineAdapter } from '~/.server/engines/adapter';
 
@@ -37,6 +38,7 @@ export type SessionView = Omit<Session, 'takes'> & {
 };
 export type ReferenceView = { path: string; name: string; identity: Awaited<ReturnType<typeof identify>>; kind: 'image' | 'video' | 'audio'; description: string; duration?: number };
 export type BlockView = PromptBlock & { usageCount: number };
+type GenerationOptions = { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string; via?: 'ui' | 'mcp'; clientRequestId?: string };
 const defaultComposition: Composition = {
     engine: { engineId: 'modelark', model: 'seedance-2.5', resolution: '720p', ratio: '16:9', duration: 5, generateAudio: true, draft: true },
     references: [], prompt: { segments: [] },
@@ -48,6 +50,8 @@ export const defaultImageComposition: Composition = {
 
 /** 画面と MCP が共有する、ファイルを正本とした操作。 */
 export class Operations {
+    isGenerationLeader = false;
+    hasRunwayAutomation = false;
     readonly media: MediaAccess;
     readonly materials: Materials;
     readonly vcon: VConStudio;
@@ -78,6 +82,7 @@ export class Operations {
             resolvedRunwayUserDataDir: this.config.runway.userDataDir,
             resolvedWorkerUrl: this.config.worker.url,
             pendingRestartFields: listPendingRestartFields(this.config, savedResolved),
+            isGenerationLeader: this.isGenerationLeader,
         };
     }
 
@@ -95,6 +100,7 @@ export class Operations {
             resolvedRunwayUserDataDir: this.config.runway.userDataDir,
             resolvedWorkerUrl: this.config.worker.url,
             pendingRestartFields,
+            isGenerationLeader: this.isGenerationLeader,
         };
     }
 
@@ -147,7 +153,7 @@ export class Operations {
                     if (!take.engine || take.origin !== 'generated' || take.status !== 'completed' || !take.job?.submittedAt || !take.job.completedAt) continue;
                     const key = durationKey(take.engine);
                     if (!requestedKeys.has(key)) continue;
-                    const seconds = dayjs(take.job.completedAt).diff(dayjs(take.job.submittedAt), 'millisecond') / 1000;
+                    const seconds = dayjs(take.job.providerCompletedAt ?? take.job.completedAt).diff(dayjs(take.job.submittedAt), 'millisecond') / 1000;
                     if (!Number.isFinite(seconds) || seconds <= 0) continue;
                     const jobKey = JSON.stringify([take.engine.engineId, take.job.engineJobId ?? take.groupID ?? take.id]);
                     if (seenJobs.has(jobKey)) continue;
@@ -173,7 +179,7 @@ export class Operations {
         const entries = [];
         for (const project of (await this.listProjects()).projects) {
             for (const session of await listSessions(await resolveInside(this.config.projectsRoot, project.path))) {
-                for (const take of session.data.takes) entries.push({ projectID: project.id, sessionID: session.data.id, take });
+                for (const take of session.data.takes) entries.push({ projectID: project.id, sessionID: session.data.id, directory: session.path, take });
             }
         }
         return entries;
@@ -188,22 +194,23 @@ export class Operations {
         let committedJpy = 0;
         for (const entry of await readBudgetLedger(this.dataDirectory)) {
             if (entry.submissionID === excludedTakeID) continue;
-            const isCurrentMonth = dayjs(entry.completedAt ?? entry.submittedAt ?? entry.approvedAt).isSame(dayjs(), 'month');
+            const isCurrentMonth = dayjs(entry.providerCompletedAt ?? entry.resultAvailableAt ?? entry.completedAt ?? entry.submittedAt ?? entry.approvedAt).isSame(dayjs(), 'month');
             if (isCurrentMonth) actualJpy += entry.actualJpy ?? 0;
             // 月をまたいだ未完了分も、今後発生する支出として含める
             // 実績額を取得できない課金エンジンも、完了分は当月の見積もりとして予算に残す
-            if ((entry.phase === 'pending' || (entry.phase === 'completed' && isCurrentMonth)) && entry.actualJpy === undefined) committedJpy += entry.estimatedJpy;
+            if (entry.isChargeUncertain) committedJpy += Math.max(0, entry.estimatedJpy - (entry.actualJpy ?? 0));
+            else if ((entry.phase === 'pending' || (entry.phase === 'completed' && isCurrentMonth)) && entry.actualJpy === undefined) committedJpy += entry.estimatedJpy;
         }
         return { actualJpy, committedJpy, monthlyLimitJpy: this.config.budget.monthlyLimitJpy };
     }
 
-    /** 起動時に、台帳へ記録されていない既存の生成履歴を1回だけ取り込む。 */
+    /** 起動時に、生成履歴を台帳と突き合わせて未反映分を更新する。 */
     async initializeBudget(): Promise<void> {
         const entries = (await this.listGenerationTakes()).flatMap(({ take }) => {
             const entry = generationBudgetEntry(take);
             return entry ? [entry] : [];
         });
-        await recordBudgetEntries(this.dataDirectory, entries, true);
+        await recordBudgetEntries(this.dataDirectory, entries);
     }
 
     /** 入力と参照を検証し、画面が承認前に表示する見積もりを作る。
@@ -326,7 +333,7 @@ export class Operations {
      * @param options 入力、承認額、本生成の元
      * @returns 登録したテイク
      */
-    async generate(projectID: string, sessionID: string, options: { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string } = {}): Promise<Take> {
+    async generate(projectID: string, sessionID: string, options: Omit<GenerationOptions, 'via'> = {}): Promise<Take> {
         return this.enqueueGeneration(projectID, sessionID, options, 'approved');
     }
 
@@ -336,7 +343,7 @@ export class Operations {
      * @param options 入力と本生成の元
      * @returns 承認待ちのテイク
      */
-    async reserveGeneration(projectID: string, sessionID: string, options: { composition?: Composition; draftTakeID?: string } = {}): Promise<Take> {
+    async reserveGeneration(projectID: string, sessionID: string, options: Omit<GenerationOptions, 'via' | 'approvedEstimateJpy'> = {}): Promise<Take> {
         return this.enqueueGeneration(projectID, sessionID, options, 'reserved');
     }
 
@@ -347,7 +354,7 @@ export class Operations {
      * @param options 入力・本生成の元・呼び出し元
      * @returns 待ち行列に入れたテイク
      */
-    async submitAutonomousGeneration(projectID: string, sessionID: string, options: { composition?: Composition; draftTakeID?: string; via?: 'ui' | 'mcp' } = {}): Promise<Take> {
+    async submitAutonomousGeneration(projectID: string, sessionID: string, options: Omit<GenerationOptions, 'approvedEstimateJpy'> = {}): Promise<Take> {
         return this.enqueueGeneration(projectID, sessionID, options, 'policy');
     }
 
@@ -401,11 +408,16 @@ export class Operations {
      * @param isReserved 予約だけで止めるか
      * @returns 作成したテイク
      */
-    private async enqueueGeneration(projectID: string, sessionID: string, options: { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string; via?: 'ui' | 'mcp' }, mode: 'approved' | 'reserved' | 'policy'): Promise<Take> {
-        const quote = await this.estimateGeneration(projectID, sessionID, options.composition, options.draftTakeID);
-        if (!quote.capabilities.isConnected) throw new Error(quote.capabilities.unavailableReason);
+    private async enqueueGeneration(projectID: string, sessionID: string, options: GenerationOptions, mode: 'approved' | 'reserved' | 'policy'): Promise<Take> {
         const isReserved = mode === 'reserved';
         return serialize(path.join(this.config.projectsRoot, '.generation-budget'), async () => {
+            // 同じ承認の再送を、現在の見積もりや接続設定を確認する前に処理する
+            if (options.clientRequestId) {
+                const previous = (await this.listGenerationTakes()).find(({ take }) => take.clientRequestId === options.clientRequestId);
+                if (previous) return previous.take;
+            }
+            const quote = await this.estimateGeneration(projectID, sessionID, options.composition, options.draftTakeID);
+            if (!quote.capabilities.isConnected) throw new Error(quote.capabilities.unavailableReason);
             // 自律生成では見積もりそのものを承認額として扱い、月の上限だけを確かめる
             if (mode === 'approved') await this.checkGenerationBudget(quote.cost.estimatedJpy, options.approvedEstimateJpy, quote.capabilities.isBillable);
             if (mode === 'policy') await this.checkGenerationBudget(quote.cost.estimatedJpy, quote.cost.estimatedJpy, quote.capabilities.isBillable);
@@ -431,6 +443,7 @@ export class Operations {
                     sentPrompt: quote.sentPrompt, sentReferences: quote.composition.references, cost: index === 1 ? quote.cost : undefined,
                     approval: !isReserved && quote.capabilities.isBillable ? { approvedAt: now, estimateJpy: quote.cost.estimatedJpy, via: options.via ?? 'ui', ...(mode === 'policy' ? { isAutoPolicy: true } : {}) } : undefined,
                     queueKey: now + ':' + id, draftOf: options.draftTakeID,
+                    clientRequestId: index === 1 ? options.clientRequestId : undefined,
                     ratings: { video: null, audio: null }, memo: '', createdAt: now,
                 });
             });
@@ -455,9 +468,10 @@ export class Operations {
      * @param sessionID セッション ID
      * @param takeID 予約の ID
      * @param approvedEstimateJpy 承認画面で確認した金額
+     * @param clientRequestId 同じ承認の再送で使う ID
      * @returns 更新したセッション
      */
-    async approveReservation(projectID: string, sessionID: string, takeID: string, approvedEstimateJpy: number): Promise<SessionView> {
+    async approveReservation(projectID: string, sessionID: string, takeID: string, approvedEstimateJpy: number, clientRequestId?: string): Promise<SessionView> {
         return serialize(path.join(this.config.projectsRoot, '.generation-budget'), async () => {
             const entries = await this.listGenerationTakes();
             let entry = entries.find((item) => item.projectID === projectID && item.sessionID === sessionID && item.take.id === takeID);
@@ -466,6 +480,7 @@ export class Operations {
                 const groupID = entry.take.groupID;
                 entry = entries.find((item) => item.projectID === projectID && item.sessionID === sessionID && item.take.groupID === groupID && item.take.groupIndex === 1);
             }
+            if (clientRequestId && entry?.take.approvalRequestId === clientRequestId) return (await this.readSession(projectID, sessionID)).session;
             if (!entry || entry.take.status !== 'reserved' || !entry.take.cost) throw new Error('承認待ちの予約を選んでください。');
             const approvalTakeID = entry.take.id;
             const selectedEngine = entry.take.engine;
@@ -489,6 +504,7 @@ export class Operations {
                 const take = this.selectTakes(session, [approvalTakeID])[0];
                 if (take.status !== 'reserved') throw new Error('この予約は既に処理されています。');
                 take.status = 'queued';
+                take.approvalRequestId = clientRequestId;
                 take.approval = { approvedAt: new Date().toISOString(), estimateJpy: approvedEstimateJpy, via: 'ui' };
                 for (const member of generationGroup(session, take)) { member.status = take.status; member.approval = take.approval; }
             });
@@ -508,6 +524,43 @@ export class Operations {
             if (!['reserved', 'queued'].includes(take.status)) throw new Error('取り消せるのは承認待ちか投入前のテイクです。');
             assertCancelable?.(take);
             for (const member of generationGroup(session, take)) { member.status = 'deleted'; delete member.queueKey; }
+        });
+    }
+
+    /** 元のテイクを取得待ちに戻す。受付不明の場合は履歴で確認した ID を紐付ける。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param takeID 対象のテイク
+     * @param providerJobId 提供元で確認した ID
+     * @returns 更新したセッション
+     */
+    async resumeGeneration(projectID: string, sessionID: string, takeID: string, providerJobId?: string): Promise<SessionView> {
+        return this.changeSession(projectID, sessionID, (session) => {
+            const take = this.selectTakes(session, [takeID])[0];
+            const members = generationGroup(session, take);
+            const leader = members.find((member) => (member.groupIndex ?? 1) === 1)!;
+            const engine = leader.engine;
+            let engineJobId = leader.job?.engineJobId;
+            if (providerJobId !== undefined) {
+                if (!engine || !supportsManualReceipt(engine.engineId) || !(isSubmissionUnknown(leader) ||
+                    (isRetrievalFailure(take) && engine.engineId.startsWith('runway-')))) {
+                    throw new Error('提供元のジョブ ID を指定できるテイクを選んでください。');
+                }
+                const id = z.string().trim().regex(/^[\w-]{1,200}$/, '提供元の履歴に表示される ID を入力してください。').parse(providerJobId);
+                if (engine.engineId === 'fal') engineJobId = engine.model.split('/').slice(0, 2).join('/') + '/requests/' + id;
+                else if (engine.engineId.startsWith('runway-')) engineJobId = leader.id + ':' + z.string().uuid().parse(id);
+                else engineJobId = id;
+                if (session.takes.some((member) => !members.includes(member) && member.engine?.engineId === engine.engineId && member.job?.engineJobId === engineJobId)) {
+                    throw new Error('このジョブ ID は別のテイクに紐付いています。提供元の履歴を確認してください。');
+                }
+            } else if (!isRetrievalFailure(take) || !engineJobId) {
+                throw new Error('取得に失敗したテイクを選んでください。');
+            }
+            for (const member of members) {
+                if (member.file) continue;
+                member.status = 'generating';
+                member.job = { ...member.job, engineJobId, error: undefined };
+            }
         });
     }
 
@@ -535,7 +588,7 @@ export class Operations {
      */
     generationCapabilities(kind?: Session['kind']) {
         return engineCapabilities.filter((ability) => !kind || ability.kind === kind).map((ability) => {
-            const isConnected = this.adapters.some((adapter) => adapter.id === ability.engineId);
+            const isConnected = (this.hasRunwayAutomation && ability.engineId.startsWith('runway-')) || this.adapters.some((adapter) => adapter.id === ability.engineId);
             return { ...ability, isConnected, unavailableReason: isConnected ? undefined : 'Runway の自動操作はまだつながっていないため、投入できません。' };
         });
     }

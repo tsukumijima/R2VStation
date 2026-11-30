@@ -14,7 +14,7 @@ import { identify, readJSON, sameFile, serialize, writeJSON } from '~/.server/fs
 import { identitySchema } from '~/.server/schema';
 
 import type { Config } from '~/.server/config';
-import type { EngineAdapter, GenerationProject, PollResult, PreparedReference } from '~/.server/engines/adapter';
+import type { EngineAdapter, GenerationProject, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
 import type { Operations } from '~/.server/operations';
 import type { Take } from '~/.server/schema';
 
@@ -37,6 +37,7 @@ const jobSchema = z.object({
     sessionUrl: z.string().url(), state: z.enum(['prepared', 'attempted', 'accepted']),
     previousIndexes: z.array(z.number().int()), resultIndex: z.number().int().optional(),
     previousGenerationKeys: z.array(z.string()).optional(), resultGenerationKey: z.string().optional(),
+    recoveryId: z.string().uuid().optional(),
     resultAssetIDs: z.array(z.string().uuid()).optional(),
     projectID: z.string().uuid().optional(), sessionID: z.string().uuid().optional(), resultVideoPath: z.string().optional(),
     expectedModel: z.string().optional(),
@@ -94,6 +95,7 @@ export class RunwayBrowser {
                     this.context = await chromium.launchPersistentContext(this.config.runway.userDataDir, {
                         channel: 'chrome', headless: false, chromiumSandbox: true, colorScheme: 'dark', viewport: null,
                         args: ['--start-maximized'], acceptDownloads: true,
+                        handleSIGINT: false, handleSIGTERM: false,
                     });
                     this.context.setDefaultTimeout(15000);
                     this.page = this.context.pages()[0] ?? await this.context.newPage();
@@ -123,13 +125,14 @@ export class RunwayBrowser {
                 } catch (captureError) { console.error('Runway screenshot failed', captureError); }
                 const message = error instanceof Error ? error.message : String(error);
                 const isUnknown = error instanceof RunwayError && error.isSubmissionUnknown;
-                if (step === 'poll' && error instanceof TransientPollError) {
+                if (['poll', 'download'].includes(step) && error instanceof TransientPollError) {
                     throw new TransientPollError(`${message}${saved ? ` スクリーンショット: ${saved}` : ''}`, { cause: error });
                 }
                 // 完了確認中の接続エラーや読み込み待ちの時間切れは、同じジョブで再試行する
                 if (step === 'poll' && (error instanceof errors.TimeoutError || /page\.(goto|reload): net::ERR_/.test(message))) {
                     throw new TransientPollError(`Runway の完了状況を取得できませんでした。通信の回復を待って再試行します。${message}${saved ? ` スクリーンショット: ${saved}` : ''}`, { cause: error });
                 }
+                if (step === 'download') throw new TransientPollError(`Runway から取得できませんでした。${message}`, { cause: error });
                 throw new RunwayError(step, `Runway の${stepNames[step] ?? step}で失敗しました。${message}`, saved, isUnknown);
             }
         });
@@ -224,6 +227,7 @@ export class RunwayBrowser {
      * @param page Assets を開くページ
      * @param take 固定した参照
      * @param project 投入元の作品
+     * @param startSubmission 生成ボタンを押す直前に正本へ記録する処理
      * @param homeUrl 画面から取得した生成ページの URL
      * @param signal 終了通知
      */
@@ -594,7 +598,7 @@ export class RunwayBrowser {
      * @param project 投入元の作品
      * @returns ローカルの記録から結果を追える ID
      */
-    async submit(take: Take, signal: AbortSignal, project?: GenerationProject): Promise<{ engineJobId: string }> {
+    async submit(take: Take, signal: AbortSignal, project?: GenerationProject, startSubmission?: StartSubmission): Promise<{ engineJobId: string }> {
         return this.operate(signal, async (page, setStep) => {
             const existing = await this.readJob(take.id);
             // サーバー再起動後や同じテイクの再呼び出しでは、履歴の照合だけを行う
@@ -637,6 +641,7 @@ export class RunwayBrowser {
             }
             if (await generate.isDisabled() || await generate.getAttribute('data-soft-disabled') === 'true') throw new Error('Runway の生成ボタンを押せません。Runway 側の処理状況と入力を確認してください。');
             setStep('submit');
+            await startSubmission?.();
             // クリックより先に記録し、応答やプロセスを失っても二重投入を防ぐ
             job.state = 'attempted';
             await this.saveJob(take.id, job);
@@ -851,6 +856,7 @@ export class RunwayBrowser {
         if (await column.isVisible()) {
             return this.columnResultOnPage(page, job);
         }
+        if (job.recoveryId) throw new Error('Runway で Column view を開き、同じセッションの生成 ID またはアセット ID を指定してください。');
         await this.requireFeedView(page);
         const rows = this.resultRows(page);
         await rows.first().waitFor({ timeout: 15000 });
@@ -920,12 +926,14 @@ export class RunwayBrowser {
         await rows.first().waitFor();
         const candidates = await rows.evaluateAll((nodes) => nodes.map((row) => ({
             key: row.getAttribute('data-generation-key')!,
+            assets: [...row.querySelectorAll('[data-asset-id]')].map((asset) => asset.getAttribute('data-asset-id')),
             model: row.querySelector('header span[aria-label]')?.getAttribute('aria-label'),
             prompt: row.querySelector('header span[title]')?.getAttribute('title') ?? '',
         })));
         // 受付済みの ID を優先し、未確定のときは投入前からの増分を照合する
         let matching = candidates;
         if (job.resultGenerationKey) matching = matching.filter((row) => row.key === job.resultGenerationKey);
+        else if (job.recoveryId) matching = matching.filter((row) => row.key === job.recoveryId || row.assets.includes(job.recoveryId!));
         else if (job.previousGenerationKeys) matching = matching.filter((row) => !job.previousGenerationKeys!.includes(row.key));
         else if (job.inputPrompt === undefined || !job.expectedModel) return undefined;
         else matching = matching.filter((row) => row.prompt === job.inputPrompt && row.model === job.expectedModel);
@@ -948,6 +956,7 @@ export class RunwayBrowser {
         if (!job) return undefined;
         // クリック前の記録だけなら未投入と確認できるため、待ち行列から準備を再開できる
         if (job.state === 'prepared') throw new RunwayError('ready', '生成ボタンを押す前に処理が中断されました。投入前の準備から再試行します。');
+        if (job.state === 'accepted') return { engineJobId: takeID };
         return this.operate(signal, async (page, setStep) => {
             setStep('reconcile');
             const result = await this.resultOnPage(page, job);
@@ -959,13 +968,23 @@ export class RunwayBrowser {
     /** 結果の行で完了・処理中・失敗を読み取る。
      * @param takeID テイクの識別子
      * @param signal 終了通知
+     * @param recoveryId 人が履歴で照合した生成 ID またはアセット ID
      * @returns 生成状態と、ダウンロードする結果の ID
      */
-    async poll(takeID: string, signal: AbortSignal): Promise<PollResult> {
+    async poll(takeID: string, signal: AbortSignal, recoveryId?: string): Promise<PollResult> {
         return this.operate(signal, async (page, setStep) => {
             setStep('poll');
             const job = await this.readJob(takeID);
             if (!job) throw new Error('Runway のジョブ記録が見つかりません。');
+            if (recoveryId && job.recoveryId !== recoveryId) {
+                job.recoveryId = recoveryId;
+                delete job.resultGenerationKey;
+                delete job.resultIndex;
+                delete job.resultAssetIDs;
+                const row = await this.resultOnPage(page, job);
+                if (!row) throw new Error('指定した生成 ID またはアセット ID が Runway のセッションにありません。');
+                await this.acceptResult(takeID, job, row);
+            }
             // 取得不可の表示は再読み込みで消えることがあるため、同じ結果を1回だけ読み直す
             for (let attempt = 0; attempt < 2; attempt++) {
                 const row = await this.resultOnPage(page, job);
@@ -1009,7 +1028,7 @@ export class RunwayBrowser {
                 // 再試行中の表示にも failed が含まれ得るため、処理中の Cancel を先に判定する
                 if (await row.getByRole('button', { name: 'Cancel', exact: true }).count() > 0 || await progress.count() > 0) return this.readProgress(output);
                 if (await queue.count() > 0) return { status: 'queued' };
-                if (await failure.count() > 0) throw new Error(await failure.innerText());
+                if (await failure.count() > 0) return { status: 'failed', error: await failure.innerText() };
                 if (await unavailable.count() === 0) break;
                 if (attempt === 1) throw new Error('この生成結果は Runway で取得できなくなっています。Runway の履歴を確認してください。');
                 await page.reload({ waitUntil: 'domcontentloaded' });
@@ -1072,7 +1091,9 @@ export class RunwayBrowser {
         }
         const content = row.locator(':scope > :not(header)');
         if (await content.getByText(/^(?:In queue|Queued|Waiting)$/i).count()) return { status: 'queued' };
-        const failure = content.getByText(/^(?:Generation failed|Failed|Cancelled|Canceled|This generation is no longer available\.)/i);
+        const unavailable = content.getByText('This generation is no longer available.', { exact: true });
+        if (await unavailable.count()) throw new Error('この生成結果は Runway で取得できなくなっています。Runway の履歴を確認してください。');
+        const failure = content.getByText(/^(?:Generation failed|Failed|Cancelled|Canceled)/i);
         if (await failure.count()) return { status: 'failed', error: await failure.first().innerText() };
         return { status: 'running' };
     }
@@ -1219,11 +1240,12 @@ export class RunwayAdapter implements EngineAdapter {
      * @param draftTaskID 下書きの ID (Runway では使わない)
      * @param signal 終了通知
      * @param project 投入元の作品
+     * @param startSubmission 生成ボタンを押す直前に正本へ記録する処理
      * @returns 受付したジョブの ID
      */
-    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, project?: GenerationProject): Promise<{ engineJobId: string }> {
+    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, project?: GenerationProject, startSubmission?: StartSubmission): Promise<{ engineJobId: string }> {
         if (draftTaskID) throw new Error('Runway では下書きモードを使えません。');
-        return this.browser.submit(take, signal, project);
+        return this.browser.submit(take, signal, project, startSubmission);
     }
 
     /** 同じセッションの受付を確認する。
@@ -1238,7 +1260,10 @@ export class RunwayAdapter implements EngineAdapter {
      * @param signal 終了通知
      * @returns 正規化した生成状態
      */
-    async poll(engineJobId: string, signal: AbortSignal): Promise<PollResult> { return this.browser.poll(engineJobId, signal); }
+    async poll(engineJobId: string, signal: AbortSignal): Promise<PollResult> {
+        const [takeID, recoveryId] = engineJobId.split(':');
+        return this.browser.poll(takeID, signal, recoveryId);
+    }
 
     /** 完了した結果を保存する。
      * @param url 結果を指す ID

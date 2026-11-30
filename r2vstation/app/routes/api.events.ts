@@ -8,7 +8,7 @@ import type { LoaderFunctionArgs } from 'react-router';
  * @returns 変更通知のストリーム
  */
 export function loader({ context, request }: LoaderFunctionArgs): Response {
-    const { sync } = context.get(backgroundServicesContext);
+    const { sync, shutdown } = context.get(backgroundServicesContext);
     let cleanup = () => {};
     const stream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -20,10 +20,13 @@ export function loader({ context, request }: LoaderFunctionArgs): Response {
                 clearInterval(heartbeat);
                 sync.events.off('change', change);
                 request.signal.removeEventListener('abort', abort);
+                shutdown.signal.removeEventListener('abort', abort);
             };
             sync.events.on('change', change);
             request.signal.addEventListener('abort', abort, { once: true });
+            shutdown.signal.addEventListener('abort', abort, { once: true });
             controller.enqueue(encoder.encode(': connected\n\n'));
+            if (shutdown.signal.aborted || request.signal.aborted) abort();
         },
         cancel() { cleanup(); },
     });

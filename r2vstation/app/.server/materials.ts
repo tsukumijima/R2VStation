@@ -185,7 +185,7 @@ export class Materials {
         const now = new Date().toISOString();
         const job = materialJobSchema.parse({ id, projectID, createdAt: now, updatedAt: now, input,
             initialCutout: initialCutoutRecord, options: valid, worker, files: [] });
-        await serialize(this.jobPath(id), () => writeJSON(this.jobPath(id), materialJobSchema, job));
+        await serialize(this.jobDirectory(id), () => writeJSON(this.jobPath(id), materialJobSchema, job));
         this.sync.notify();
         return job;
     }
@@ -226,7 +226,7 @@ export class Materials {
         // 前回の通信が終わってから次のジョブを確認する
         for (const entry of await this.list()) {
             if (this.abort.signal.aborted) return;
-            await serialize(this.jobPath(entry.id), async () => {
+            await serialize(this.jobDirectory(entry.id), async () => {
                 let job: MaterialJob;
                 try { job = await readJSON(this.jobPath(entry.id), materialJobSchema); }
                 catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
@@ -238,7 +238,7 @@ export class Materials {
                     if (job.worker.status === 'succeeded') {
                         for (const file of job.worker.files) {
                             const name = validateName(file.name);
-                            const destination = path.join(path.dirname(this.jobPath(job.id)), name);
+                            const destination = path.join(this.jobDirectory(job.id), name);
                             await this.client.download(job.worker.id, name, destination, this.abort.signal);
                             job.files.push({ name, url: `/api/files/_?materialJobID=${job.id}&file=${encodeURIComponent(name)}` });
                         }
@@ -266,7 +266,7 @@ export class Materials {
      * @returns 取消要求後の状態
      */
     async cancel(projectID: string, jobID: string): Promise<MaterialJob> {
-        return serialize(this.jobPath(jobID), async () => {
+        return serialize(this.jobDirectory(jobID), async () => {
             const job = await this.find(projectID, jobID);
             job.worker = await this.client.cancel(job.worker.id, this.abort.signal);
             job.updatedAt = new Date().toISOString();
@@ -283,7 +283,7 @@ export class Materials {
      * @returns 結果ファイルの応答
      */
     async result(jobID: string, name: string, request: Request): Promise<Response> {
-        return serialize(this.jobPath(jobID), async () => {
+        return serialize(this.jobDirectory(jobID), async () => {
             const job = await readJSON(this.jobPath(jobID), materialJobSchema);
             if (!job.files.some((file) => file.name === name)) throw new Error('結果が見つかりません。ジョブの状態を確認してください。');
             return serveFile(this.cacheDirectory, path.join(job.id, name), request, this.media);
@@ -297,7 +297,7 @@ export class Materials {
      * @returns 保存したファイルのパスと身元
      */
     async save(projectID: string, jobID: string, name?: string) {
-        return serialize(this.jobPath(jobID), async () => {
+        return serialize(this.jobDirectory(jobID), async () => {
             const job = await this.find(projectID, jobID);
             const file = name ? job.files.find((entry) => entry.name === name) : job.files.find((entry) => entry.name.startsWith('result.'));
             // 一時結果が揃っていることを確認してから、入力の改名や移動を身元で追う
@@ -320,7 +320,7 @@ export class Materials {
                     // 作成そのものを排他的に行い、外から同名ファイルが追加されても次の番号を選ぶ
                     for (let number = 1; ; number++) {
                         destination = path.join(parent, path.parse(inputPath).name + tool.suffix + (number === 1 ? '' : `-${String(number).padStart(2, '0')}`) + path.extname(file.name));
-                        try { await copyFile(path.join(path.dirname(this.jobPath(job.id)), file.name), destination, constants.COPYFILE_EXCL); break; }
+                        try { await copyFile(path.join(this.jobDirectory(job.id), file.name), destination, constants.COPYFILE_EXCL); break; }
                         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
                     }
                     // 保存した出力の身元を記録し、セッションの追随処理でも派生物として扱う
@@ -350,7 +350,7 @@ export class Materials {
      * @param jobID アプリのジョブ ID
      */
     async discard(projectID: string, jobID: string): Promise<void> {
-        await serialize(this.jobPath(jobID), async () => {
+        await serialize(this.jobDirectory(jobID), async () => {
             const job = await this.find(projectID, jobID);
             if (!terminalStatuses.has(job.worker.status)) throw new Error('実行中の処理は、取り消してから破棄してください。');
             await this.remove(job);
@@ -362,7 +362,7 @@ export class Materials {
      * @param job 削除するジョブ
      */
     private async remove(job: MaterialJob): Promise<void> {
-        const directory = path.dirname(this.jobPath(job.id));
+        const directory = this.jobDirectory(job.id);
         await this.media.release(directory);
         await rm(directory, { recursive: true });
     }
@@ -385,12 +385,12 @@ export class Materials {
      * @returns 結果ファイルの名前と絶対パス
      */
     async resultFile(projectID: string, jobID: string, name?: string): Promise<{ name: string; filePath: string }> {
-        return serialize(this.jobPath(jobID), async () => {
+        return serialize(this.jobDirectory(jobID), async () => {
             const job = await this.find(projectID, jobID);
             const file = name ? job.files.find((entry) => entry.name === name)
                 : job.files.find((entry) => entry.name.startsWith('preview.')) ?? job.files.find((entry) => entry.name.startsWith('result.')) ?? job.files[0];
             if (!file) throw new Error(job.worker.status === 'succeeded' ? '結果ファイルが見つかりません。list_material_jobs で結果ファイルの名前を確認してください。' : '処理が完了していません。完了を待ってから確認してください。');
-            return { name: file.name, filePath: path.join(path.dirname(this.jobPath(job.id)), file.name) };
+            return { name: file.name, filePath: path.join(this.jobDirectory(job.id), file.name) };
         });
     }
 
@@ -403,7 +403,7 @@ export class Materials {
     async resultPreview(projectID: string, jobID: string, name?: string): Promise<{ name: string; data: Buffer }> {
         const file = await this.resultFile(projectID, jobID, name);
         if (!imageExtensions.has(path.extname(file.name).toLowerCase())) throw new Error(`結果 ${file.name} は画像ではないため表示できません。画像の結果ファイル名を指定するか、保存してから extract_frame でフレームを切り出してください。`);
-        return { name: file.name, data: await serialize(this.jobPath(jobID), () => previewJpeg(file.filePath)) };
+        return { name: file.name, data: await serialize(this.jobDirectory(jobID), () => previewJpeg(file.filePath)) };
     }
 
     /** 作品フォルダの、作品ルートからの相対パスを返す。
@@ -432,7 +432,13 @@ export class Materials {
      * @param id ジョブ ID
      * @returns JSON の絶対パス
      */
-    private jobPath(id: string): string { return path.join(this.cacheDirectory, z.string().uuid().parse(id), 'job.json'); }
+    private jobPath(id: string): string { return path.join(this.jobDirectory(id), 'job.json'); }
+
+    /** 保存・破棄の排他対象を返す。ロックは削除されるジョブのフォルダと同じ階層に置く。
+     * @param id アプリのジョブ ID
+     * @returns ジョブの一時フォルダ
+     */
+    private jobDirectory(id: string): string { return path.join(this.cacheDirectory, z.string().uuid().parse(id)); }
 
     /** 作品ルートからの相対パスへそろえる。
      * @param filePath 絶対パス

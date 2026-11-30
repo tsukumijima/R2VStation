@@ -158,7 +158,11 @@ try {
         const jobs = new Map();
         // 実画面の受付とダウンロードは専用検証で扱い、ここでは共通の取り込みと課金を通す
         operations.adapters.push({ id: engineId, capabilities, formatReference, estimate: estimateCost,
-            submit: async (take) => { jobs.set(take.id, take.engine.imageCount); return { engineJobId: take.id }; },
+            submit: async (take, _references, _draft, _signal, _project, startSubmission) => {
+                await startSubmission();
+                jobs.set(take.id, take.engine.imageCount);
+                return { engineJobId: take.id };
+            },
             poll: async (id) => ({ status: 'succeeded', imageUrls: Array.from({ length: jobs.get(id) }, () => mockImage) }),
             download: async (url, destination) => copyFile(url, destination),
         });
@@ -238,13 +242,13 @@ try {
     const uncertainTake = await operations.generate(project.id, session.id, { composition: uncertain, approvedEstimateJpy: uncertainQuote.cost.estimatedJpy });
     await runner.dispatch(); await Promise.all([...runner.running.values()]);
     const unknown = (await operations.readSession(project.id, session.id)).session.takes.find((take) => take.id === uncertainTake.id);
-    assert.equal(unknown.status, 'submitting'); assert.equal(unknown.job.error.step, 'submit-unknown');
-    assert.ok((await operations.monthlyUsage()).committedJpy >= uncertainQuote.cost.estimatedJpy);
+    assert.equal(unknown.status, 'failed'); assert.equal(unknown.job.error.step, 'retrieve');
+    assert.ok(unknown.cost.actualJpy > 0);
     const before = await readFile(path.join(directory, 'openai/requests.jsonl'), 'utf8');
     const adapter = operations.adapters.find((item) => item.id === 'openai');
-    await assert.rejects(adapter.submit(unknown, [], undefined, new AbortController().signal), /既に試み/);
+    assert.equal((await adapter.submit(unknown, [], undefined, new AbortController().signal)).engineJobId, unknown.id);
     assert.equal(await readFile(path.join(directory, 'openai/requests.jsonl'), 'utf8'), before);
-    await writeFile(path.join(directory, 'results.json'), JSON.stringify({ events, runwayGroups, usage, checks: ['12 API model/count groups', '28 API images', '16 Runway mock groups, 40 images', 'Runway 2 rejected', 'approval and cancellation by group', 'monthly budget', 'video reference candidates', 'manual rename/delete', 'session copy identity', 'Unlimited image concurrency', 'API response recovery', 'unknown submission retains budget and is not resent'] }, null, 2));
+    await writeFile(path.join(directory, 'results.json'), JSON.stringify({ events, runwayGroups, usage, checks: ['12 API model/count groups', '28 API images', '16 Runway mock groups, 40 images', 'Runway 2 rejected', 'approval and cancellation by group', 'monthly budget', 'video reference candidates', 'manual rename/delete', 'session copy identity', 'Unlimited image concurrency', 'API response recovery', 'missing output retains actual spending and is not resent'] }, null, 2));
     console.log(`Image verification passed: ${events.length} API groups, 28 images; ${runwayGroups.length} Runway mock groups, 40 images; evidence: ${directory}`);
 } finally {
     await runner?.close(); await operations?.media.release(config.projectsRoot); await sync?.close();

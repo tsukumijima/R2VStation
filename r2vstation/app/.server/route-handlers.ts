@@ -70,7 +70,7 @@ function toSessionListEntry(session: SessionView): SessionListEntry {
     return {
         id: session.id, name: session.name, kind: session.kind, createdAt: session.createdAt,
         takeCount: new Set(session.takes.filter((take) => take.status !== 'deleted').map((take) => take.groupID ?? take.id)).size,
-        hasActiveTakes: session.takes.some((take) => ['reserved', 'queued', 'submitting', 'generating'].includes(take.status) && !isSubmissionUnknown(take)),
+        hasActiveTakes: session.takes.some((take) => ['reserved', 'queued', 'preparing', 'submitting', 'generating'].includes(take.status) && !isSubmissionUnknown(take)),
     };
 }
 
@@ -209,14 +209,15 @@ export type ApprovalsLoaderData = Awaited<ReturnType<typeof approvalsLoader>>;
 /** action の入力を検証し、共有する操作関数へ渡す。
  * JSON の intent か、アップロード用 FormData の intent を受け取る。
  * @param args action の引数
+ * @param approvalOnly 生成の承認操作だけを受け付けるか
  * @returns 操作結果と成功通知に使える文言
  */
-export async function operationsAction({ context, params, request }: ActionFunctionArgs) {
+export async function operationsAction({ context, params, request }: ActionFunctionArgs, approvalOnly = false) {
     return respond(async () => {
         const { operations } = context.get(backgroundServicesContext);
         const projectID = params.projectId ?? '';
         const sessionID = params.sessionId ?? '';
-        if (request.headers.get('content-type')?.startsWith('multipart/form-data')) {
+        if (!approvalOnly && request.headers.get('content-type')?.startsWith('multipart/form-data')) {
             const form = await request.formData();
             z.literal('uploadReference').parse(form.get('intent'));
             const file = form.get('file');
@@ -228,6 +229,10 @@ export async function operationsAction({ context, params, request }: ActionFunct
         }
         const body = z.record(z.string(), z.unknown()).parse(await request.json());
         const intent = z.string().parse(body.intent);
+        if (approvalOnly) {
+            z.enum(['generate', 'approveReservation']).parse(intent);
+            z.string().uuid().parse(body.clientRequestId);
+        }
         let result: unknown;
         let message: string;
         switch (intent) {
@@ -250,7 +255,10 @@ export async function operationsAction({ context, params, request }: ActionFunct
             case 'estimateGeneration':
             case 'generate':
             case 'reserveGeneration': {
-                const options = z.object({ composition: compositionSchema.optional(), approvedEstimateJpy: z.number().nonnegative().optional(), draftTakeID: z.string().uuid().optional() }).parse(body);
+                const options = z.object({
+                    composition: compositionSchema.optional(), approvedEstimateJpy: z.number().nonnegative().optional(),
+                    draftTakeID: z.string().uuid().optional(), clientRequestId: z.string().uuid().optional(),
+                }).parse(body);
                 const targetProjectID = z.string().uuid().parse(body.projectID ?? projectID);
                 const targetSessionID = z.string().uuid().parse(body.sessionID ?? sessionID);
                 if (intent === 'estimateGeneration') {
@@ -265,7 +273,9 @@ export async function operationsAction({ context, params, request }: ActionFunct
             case 'updateSessionAutoPolicy':
                 result = await operations.updateSessionAutoPolicy(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), autoPolicySchema.nullable().parse(body.policy)); message = body.policy ? '自律生成の設定を保存しました。' : '自律生成の設定を外しました。'; break;
             case 'approveReservation':
-                result = await operations.approveReservation(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), z.string().uuid().parse(body.takeID), z.number().nonnegative().parse(body.approvedEstimateJpy)); message = '予約を承認し、待ち行列に追加しました。'; break;
+                result = await operations.approveReservation(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), z.string().uuid().parse(body.takeID), z.number().nonnegative().parse(body.approvedEstimateJpy), z.string().uuid().optional().parse(body.clientRequestId)); message = '予約を承認し、待ち行列に追加しました。'; break;
+            case 'resumeGeneration':
+                result = await operations.resumeGeneration(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), z.string().uuid().parse(body.takeID), z.string().trim().min(1).optional().parse(body.providerJobId)); message = '生成結果の取得を再開しました。'; break;
             case 'cancelGeneration':
                 result = await operations.cancelGeneration(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), z.string().uuid().parse(body.takeID)); message = '投入前の生成を取り消しました。'; break;
             case 'reorderQueue':

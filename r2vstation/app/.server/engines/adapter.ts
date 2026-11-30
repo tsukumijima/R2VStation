@@ -5,11 +5,16 @@ import type { Composition, Take } from '~/.server/schema';
 
 export type PreparedReference = { kind: Composition['references'][number]['kind']; url: string };
 export type GenerationProject = { id: string; name: string; path: string; sessionID: string };
+export type GenerationConnection = NonNullable<NonNullable<Take['job']>['connection']>;
+export type SubmissionReceipt = { engineJobId: string; connection?: GenerationConnection };
+export type StartSubmission = () => Promise<void>;
 export type PollResult = {
     status: 'queued' | 'running' | 'succeeded' | 'failed' | 'unknown';
     queuePosition?: number; progress?: number;
     videoUrl?: string; tokens?: number; error?: string;
-    imageUrls?: string[]; actualUsd?: number; usage?: Record<string, unknown>;
+    imageUrls?: (string | null)[]; imageErrors?: (string | null)[]; failedImageIndexes?: number[];
+    isChargeUncertain?: boolean; hasPendingImages?: boolean;
+    actualUsd?: number; usage?: Record<string, unknown>; providerCompletedAt?: string;
 };
 /** 通信の回復を待ってから、同じ処理を再試行できるエラー。 */
 export class TransientPollError extends Error {
@@ -31,8 +36,9 @@ export interface EngineAdapter {
     capabilities: typeof capabilities;
     formatReference: typeof formatReference;
     estimate: typeof estimateCost;
-    submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, project?: GenerationProject): Promise<{ engineJobId: string }>;
-    poll(engineJobId: string, signal: AbortSignal): Promise<PollResult>;
+    submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, project?: GenerationProject, startSubmission?: StartSubmission): Promise<SubmissionReceipt>;
+    poll(engineJobId: string, signal: AbortSignal, connection?: GenerationConnection, take?: Take): Promise<PollResult>;
     download(url: string, destination: string, signal: AbortSignal): Promise<void>;
-    recoverSubmission?(takeID: string, signal: AbortSignal): Promise<{ engineJobId: string } | undefined>;
+    recoverSubmission?(takeID: string, signal: AbortSignal, take?: Take): Promise<SubmissionReceipt | undefined>;
+    confirmSubmission?(takeID: string, engineJobId: string): Promise<void>;
 }

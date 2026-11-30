@@ -14,7 +14,8 @@ export type ProjectEntry = Project & { path: string; missingFolders: string[] };
 export type SessionEntry = { path: string; data: Session };
 
 /** Session.json の mtimeMs ベースのインメモリキャッシュ (同一ファイルの重複読込・Zod 検証を省く) */
-const sessionJsonCache = new Map<string, { mtimeMs: number; size: number; data: Session }>();
+const sessionJsonCache = new Map<string, { mtimeMs: bigint; size: bigint; ino: bigint; data: Session }>();
+const sessionReadErrors = new Map<string, string>();
 
 /** Session.json を含まないことが明確なフォルダ名 (再帰走査を打ち切って高速化する) */
 const SESSION_SKIP_DIRS = new Set([
@@ -27,13 +28,13 @@ const SESSION_SKIP_DIRS = new Set([
  * @returns 検証済みのセッションデータ
  */
 async function readSessionCached(filePath: string): Promise<Session> {
-    const info = await stat(filePath);
+    const info = await stat(filePath, { bigint: true });
     const cached = sessionJsonCache.get(filePath);
-    if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+    if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size && cached.ino === info.ino) {
         return structuredClone(cached.data);
     }
     const data = await readJSON(filePath, sessionSchema);
-    sessionJsonCache.set(filePath, { mtimeMs: info.mtimeMs, size: info.size, data });
+    sessionJsonCache.set(filePath, { mtimeMs: info.mtimeMs, size: info.size, ino: info.ino, data });
     return structuredClone(data);
 }
 
@@ -94,8 +95,18 @@ export async function listSessions(directory: string): Promise<SessionEntry[]> {
     const files = await findSessionJsonFiles(directory);
     files.sort();
     // セッションが多い作品でも Session.json を同時に開きすぎないよう、同時実行数を絞る
-    return mapConcurrent(files, fileConcurrency, async (filePath) => ({
-        path: path.dirname(filePath),
-        data: await readSessionCached(filePath),
-    }));
+    const entries = await mapConcurrent(files, fileConcurrency, async (filePath) => {
+        try {
+            const data = await readSessionCached(filePath);
+            sessionReadErrors.delete(filePath);
+            return { path: path.dirname(filePath), data };
+        } catch (error) {
+            // 破損した正本はそのまま残し、他のセッションは引き続き処理する
+            const message = String(error);
+            if (sessionReadErrors.get(filePath) !== message) console.error('Cannot read session', filePath, error);
+            sessionReadErrors.set(filePath, message);
+            return undefined;
+        }
+    });
+    return entries.filter((entry) => entry !== undefined);
 }

@@ -93,7 +93,7 @@ async function requestData(route, body, status = 200) {
     assert.equal(response.status, status, JSON.stringify(decoded));
     if (status !== 200) return decoded;
     if (body !== undefined) { assert.equal(decoded.data?.ok, true, JSON.stringify(decoded)); return decoded.data.result; }
-    const entry = Object.values(decoded).find(item => item?.data && (item.data.projects || item.data.project || item.data.reserved));
+    const entry = Object.values(decoded).reverse().find(item => item?.data && Object.keys(item.data).length);
     assert.ok(entry, JSON.stringify(decoded)); return entry.data;
 }
 
@@ -116,7 +116,7 @@ try {
     await requireFreePort(port); await requireFreePort(10603);
     await mkdir(path.join(dataDirectory, 'cache'), { recursive: true }); await mkdir(projectsRoot);
     await writeFile(shutdownPath, 'process.on(\'message\', (message) => { if (message === \'stop\') process.emit(\'SIGTERM\'); });\n');
-    await writeFile(path.join(dataDirectory, 'config.json'), JSON.stringify({ projectsRoot, worker: { url: 'http://127.0.0.1:10603' }, modelark: { apiKey: 'mock-only', baseUrl: 'http://127.0.0.1:10602/api/v3' } }));
+    await writeFile(path.join(dataDirectory, 'config.json'), JSON.stringify({ projectsRoot, worker: { url: 'http://127.0.0.1:10603' }, modelark: { apiKey: 'mock-only', baseUrl: 'http://127.0.0.1:10607/api/v3' } }));
     await writeFile(path.join(dataDirectory, 'cache/usd-jpy.json'), JSON.stringify({ rate: 150, date: today, checkedOn: today }));
     mock = launch('worker', path.join(appRoot, 'scripts/worker-mock.mjs'));
     await waitFor('worker mock ready', async () => logs.get(mock).includes('Worker mock listening'));
@@ -296,6 +296,8 @@ try {
     passed('discard/cancel/retention', 'Preview has mask and preview; cancelled and completed jobs discarded; 25h-old unsaved result retained until explicit discard');
 
     await stop(mock);
+    // 稼働確認のキャッシュが期限を迎えるまで、停止前の値を返す
+    await waitFor('Worker offline', async () => (await requestData(materialsRoute)).worker.isOnline === false);
     const offline = await requestData(materialsRoute);
     assert.equal(offline.worker.isOnline, false); assert.match(offline.worker.error, /uv run task serve/);
     const unavailable = await requestData(materialsRoute, { intent: 'executeMaterial', path: input.path, options: { tool: 'image-rmbg' } }, 400);

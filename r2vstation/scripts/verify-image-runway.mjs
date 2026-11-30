@@ -9,7 +9,7 @@ import sharp from 'sharp';
 import { register } from 'tsx/esm/api';
 
 const loader = register({ namespace: 'runway-image-verification' });
-const { RunwayBrowser } = await loader.import('../app/.server/engines/runway.ts', import.meta.url);
+const { RunwayAdapter, RunwayBrowser } = await loader.import('../app/.server/engines/runway.ts', import.meta.url);
 const { imageModels } = await loader.import('../app/.server/engines/capabilities.ts', import.meta.url);
 const { configSchema } = await loader.import('../app/.server/config.ts', import.meta.url);
 const directory = await mkdtemp(path.join(tmpdir(), 'r2vstation-runway-image-mock-'));
@@ -121,6 +121,42 @@ try {
     await page.getByRole('button', { name: 'Cancel', exact: true }).evaluate((button) => button.remove());
     const failure = await runway.poll(failedTakeID, signal);
     assert.equal(failure.status, 'failed'); assert.match(failure.error, /Generation failed/);
+
+    // 同じプロンプトの生成が複数あるときも、人が指定した ID の行にだけ紐付く
+    const recoveryTakeID = randomUUID();
+    const matchedAssetID = randomUUID();
+    const matchedGenerationID = randomUUID();
+    const recoveryPrompt = 'Sample recovery';
+    const recoveryModel = imageModels[Object.keys(imageModels)[0]];
+    await page.evaluate(({ recoveryPrompt, recoveryModel, matchedAssetID, matchedGenerationID, otherAssetID, otherGenerationID }) => {
+        document.getElementById('generate').onclick = () => { throw new Error('Recovery triggered a new generation'); };
+        const layout = document.createElement('div');
+        layout.setAttribute('role', 'radiogroup');
+        layout.setAttribute('aria-label', 'Layout');
+        layout.innerHTML = '<input type="radio" aria-label="Column view" checked>';
+        document.body.append(layout);
+        for (const [generationId, assetId] of [[otherGenerationID, otherAssetID], [matchedGenerationID, matchedAssetID]]) {
+            const row = document.createElement('section');
+            row.dataset.generationKey = generationId;
+            row.innerHTML = '<header><span></span><span></span></header><div role="button"><img src="/images/recovery.png"></div>';
+            row.querySelector('span').setAttribute('aria-label', recoveryModel);
+            row.querySelector('span + span').setAttribute('title', recoveryPrompt);
+            row.querySelector('[role="button"]').dataset.assetId = assetId;
+            document.body.append(row);
+        }
+    }, { recoveryPrompt, recoveryModel, matchedAssetID, matchedGenerationID, otherAssetID: randomUUID(), otherGenerationID: randomUUID() });
+    const recoveryPath = path.join(directory, 'runway/jobs', recoveryTakeID + '.json');
+    await writeFile(recoveryPath, JSON.stringify({
+        state: 'attempted', sessionUrl: page.url(), previousIndexes: [], previousGenerationKeys: [], expectedModel: recoveryModel,
+        inputPrompt: recoveryPrompt, outputKind: 'image', imageCount: 1,
+    }));
+    assert.equal(await runway.recoverSubmission(recoveryTakeID, signal), undefined);
+    const adapter = new RunwayAdapter('runway-credits', runway);
+    assert.equal((await adapter.poll(recoveryTakeID + ':' + matchedAssetID, signal)).status, 'succeeded');
+    const recovered = JSON.parse(await readFile(recoveryPath, 'utf8'));
+    assert.equal(recovered.resultGenerationKey, matchedGenerationID);
+    assert.deepEqual(recovered.resultAssetIDs, [matchedAssetID]);
+
     await writeFile(path.join(directory, 'results.json'), JSON.stringify(results, null, 2));
     console.log(`Runway image mock passed: ${results.length} groups; evidence: ${directory}`);
 } finally { await browser.close(); loader.unregister(); }
