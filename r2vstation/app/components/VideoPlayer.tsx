@@ -272,6 +272,7 @@ export function VideoPlayer({
                     loop={loop}
                     muted={defaultMuted}
                     playsInline
+                    disableRemotePlayback
                     className={styles['video-player__video']}
                     onLoadedMetadata={(event) => {
                         const video = event.currentTarget;

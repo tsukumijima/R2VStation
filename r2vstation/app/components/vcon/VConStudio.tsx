@@ -1637,6 +1637,7 @@ export function VConStudio({
                                 src={toProjectFileUrl(activeCut.videoSource.filePath)}
                                 muted={activeCut.videoSource.muted}
                                 playsInline
+                                disableRemotePlayback
                             />
                         )}
 
