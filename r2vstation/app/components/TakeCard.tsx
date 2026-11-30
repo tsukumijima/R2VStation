@@ -1,7 +1,6 @@
 import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Input, Progress, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
-import dayjs from 'dayjs';
 import { memo, useEffect, useRef } from 'react';
 
 import { formatTakeName } from '~/components/GenerateViewModels';
@@ -10,6 +9,7 @@ import { TwoStepButton } from '~/components/TwoStepButton';
 import { VideoPlayer } from '~/components/VideoPlayer';
 import { showSnackbar } from '~/contexts/snackbar';
 import { useLongPress } from '~/hooks/useLongPress';
+import { elapsedSecondsSince } from '~/utils/dateTime';
 import { formatEstimate, formatJpy, formatPrice } from '~/utils/PromptDoc';
 
 import styles from './TakeCard.module.scss';
@@ -127,8 +127,9 @@ function generationProgress(take: TakeItem, now: number): { ratio: number | null
     if (take.engineProgress !== null) {
         return { ratio: take.engineProgress, label: `${take.engineLabel} の表示で ${Math.round(take.engineProgress * 100)}%` };
     }
-    if (take.expectedSeconds !== null && take.submittedAt !== null) {
-        const elapsed = Math.max(0, dayjs(now).diff(dayjs(take.submittedAt), 'second'));
+    const elapsed = elapsedSecondsSince(take.submittedAt, now);
+    // 投入時刻が読めるときだけ、経過時間から進捗の目安を求める
+    if (take.expectedSeconds !== null && elapsed !== null) {
         // 目安を過ぎても止まって見えないよう、割合は出さずに動き続けるバーにする
         if (elapsed >= take.expectedSeconds) {
             return { ratio: null, label: `目安の ${formatSeconds(take.expectedSeconds)} を過ぎています` };
@@ -164,7 +165,10 @@ export function takeStatusBadge(take: TakeItem, now: number): { icon: string; la
         case 'submitting': return take.isSubmissionUnknown === true
             ? { icon: 'solar:question-circle-linear', label: '投入不明' }
             : { icon: 'svg-spinners:ring-resize', label: '投入中' };
-        case 'generating': return { icon: 'svg-spinners:ring-resize', label: take.submittedAt !== null ? formatSeconds(dayjs(now).diff(dayjs(take.submittedAt), 'second')) : '生成中' };
+        case 'generating': {
+            const elapsed = elapsedSecondsSince(take.submittedAt, now);
+            return { icon: 'svg-spinners:ring-resize', label: elapsed === null ? '生成中' : formatSeconds(elapsed) };
+        }
         case 'failed': return { icon: 'solar:danger-triangle-linear', label: take.recovery ? '取得失敗' : '失敗' };
         default: return null;
     }
@@ -744,11 +748,12 @@ function takeStateMessage(take: TakeItem, now: number, approval: ApprovalItem | 
         );
     }
     if (take.status === 'preparing' || take.status === 'submitting' || take.status === 'generating') {
+        const elapsed = elapsedSecondsSince(take.submittedAt, now);
         return (
             <StageMessage
                 icon="svg-spinners:ring-resize"
                 title={take.status === 'preparing' ? '投入を準備しています' : take.status === 'submitting' ? '投入しています' : '生成中'}
-                description={take.submittedAt !== null ? `${formatSeconds(dayjs(now).diff(dayjs(take.submittedAt), 'second'))}経過` : undefined}
+                description={elapsed === null ? undefined : `${formatSeconds(elapsed)}経過`}
             >
                 <GenerationProgress take={take} now={now} />
             </StageMessage>

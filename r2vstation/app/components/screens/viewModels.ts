@@ -234,6 +234,7 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
     // 手で置いた動画でも Runway 履歴から取り込んだ runwaySource があれば、当時のモデル・解像度・尺を表示する
     const engine = take.engine;
     const runwaySource = take.runwaySource;
+    const isManual = take.origin === 'manual' && runwaySource === undefined;
     // いまの能力の表にない組み合わせ (以前のモデルなど) は、識別子をそのまま出す
     const entry = engine !== undefined ? findCapabilityEntry(capabilities, engine) : undefined;
     const runwayEngineLabel = runwaySource?.mode === 'runway-unlimited'
@@ -254,7 +255,7 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
         hasAudio: engine !== undefined ? engine.generateAudio : runwaySource !== undefined ? runwaySource.hasAudio : null,
         conversionLabel: runwaySource?.conversion ?? null,
         isDraft: engine?.draft ?? false,
-        isManual: engine === undefined && runwaySource === undefined,
+        isManual,
         isSubmissionUnknown: isSubmissionUnknown(take),
         recovery: (isSubmissionUnknown(take) && supportsManualReceipt(engine?.engineId)) ||
             (isRetrievalFailure(take) && engine?.engineId.startsWith('runway-') && take.job?.engineJobId?.includes(':'))
@@ -281,7 +282,7 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
         groupIndex: take.groupIndex ?? null,
         groupSize: take.groupSize ?? null,
         quality: engine?.quality ?? null,
-        generatedAt: take.job?.submittedAt ?? runwaySource?.createdAt ?? take.createdAt,
+        timestamp: isManual ? take.createdAt : take.job?.submittedAt ?? runwaySource?.createdAt ?? take.createdAt,
         completedAt: take.job?.providerCompletedAt ?? take.job?.completedAt ?? null,
         generationDurationSeconds: computeGenerationDurationSeconds({
             origin: take.origin,

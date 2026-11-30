@@ -26,23 +26,24 @@ function formatTakeShortLabel(fileName: string): string {
 }
 
 /**
- * ドロワーのテイクの、生成した時刻 (日本時間) と生成にかかった時間
+ * ドロワーのテイクの、生成または追加した時刻 (日本時間) と生成にかかった時間
  *
  * @param props.take テイクの要約
  */
 function DrawerTakeTime({ take }: { take: DrawerTakeSummary }) {
-    const generatedAt = formatJstDateTime(take.submittedAt ?? take.createdAt ?? null);
-    if (generatedAt === null) {
+    const timestamp = formatJstDateTime(take.submittedAt ?? take.createdAt ?? null);
+    // 日時の記録が読めるテイクだけ、時刻の行を表示する
+    if (timestamp === null) {
         return null;
     }
-    const seconds = take.createdAt !== undefined
+    const seconds = take.isManual === false && take.createdAt !== undefined
         ? computeGenerationDurationSeconds({ origin: 'generated', createdAt: take.createdAt, submittedAt: take.submittedAt ?? null, providerCompletedAt: null, completedAt: take.completedAt ?? null })
         : null;
     return (
         <p className={styles['session-drawer__take-time']}>
-            <span>
+            <span aria-label={`${take.isManual ? '追加した時刻' : '生成した時刻'} ${timestamp}`}>
                 <Icon icon="solar:clock-circle-linear" width={11} />
-                {generatedAt}
+                {timestamp}
             </span>
             {seconds !== null && (
                 <span>
@@ -63,6 +64,7 @@ interface DrawerTakeSummary {
     durationSec?: number;
     visualRating?: number;
     isRejected: boolean;
+    isManual: boolean;
     /** テイクを作った時刻 (古い loader の応答では無い) */
     createdAt?: string;
     /** 投入した時刻と、取り込みを終えた時刻 */

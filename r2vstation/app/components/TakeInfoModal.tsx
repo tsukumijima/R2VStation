@@ -134,9 +134,9 @@ function TakeInfoSections({ take, kind }: { take: TakeItem; kind: SessionKind })
             title: '日時と所要時間',
             icon: 'solar:clock-circle-linear',
             rows: [
-                dateRow('生成した時刻', take.generatedAt),
+                dateRow(take.isManual ? '追加した時刻' : '生成した時刻', take.timestamp),
                 { label: duration?.isElapsed === true ? '経過時間' : '所要時間', value: duration?.label ?? null, isMono: true },
-                dateRow('テイクを作った時刻', details.createdAt),
+                dateRow('テイクを作った時刻', take.isManual ? null : details.createdAt),
                 dateRow('承認した時刻', details.approvedAt),
                 dateRow('投入した時刻', details.submittedAt),
                 dateRow('提供元が生成を終えた時刻', details.providerCompletedAt),

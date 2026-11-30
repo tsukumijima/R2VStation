@@ -130,6 +130,7 @@ export function VConScreen() {
                         durationSec: durationByRootPath.get(take.path) ?? take.engineDuration,
                         visualRating: take.videoRating ?? undefined,
                         isRejected: take.isRejected,
+                        isManual: take.isManual,
                         createdAt: times.createdAt,
                         submittedAt: times.submittedAt ?? null,
                         completedAt: times.completedAt ?? null,

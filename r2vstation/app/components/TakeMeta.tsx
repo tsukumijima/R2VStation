@@ -1,8 +1,7 @@
 import { Icon } from '@iconify-icon/react';
-import dayjs from 'dayjs';
 
 import { IMAGE_QUALITY_LABELS, formatTakeName } from '~/components/GenerateViewModels';
-import { formatGenerationDuration, formatJstDateTime } from '~/utils/dateTime';
+import { elapsedSecondsSince, formatGenerationDuration, formatJstDateTime } from '~/utils/dateTime';
 import { formatPrice } from '~/utils/PromptDoc';
 
 import styles from './TakeMeta.module.scss';
@@ -73,12 +72,14 @@ function settingChips(take: TakeItem, kind: SessionKind, groupSize: number): Set
  * @returns 表示の文言と、生成中か (時間が分からなければ null)
  */
 export function takeDurationLabel(take: TakeItem, now: number): { label: string; isElapsed: boolean } | null {
-    if (take.generationDurationSeconds !== null) {
+    // 確定した所要時間があれば、経過時間に優先する
+    if (take.generationDurationSeconds !== null && Number.isFinite(take.generationDurationSeconds)) {
         return { label: formatGenerationDuration(take.generationDurationSeconds), isElapsed: false };
     }
     // 生成中は投入からの経過時間を出す (描き直しの時刻が届いていないときは出さない)
-    if (isGenerating(take) === true && take.submittedAt !== null && now > 0) {
-        return { label: formatGenerationDuration(Math.max(0, dayjs(now).diff(dayjs(take.submittedAt), 'second'))), isElapsed: true };
+    if (isGenerating(take) === true) {
+        const seconds = elapsedSecondsSince(take.submittedAt, now);
+        return seconds === null ? null : { label: formatGenerationDuration(seconds), isElapsed: true };
     }
     return null;
 }
@@ -107,17 +108,17 @@ export function TakeSettingChips({ take, kind, groupSize = 1, className = '' }: 
 }
 
 /**
- * 生成した時刻 (日本時間) と、生成にかかった時間の表示
+ * 生成または追加した時刻 (日本時間) と、生成にかかった時間の表示
  */
 export function TakeTimeStamp({ take, now, className = '' }: { take: TakeItem; now: number; className?: string }) {
-    const generatedAt = formatJstDateTime(take.generatedAt);
+    const timestamp = formatJstDateTime(take.timestamp);
     const duration = takeDurationLabel(take, now);
     return (
         <span className={[styles['time-stamp'], className].join(' ')}>
-            {generatedAt !== null && (
-                <span className={styles['time-stamp__item']} aria-label={`生成した時刻 ${generatedAt}`}>
+            {timestamp !== null && (
+                <span className={styles['time-stamp__item']} aria-label={`${take.isManual ? '追加した時刻' : '生成した時刻'} ${timestamp}`}>
                     <Icon icon="solar:clock-circle-linear" width="12" />
-                    {generatedAt}
+                    {timestamp}
                 </span>
             )}
             {duration !== null && (
@@ -152,7 +153,7 @@ export function TakeSummary({ take, kind, groupSize = 1, now }: { take: TakeItem
             ...(take.draftOfNumber !== null ? [['本生成の元', `Take${String(take.draftOfNumber).padStart(2, '0')}`] as [string, string]] : []),
         ] : []),
         ...(take.conversionLabel !== null && take.conversionLabel !== undefined && take.conversionLabel !== '' ? [['変換', take.conversionLabel] as [string, string]] : []),
-        ['生成した時刻', formatJstDateTime(take.generatedAt) ?? '—'],
+        [take.isManual ? '追加した時刻' : '生成した時刻', formatJstDateTime(take.timestamp) ?? '—'],
         ...(take.completedAt !== null ? [['完了した時刻', formatJstDateTime(take.completedAt) ?? '—'] as [string, string]] : []),
         ...(duration !== null ? [[duration.isElapsed === true ? '経過時間' : '所要時間', duration.label] as [string, string]] : []),
         ...(cost !== null ? [[cost.actualJpy !== null ? '料金 (実績)' : '料金 (見積もり)', formatPrice(cost.actualJpy ?? cost.estimatedJpy, cost.usd)] as [string, string]] : []),

@@ -1,11 +1,13 @@
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import { z } from 'zod';
 
 
 dayjs.extend(utc);
 
 /** 日本時間の UTC からのずれ (分)。日本は夏時間がないので固定値でよい */
 const JST_OFFSET_MINUTES = 9 * 60;
+const recordedDateTimeSchema = z.iso.datetime({ offset: true });
 
 
 /**
@@ -15,14 +17,29 @@ const JST_OFFSET_MINUTES = 9 * 60;
  * @returns 表示用の文字列 (記録がないか読めない日時は null)
  */
 export function formatJstDateTime(value: string | number | null | undefined): string | null {
-    if (value === null || value === undefined || value === '') {
+    const timestamp = parseTimestamp(value);
+    // 日時として読める値だけ、日本時間の表示に変換する
+    if (timestamp === null) {
         return null;
     }
-    const parsed = dayjs(value);
-    if (parsed.isValid() === false) {
+    return dayjs.utc(timestamp).utcOffset(JST_OFFSET_MINUTES).format('YYYY/MM/DD HH:mm:ss');
+}
+
+/**
+ * 記録された投入から現在までの経過時間を求める。
+ *
+ * @param submittedAt 投入した日時
+ * @param now いまの時刻 (ミリ秒)
+ * @returns 経過秒数 (有効な時刻が揃っていなければ null)
+ */
+export function elapsedSecondsSince(submittedAt: string | null, now: number): number | null {
+    const start = parseTimestamp(submittedAt);
+    const end = parseTimestamp(now);
+    // 描画用の時計がまだ動いていない場合や、投入時刻が読めない場合は表示を省く
+    if (start === null || end === null || end <= 0) {
         return null;
     }
-    return parsed.utcOffset(JST_OFFSET_MINUTES).format('YYYY/MM/DD HH:mm:ss');
+    return Math.max(0, Math.floor((end - start) / 1000));
 }
 
 /**
@@ -58,14 +75,26 @@ export function computeGenerationDurationSeconds(times: {
     providerCompletedAt: string | null;
     completedAt: string | null;
 }): number | null {
-    const end = times.providerCompletedAt ?? times.completedAt;
-    const start = times.submittedAt ?? (times.origin === 'generated' ? times.createdAt : null);
+    const end = parseTimestamp(times.providerCompletedAt ?? times.completedAt);
+    const start = parseTimestamp(times.submittedAt ?? (times.origin === 'generated' ? times.createdAt : null));
+    // 投入と完了の両方が日時として読める場合だけ差を求める
     if (end === null || start === null) {
         return null;
     }
-    const seconds = dayjs(end).diff(dayjs(start), 'second', true);
     // 時計のずれで終わりが始まりより前になった記録は、所要時間として出さない
-    return Number.isFinite(seconds) === true && seconds >= 0 ? seconds : null;
+    return end >= start ? (end - start) / 1000 : null;
+}
+
+/**
+ * 日時を Unix エポックからのミリ秒へ変換する。
+ *
+ * @param value タイムゾーン付きの日時、またはミリ秒
+ * @returns ミリ秒 (タイムゾーンが不明な日時や、存在しない日付は null)
+ */
+function parseTimestamp(value: string | number | null | undefined): number | null {
+    // 先に暦とタイムゾーンを検証して、実行環境のローカル時刻への解釈や日付の繰り上がりを防ぐ
+    const timestamp = typeof value === 'string' && recordedDateTimeSchema.safeParse(value).success ? Date.parse(value) : value;
+    return typeof timestamp === 'number' && dayjs.utc(timestamp).isValid() ? timestamp : null;
 }
 
 /**

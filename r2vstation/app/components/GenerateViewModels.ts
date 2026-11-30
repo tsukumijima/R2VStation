@@ -266,8 +266,8 @@ export interface TakeItem {
     groupSize: number | null;
     /** 画像の品質 (品質を選べないモデルと動画は null) */
     quality: string | null;
-    /** 生成した時刻 (投入した時刻。投入の記録がなければ取り込んだ元の作成時刻かテイクを作った時刻) */
-    generatedAt: string;
+    /** 生成した時刻、または手動テイクを追加した時刻 */
+    timestamp: string;
     /** 生成が終わった時刻 (提供元の完了、なければ取り込みの完了。完了していなければ null) */
     completedAt: string | null;
     /** 生成にかかった時間 (秒。完了していないか記録が足りなければ null) */
