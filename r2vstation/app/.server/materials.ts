@@ -20,7 +20,7 @@ const materialJobSchema = z.object({
     id: z.string().uuid(), projectID: z.string().uuid(), createdAt: z.string(), updatedAt: z.string(),
     input: z.object({ path: z.string(), identity: identitySchema, kind: z.enum(['image', 'video']) }),
     initialCutout: z.object({ path: z.string(), identity: identitySchema }).optional(),
-    options: workerOptionsSchema, worker: workerJobSchema,
+    options: workerOptionsSchema, workerUrl: z.string().optional(), worker: workerJobSchema,
     files: z.array(z.object({ name: z.string(), url: z.string() })).default([]),
 });
 type MaterialJob = z.infer<typeof materialJobSchema>;
@@ -49,11 +49,13 @@ export class Materials {
         this.cacheDirectory = path.join(dataDirectory, 'cache/materials');
     }
 
-    /** 保存直後から新しい接続先を使い、同じ接続先では疎通確認のキャッシュを共有する。
-     * @returns 現在の接続先のクライアント
+    /** 現在の接続先では疎通確認のキャッシュを共有する。
+     * @param url ジョブの投入先 (記録がなければ現在の接続先)
+     * @returns 指定した接続先のクライアント
      */
-    private get client(): WorkerClient {
-        const url = this.config.worker.url;
+    private workerClient(url = this.config.worker.url): WorkerClient {
+        // 以前の接続先のジョブを確認しても、現在の接続先のキャッシュは維持する
+        if (url !== this.config.worker.url) return new WorkerClient(url);
         // URL が変わったときは、疎通確認の結果も新しい接続先で取り直す
         if (this.worker?.url !== url) this.worker = { url, client: new WorkerClient(url) };
         return this.worker.client;
@@ -186,14 +188,15 @@ export class Materials {
             initialCutoutRecord = { path: mask.path, identity: mask.identity };
         }
         const id = randomUUID();
+        const workerUrl = this.config.worker.url;
         // アップロード中は作品ごとの排他を保持し、送信完了後にフォルダを変更できるようにする
         const worker = await this.media.read(filePath, async () => {
             input.identity = await identify(filePath);
-            return this.client.create(filePath, valid, this.abort.signal, initialCutout);
+            return this.workerClient(workerUrl).create(filePath, valid, this.abort.signal, initialCutout);
         });
         const now = new Date().toISOString();
         const job = materialJobSchema.parse({ id, projectID, createdAt: now, updatedAt: now, input,
-            initialCutout: initialCutoutRecord, options: valid, worker, files: [] });
+            initialCutout: initialCutoutRecord, options: valid, workerUrl, worker, files: [] });
         await serialize(this.jobDirectory(id), () => writeJSON(this.jobPath(id), materialJobSchema, job));
         this.sync.notify();
         return job;
@@ -202,7 +205,7 @@ export class Materials {
     /** Worker の稼働状態を返す。
      * @returns Worker の状態
      */
-    async health() { return this.client.health(); }
+    async health() { return this.workerClient().health(); }
 
     /** 一時領域の正本から、実行中と完了したジョブを読み出す。
      * @param projectID 作品で絞り込む場合の ID
@@ -243,7 +246,7 @@ export class Materials {
                 const previous = JSON.stringify(job);
                 // Worker の成功だけでは保存可能とせず、結果ファイルをすべて受け取る
                 try {
-                    const client = this.client;
+                    const client = this.workerClient(job.workerUrl);
                     job.worker = await client.progress(job.worker.id, this.abort.signal);
                     if (job.worker.status === 'succeeded') {
                         for (const file of job.worker.files) {
@@ -278,7 +281,7 @@ export class Materials {
     async cancel(projectID: string, jobID: string): Promise<MaterialJob> {
         return serialize(this.jobDirectory(jobID), async () => {
             const job = await this.find(projectID, jobID);
-            job.worker = await this.client.cancel(job.worker.id, this.abort.signal);
+            job.worker = await this.workerClient(job.workerUrl).cancel(job.worker.id, this.abort.signal);
             job.updatedAt = new Date().toISOString();
             await writeJSON(this.jobPath(job.id), materialJobSchema, job);
             this.sync.notify();

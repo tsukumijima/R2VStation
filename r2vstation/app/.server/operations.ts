@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { evaluateAutoPolicy } from '~/.server/auto-policy';
 import { generationBudgetEntry, readBudgetLedger, recordBudgetEntries } from '~/.server/budget';
 import { listProjects, listSessions, projectFolders, projectSubfolders, type ProjectEntry, type SessionEntry } from '~/.server/catalog';
-import { applyConfigInPlace, listPendingRestartFields, readRawConfig, resolveConfigPaths, saveConfigPatch, type Config } from '~/.server/config';
+import { applyConfigInPlace, listPendingRestartFields, readRawConfig, resolveConfigPaths, saveConfigPatch, workerURLSchema, type Config } from '~/.server/config';
 import { capabilities, engineCapabilities, isImageEngine } from '~/.server/engines/capabilities';
 import { estimateCost, readExchangeRate } from '~/.server/engines/pricing';
 import { countPromptCharacters, expandPrompt, parsePromptText } from '~/.server/engines/prompt';
@@ -94,21 +94,21 @@ export class Operations {
     }
 
     /** 設定画面で指定した接続先の稼働状況と応答時間を取得する。
-     * @param url 確認する URL (空欄なら稼働中の設定を使用)
+     * @param url 確認する URL (空欄は既定の接続先、引数の省略は稼働中の接続先)
      * @returns GPU Worker の稼働状況と接続に失敗した理由
      */
     async checkWorkerHealth(url?: string): Promise<WorkerHealthCheckResult> {
-        const targetURL = url?.trim() || this.config.worker.url;
-        const validation = z.url({ protocol: /^https?$/ }).safeParse(targetURL);
+        const validation = workerURLSchema.safeParse(url ?? this.config.worker.url);
         // 入力を直せるように、接続を試みる前に HTTP(S) の URL かを検証する
         if (!validation.success) {
             return {
-                ok: false, url: targetURL, latencyMs: 0, version: null, hasGpu: null, loadedModels: [], uptimeSeconds: null,
-                error: 'GPU Worker の URL には http:// または https:// から始まるアドレスを入力してください。',
+                ok: false, url: url ?? this.config.worker.url, latencyMs: 0, version: null, hasGpu: null, loadedModels: [], uptimeSeconds: null,
+                error: validation.error.issues[0].message,
             };
         }
 
         // ボタンを押すたびに通信し、そのリクエストの応答時間を測る
+        const targetURL = validation.data;
         const startedAt = performance.now();
         const health = await new WorkerClient(targetURL).health();
         const latencyMs = Math.round(performance.now() - startedAt);

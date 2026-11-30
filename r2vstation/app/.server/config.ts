@@ -5,6 +5,14 @@ import path from 'node:path';
 import { z } from 'zod';
 
 import { serialize, writeJSON } from '~/.server/fs';
+import { DEFAULT_WORKER_URL } from '~/utils/workerURL';
+
+/** 保存と接続確認で共通の GPU Worker URL の検証と正規化 */
+export const workerURLSchema = z.string().trim()
+    .transform(value => value === '' ? DEFAULT_WORKER_URL : value)
+    .pipe(z.string().regex(/^https?:\/\/[^/\\]/i, 'GPU Worker の URL には http:// または https:// から始まるアドレスを入力してください。'))
+    .pipe(z.url({ protocol: /^https?$/, error: 'GPU Worker の URL が正しくありません。' }))
+    .transform(value => value.replace(/\/+$/, ''));
 
 export const configSchema = z.object({
     projectsRoot: z.string().trim().min(1, '作品の置き場を入力してください。').default('~/Documents/R2VStation Projects'),
@@ -26,7 +34,7 @@ export const configSchema = z.object({
     google: z.object({
         apiKey: z.string().default(''), baseUrl: z.string().url('Google の Base URL が正しくありません。').default('https://generativelanguage.googleapis.com'),
     }).prefault({}),
-    worker: z.object({ url: z.string().url('GPU Worker の URL が正しくありません。').default('http://127.0.0.1:10602') }).prefault({}),
+    worker: z.object({ url: workerURLSchema.default(DEFAULT_WORKER_URL) }).prefault({}),
     budget: z.object({
         monthlyLimitJpy: z.number().nonnegative('今月の予算上限は0円以上にしてください。').nullable().default(null),
         defaultUsdJpy: z.number().positive('既定の為替レートは正の数にしてください。').default(150),
@@ -53,7 +61,7 @@ export const configPatchSchema = z.object({
     openai: providerPatchSchema.optional(),
     google: providerPatchSchema.optional(),
     worker: z.object({
-        url: z.string().url('GPU Worker の URL が正しくありません。').optional(),
+        url: workerURLSchema.optional(),
     }).strict().optional(),
     budget: z.object({
         monthlyLimitJpy: z.number().nonnegative('今月の予算上限は0円以上にしてください。').nullable().optional(),
