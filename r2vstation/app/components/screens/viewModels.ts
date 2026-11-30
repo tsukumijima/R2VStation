@@ -1,4 +1,5 @@
 import { mergeBlockParagraphs } from '~/utils/blockOverrides';
+import { computeGenerationDurationSeconds } from '~/utils/dateTime';
 import { basename, isSameIdentity } from '~/utils/PromptDoc';
 import { stableStringify } from '~/utils/stableStringify';
 import { isRetrievalFailure, isSubmissionUnknown, supportsManualReceipt } from '~/utils/takeStatus';
@@ -14,6 +15,7 @@ import type {
     PromptBlockItem,
     ReferenceItem,
     ReferenceKind,
+    TakeDetails,
     TakeItem,
 } from '~/components/GenerateViewModels';
 import type { ProjectLoaderData } from '~/routes/projects.$projectId._index';
@@ -279,6 +281,90 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
         groupIndex: take.groupIndex ?? null,
         groupSize: take.groupSize ?? null,
         quality: engine?.quality ?? null,
+        generatedAt: take.job?.submittedAt ?? runwaySource?.createdAt ?? take.createdAt,
+        completedAt: take.job?.providerCompletedAt ?? take.job?.completedAt ?? null,
+        generationDurationSeconds: computeGenerationDurationSeconds({
+            origin: take.origin,
+            createdAt: take.createdAt,
+            submittedAt: take.job?.submittedAt ?? null,
+            providerCompletedAt: take.job?.providerCompletedAt ?? null,
+            completedAt: take.job?.completedAt ?? null,
+        }),
+        details: toTakeDetails(take),
+    };
+}
+
+/**
+ * テイクの正本の内部の記録を、情報のダイアログの形にする
+ *
+ * @param take テイク
+ * @returns 内部の記録
+ */
+function toTakeDetails(take: TakeView): TakeDetails {
+    const cost = take.cost;
+    const runwaySource = take.runwaySource;
+    return {
+        origin: take.origin,
+        createdAt: take.createdAt,
+        approvedAt: take.approval?.approvedAt ?? null,
+        approvalVia: take.approval?.via ?? null,
+        isAutoPolicy: take.approval?.isAutoPolicy === true,
+        approvalEstimateJpy: take.approval?.estimateJpy ?? null,
+        submittedAt: take.job?.submittedAt ?? null,
+        providerCompletedAt: take.job?.providerCompletedAt ?? null,
+        resultAvailableAt: take.job?.resultAvailableAt ?? null,
+        completedAt: take.job?.completedAt ?? null,
+        engineId: take.engine?.engineId ?? null,
+        modelId: take.engine?.model ?? runwaySource?.model ?? null,
+        engineJobId: take.job?.engineJobId ?? null,
+        clientRequestId: take.clientRequestId ?? null,
+        approvalRequestId: take.approvalRequestId ?? null,
+        queueKey: take.queueKey ?? null,
+        engineStatus: take.job?.engineStatus ?? null,
+        queuePosition: take.job?.queuePosition ?? null,
+        progress: take.job?.progress ?? null,
+        cost: cost === undefined ? null : {
+            billingId: cost.billingID ?? null,
+            estimatedJpy: cost.estimatedJpy,
+            actualJpy: cost.actualJpy ?? null,
+            usd: cost.usd ?? null,
+            credits: cost.credits ?? null,
+            tokens: cost.tokens ?? null,
+            fxRate: cost.fxRate,
+            fxDate: cost.fxDate,
+            fxSource: cost.fxSource ?? null,
+            fxFetchedOn: cost.fxFetchedOn ?? null,
+            note: cost.note ?? null,
+            referenceVideoSeconds: cost.referenceVideoSeconds ?? null,
+        },
+        isChargeUncertain: take.job?.isChargeUncertain === true,
+        file: take.file === undefined ? null : {
+            name: take.file.name,
+            path: take.path ?? null,
+            size: take.file.identity.size,
+            identity: take.file.identity,
+            isIdentityPending: take.file.isIdentityPending === true,
+        },
+        tile: take.tile === undefined ? null : { name: take.tile.name, path: take.tilePath ?? null },
+        references: (take.sentReferences ?? []).map((reference, index) => ({
+            kind: reference.kind,
+            path: reference.path,
+            currentPath: take.sentReferencePaths?.[index] ?? null,
+            includeAudio: reference.includeAudio !== false,
+        })),
+        runwaySource: runwaySource === undefined ? null : {
+            model: runwaySource.model,
+            mode: runwaySource.mode ?? null,
+            taskId: runwaySource.taskId,
+            assetId: runwaySource.assetId,
+            createdAt: runwaySource.createdAt,
+            conversion: runwaySource.conversion ?? null,
+        },
+        error: take.job?.error === undefined ? null : {
+            step: take.job.error.step,
+            message: take.job.error.message,
+            screenshot: take.job.error.screenshot ?? null,
+        },
     };
 }
 

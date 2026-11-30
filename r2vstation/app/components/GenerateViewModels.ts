@@ -266,6 +266,72 @@ export interface TakeItem {
     groupSize: number | null;
     /** 画像の品質 (品質を選べないモデルと動画は null) */
     quality: string | null;
+    /** 生成した時刻 (投入した時刻。投入の記録がなければ取り込んだ元の作成時刻かテイクを作った時刻) */
+    generatedAt: string;
+    /** 生成が終わった時刻 (提供元の完了、なければ取り込みの完了。完了していなければ null) */
+    completedAt: string | null;
+    /** 生成にかかった時間 (秒。完了していないか記録が足りなければ null) */
+    generationDurationSeconds: number | null;
+    /** 情報のダイアログに出す内部の記録 */
+    details: TakeDetails;
+}
+
+/** テイクの内部の記録 (情報のダイアログに出す。正本の Take の項目をそのまま詰める) */
+export interface TakeDetails {
+    origin: 'generated' | 'manual';
+    /** テイクを作った時刻 */
+    createdAt: string;
+    /** 承認した時刻と経路と、自律生成ポリシーの枠内で投入したか */
+    approvedAt: string | null;
+    approvalVia: 'ui' | 'mcp' | null;
+    isAutoPolicy: boolean;
+    approvalEstimateJpy: number | null;
+    /** 投入した時刻 */
+    submittedAt: string | null;
+    /** 提供元が生成を終えた時刻 */
+    providerCompletedAt: string | null;
+    /** 提供元から結果を取得できるようになった時刻 */
+    resultAvailableAt: string | null;
+    /** 結果を作品フォルダへ取り込み終えた時刻 */
+    completedAt: string | null;
+    engineId: string | null;
+    modelId: string | null;
+    /** 提供元のジョブの識別子 */
+    engineJobId: string | null;
+    /** 画面から投入したときの冪等の識別子と、承認の要求の識別子 */
+    clientRequestId: string | null;
+    approvalRequestId: string | null;
+    queueKey: string | null;
+    /** エンジン側の状態と順番と進み具合 */
+    engineStatus: 'queued' | 'running' | null;
+    queuePosition: number | null;
+    progress: number | null;
+    /** 料金の記録 (記録がなければ null) */
+    cost: {
+        billingId: string | null;
+        estimatedJpy: number;
+        actualJpy: number | null;
+        usd: number | null;
+        credits: number | null;
+        tokens: number | null;
+        fxRate: number;
+        fxDate: string;
+        fxSource: 'api' | 'cache' | 'default' | null;
+        fxFetchedOn: string | null;
+        note: string | null;
+        referenceVideoSeconds: number | null;
+    } | null;
+    /** 課金が確定していないか (提供元の応答が途切れたなど) */
+    isChargeUncertain: boolean;
+    /** 生成したファイル (セッションのフォルダからの名前と、作品の置き場からのパスと身元) */
+    file: { name: string; path: string | null; size: number; identity: FileIdentity; isIdentityPending: boolean } | null;
+    tile: { name: string; path: string | null } | null;
+    /** 送った参照 (記録したパスと、身元から求めた今の場所) */
+    references: { kind: ReferenceKind; path: string; currentPath: string | null; includeAudio: boolean }[];
+    /** Runway 履歴から取り込んだテイクの来歴 */
+    runwaySource: { model: string; mode: string | null; taskId: string; assetId: string; createdAt: string; conversion: string | null } | null;
+    /** 失敗の記録 (工程名・内容・画面の記録のパス) */
+    error: { step: string; message: string; screenshot: string | null } | null;
 }
 
 /** 下書きの本生成で選べる解像度と、その見積もり */

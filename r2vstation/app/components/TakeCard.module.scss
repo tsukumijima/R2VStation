@@ -94,21 +94,6 @@
         white-space: nowrap;
     }
 
-    &__meta {
-        flex: 1 1 auto;
-        min-width: 0;
-        overflow: hidden;
-        color: rgb(var(--text-placeholder));
-        font-size: 12px;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-
-        // 狭いカードでは、評価と不採用の場所を残すために設定を隠す
-        @container (max-width: 640px) {
-            display: none;
-        }
-    }
-
     // スマホの幅では、モデルの名前も隠して評価の星と不採用とメニューを1行に収める
     @container (max-width: 480px) {
         &__model {
@@ -165,6 +150,33 @@
     &__no-prompt {
         color: rgb(var(--text-placeholder));
         font-size: 12px;
+    }
+}
+
+// 見出しの下の1行の帯 (生成設定のチップと、生成した時刻・かかった時間)
+.card-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    height: 22px;
+    margin-top: -2px;
+
+    &__settings {
+        display: flex;
+        flex: 1 1 auto;
+        min-width: 0;
+        border-radius: 999px;
+        outline: none;
+        cursor: help;
+
+        &:focus-visible {
+            box-shadow: 0 0 0 2px rgb(var(--color-primary));
+        }
+    }
+
+    &__time {
+        margin-left: auto;
     }
 }
 

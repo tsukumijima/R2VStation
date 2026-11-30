@@ -119,15 +119,22 @@ export function VConScreen() {
                 kind: session.kind,
                 linkedCutIds: session.linkedCutIds,
                 isAutoPolicyEnabled: session.isAutoPolicyEnabled,
-                takes: session.takes.map(take => ({
-                    id: take.id,
-                    fileName: formatTakeName({ number: take.number }),
-                    filePath: toProjectRelativePath(take.path, projectFolder),
-                    thumbnailUrl: mediaUrl('thumbnails', take.path),
-                    durationSec: durationByRootPath.get(take.path) ?? take.engineDuration,
-                    visualRating: take.videoRating ?? undefined,
-                    isRejected: take.isRejected,
-                })),
+                takes: session.takes.map((take) => {
+                    // 生成の日時は loader が返すようになった版だけが持つので、無い版でも型を崩さずに読む
+                    const times = take as typeof take & Partial<{ createdAt: string; submittedAt: string | null; completedAt: string | null }>;
+                    return {
+                        id: take.id,
+                        fileName: formatTakeName({ number: take.number }),
+                        filePath: toProjectRelativePath(take.path, projectFolder),
+                        thumbnailUrl: mediaUrl('thumbnails', take.path),
+                        durationSec: durationByRootPath.get(take.path) ?? take.engineDuration,
+                        visualRating: take.videoRating ?? undefined,
+                        isRejected: take.isRejected,
+                        createdAt: times.createdAt,
+                        submittedAt: times.submittedAt ?? null,
+                        completedAt: times.completedAt ?? null,
+                    };
+                }),
             }))
     ), [data.sessions, projectFolder, durationByRootPath]);
 
