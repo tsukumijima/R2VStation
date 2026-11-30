@@ -14,18 +14,17 @@ import type { SettingsLoaderData } from '~/routes/settings';
 
 
 type EditableConfig = SettingsLoaderData['config'];
-type ProviderKey = 'higgsfield' | 'wavespeed' | 'modelark' | 'fal' | 'openai' | 'google';
+type ProviderKey = 'modelark' | 'fal' | 'wavespeed' | 'higgsfield' | 'openai' | 'google';
 type RestartRequiredField = SettingsLoaderData['pendingRestartFields'][number];
 
 interface ConfigPatch {
     projectsRoot?: string;
     modelark?: { apiKey?: string; baseUrl?: string };
     fal?: { apiKey?: string; baseUrl?: string };
-    higgsfield?: { apiKey?: string; baseUrl?: string };
     wavespeed?: { apiKey?: string; baseUrl?: string };
+    higgsfield?: { apiKey?: string; baseUrl?: string };
     openai?: { apiKey?: string; baseUrl?: string };
     google?: { apiKey?: string; baseUrl?: string };
-    runway?: { userDataDir?: string };
     worker?: { url?: string };
     budget?: { monthlyLimitJpy?: number | null; defaultUsdJpy?: number };
     cloudflaredPath?: string;
@@ -51,31 +50,10 @@ const SETTINGS_INPUT_CLASS_NAMES = {
 
 const RESTART_FIELD_LABELS: Record<RestartRequiredField, string> = {
     projectsRoot: '作品の置き場',
-    runwayUserDataDir: 'Runway プロファイルフォルダ',
     workerUrl: 'GPU Worker URL',
 };
 
 const PROVIDER_SPECS: ProviderSpec[] = [
-    {
-        key: 'higgsfield',
-        title: 'Higgsfield',
-        subtitle: 'MAGI-2 R2V (1080p・$0.08/秒)',
-        icon: 'solar:clapperboard-play-linear',
-        apiKeyLabel: 'API キー (KEY_ID:KEY_SECRET)',
-        apiKeyPlaceholder: 'your-key-id:your-key-secret',
-        apiKeyHint: 'Higgsfield コンソールで発行した Key ID と Key Secret をコロン区切りで入力します',
-        defaultBaseUrl: 'https://api.higgsfield.ai',
-    },
-    {
-        key: 'wavespeed',
-        title: 'WaveSpeedAI',
-        subtitle: 'MAGI-2 R2V (1080p・$0.08/秒)',
-        icon: 'solar:clapperboard-play-linear',
-        apiKeyLabel: 'API キー',
-        apiKeyPlaceholder: 'API キーを入力',
-        apiKeyHint: 'WaveSpeedAI のダッシュボードで発行した API キーを入力します',
-        defaultBaseUrl: 'https://api.wavespeed.ai/api/v3',
-    },
     {
         key: 'modelark',
         title: 'ModelArk',
@@ -89,12 +67,32 @@ const PROVIDER_SPECS: ProviderSpec[] = [
     {
         key: 'fal',
         title: 'fal.ai',
-        subtitle: 'H3 R2V / H3 Max R2V / H3 Max Turbo R2V',
+        subtitle: 'H3 / H3 Max / H3 Max Turbo',
         icon: 'solar:clapperboard-play-linear',
         apiKeyLabel: 'API キー (KEY_ID:KEY_SECRET)',
         apiKeyPlaceholder: 'your-key-id:your-key-secret',
         apiKeyHint: 'fal.ai ダッシュボードで発行した API キーを入力します',
         defaultBaseUrl: 'https://queue.fal.run',
+    },
+    {
+        key: 'wavespeed',
+        title: 'WaveSpeedAI',
+        subtitle: 'MAGI-2 (1080p・$0.08/秒)',
+        icon: 'solar:clapperboard-play-linear',
+        apiKeyLabel: 'API キー',
+        apiKeyPlaceholder: 'API キーを入力',
+        apiKeyHint: 'WaveSpeedAI のダッシュボードで発行した API キーを入力します',
+        defaultBaseUrl: 'https://api.wavespeed.ai/api/v3',
+    },
+    {
+        key: 'higgsfield',
+        title: 'Higgsfield',
+        subtitle: 'MAGI-2 (1080p・$0.08/秒)',
+        icon: 'solar:clapperboard-play-linear',
+        apiKeyLabel: 'API キー (KEY_ID:KEY_SECRET)',
+        apiKeyPlaceholder: 'your-key-id:your-key-secret',
+        apiKeyHint: 'Higgsfield コンソールで発行した Key ID と Key Secret をコロン区切りで入力します',
+        defaultBaseUrl: 'https://api.higgsfield.ai',
     },
     {
         key: 'openai',
@@ -130,10 +128,9 @@ function mergePatch(base: ConfigPatch, next: ConfigPatch): ConfigPatch {
     const merged: ConfigPatch = { ...base };
     if (next.projectsRoot !== undefined) merged.projectsRoot = next.projectsRoot;
     if (next.cloudflaredPath !== undefined) merged.cloudflaredPath = next.cloudflaredPath;
-    if (next.runway !== undefined) merged.runway = { ...base.runway, ...next.runway };
     if (next.worker !== undefined) merged.worker = { ...base.worker, ...next.worker };
     if (next.budget !== undefined) merged.budget = { ...base.budget, ...next.budget };
-    for (const key of ['higgsfield', 'wavespeed', 'modelark', 'fal', 'openai', 'google'] as const) {
+    for (const key of ['modelark', 'fal', 'wavespeed', 'higgsfield', 'openai', 'google'] as const) {
         if (next[key] !== undefined) {
             merged[key] = { ...base[key], ...next[key] };
         }
@@ -160,13 +157,13 @@ function mergeIncomingConfig(current: EditableConfig, incoming: EditableConfig, 
             apiKey: dirtyFields.has('fal.apiKey') === true ? current.fal.apiKey : incoming.fal.apiKey,
             baseUrl: dirtyFields.has('fal.baseUrl') === true ? current.fal.baseUrl : incoming.fal.baseUrl,
         },
-        higgsfield: {
-            apiKey: dirtyFields.has('higgsfield.apiKey') === true ? current.higgsfield.apiKey : incoming.higgsfield.apiKey,
-            baseUrl: dirtyFields.has('higgsfield.baseUrl') === true ? current.higgsfield.baseUrl : incoming.higgsfield.baseUrl,
-        },
         wavespeed: {
             apiKey: dirtyFields.has('wavespeed.apiKey') === true ? current.wavespeed.apiKey : incoming.wavespeed.apiKey,
             baseUrl: dirtyFields.has('wavespeed.baseUrl') === true ? current.wavespeed.baseUrl : incoming.wavespeed.baseUrl,
+        },
+        higgsfield: {
+            apiKey: dirtyFields.has('higgsfield.apiKey') === true ? current.higgsfield.apiKey : incoming.higgsfield.apiKey,
+            baseUrl: dirtyFields.has('higgsfield.baseUrl') === true ? current.higgsfield.baseUrl : incoming.higgsfield.baseUrl,
         },
         openai: {
             apiKey: dirtyFields.has('openai.apiKey') === true ? current.openai.apiKey : incoming.openai.apiKey,
@@ -175,9 +172,6 @@ function mergeIncomingConfig(current: EditableConfig, incoming: EditableConfig, 
         google: {
             apiKey: dirtyFields.has('google.apiKey') === true ? current.google.apiKey : incoming.google.apiKey,
             baseUrl: dirtyFields.has('google.baseUrl') === true ? current.google.baseUrl : incoming.google.baseUrl,
-        },
-        runway: {
-            userDataDir: dirtyFields.has('runway.userDataDir') === true ? current.runway.userDataDir : incoming.runway.userDataDir,
         },
         worker: {
             url: dirtyFields.has('worker.url') === true ? current.worker.url : incoming.worker.url,
@@ -647,18 +641,6 @@ export function SettingsScreen() {
                                     description={`稼働中: ${data.resolvedProjectsRoot} (変更後はサーバー再起動で反映)`}
                                     value={current.projectsRoot}
                                     onValueChange={value => queueFieldUpdate('projectsRoot', { projectsRoot: value }, prev => ({ ...prev, projectsRoot: value }))}
-                                    onBlur={flushSave}
-                                />
-                                <Input
-                                    size="sm"
-                                    variant="bordered"
-                                    classNames={SETTINGS_INPUT_CLASS_NAMES}
-                                    label="Runway プロファイルフォルダ"
-                                    labelPlacement="outside"
-                                    placeholder="data/runway-profile"
-                                    description={`稼働中: ${data.resolvedRunwayUserDataDir} (変更後はサーバー再起動で反映)`}
-                                    value={current.runway.userDataDir}
-                                    onValueChange={value => queueFieldUpdate('runway.userDataDir', { runway: { userDataDir: value } }, prev => ({ ...prev, runway: { ...prev.runway, userDataDir: value } }))}
                                     onBlur={flushSave}
                                 />
                                 <div className={styles['field-with-reset']}>

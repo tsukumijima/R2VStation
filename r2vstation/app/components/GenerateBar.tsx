@@ -105,9 +105,6 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
     if (engine.isBillable === true && budget.limitJpy !== null && estimate !== null && spentJpy + estimate.jpy > budget.limitJpy) {
         reasons.push(`今月の上限 ¥${formatJpy(budget.limitJpy)} を超えるため生成できません (実績 ¥${formatJpy(budget.usedJpy)}・投入済み ¥${formatJpy(budget.committedJpy)})`);
     }
-    // 作り方 (R2V など) が分かれるモデルは、モデルの名前と作り方を別々に選ぶ
-    const families = [...new Map(engine.models.map(item => [item.family, item])).values()];
-    const modes = engine.models.filter(item => item.family === model.family);
     const notes = estimate?.note !== null && estimate?.note !== undefined && engine.isBillable === true
         ? estimate.note.split(/(?<=。)\s*/).filter(note => note !== '')
         : [];
@@ -135,21 +132,11 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
         <SettingDropdown
             ariaLabel="モデル"
             icon="solar:stars-linear"
-            value={model.family}
-            valueLabel={model.familyLabel}
-            options={families.map(item => ({
-                key: item.family,
-                label: item.familyLabel,
-                // 作り方が分かれるモデルは、選べる作り方を添える
-                description: item.mode !== null ? engine.models.filter(entry => entry.family === item.family).map(entry => entry.mode?.label).join('・') : undefined,
-            }))}
+            value={model.model}
+            valueLabel={model.label}
+            options={engine.models.map(item => ({ key: item.model, label: item.label }))}
             isShrinkable
-            onSelect={(family) => {
-                // モデルを替えても、同じ作り方があればそれを保つ
-                const candidates = engine.models.filter(item => item.family === family);
-                const next = candidates.find(item => item.mode?.id === model.mode?.id) ?? candidates[0];
-                update({ model: next.model });
-            }}
+            onSelect={modelId => update({ model: modelId as EngineSettings['model'] })}
         />
     );
     const generateButton = (
@@ -318,16 +305,6 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                     onSelect={engineId => update({ engineId: engineId as EngineSettings['engineId'] })}
                 />
                 {modelDropdown}
-                {model.mode !== null && (
-                    <SettingDropdown
-                        ariaLabel="作り方"
-                        icon="solar:routing-2-linear"
-                        value={model.model}
-                        valueLabel={model.mode.label}
-                        options={modes.map(item => ({ key: item.model, label: item.mode?.label ?? item.label, description: item.mode?.description }))}
-                        onSelect={modelId => update({ model: modelId as EngineSettings['model'] })}
-                    />
-                )}
                 <div className={styles['generate-bar__submit']}>
                     <Tooltip content={<div className="leading-[1.6]">{estimateTooltip.map(line => <p key={line}>{line}</p>)}</div>} placement="top">
                         <span className={styles['generate-bar__estimate']} tabIndex={0}>
