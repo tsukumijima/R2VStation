@@ -1,19 +1,20 @@
 import { createWriteStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import { z } from 'zod';
 
-import { TransientPollError } from '~/.server/engines/adapter';
-import { capabilities } from '~/.server/engines/capabilities';
-import { SubmissionUnknownError } from '~/.server/engines/modelark';
-import { estimateCost } from '~/.server/engines/pricing';
-import { formatReference } from '~/.server/engines/prompt';
+import { SubmissionUnknownError, TransientPollError } from '~/.server/engines/adapter';
+import { falModels } from '~/.server/engines/providers/fal/models';
+import { mapReferences, prepareReferenceImage, readDataUri, referenceContentType } from '~/.server/engines/references';
 import { transfer } from '~/.server/transfer';
 
-import type { Config } from '~/.server/config';
 import type { EngineAdapter, PollResult, PreparedReference } from '~/.server/engines/adapter';
-import type { Take } from '~/.server/schema';
+import type { ProviderContext } from '~/.server/engines/providers/types';
+import type { ReferenceDelivery } from '~/.server/engines/references';
+import type { Composition, Take } from '~/.server/schema';
 
 const submissionSchema = z.object({ request_id: z.string().min(1) });
 const statusSchema = z.object({ status: z.enum(['IN_QUEUE', 'IN_PROGRESS', 'COMPLETED']), queue_position: z.number().int().nonnegative().nullish(), error: z.string().nullish() });
@@ -25,19 +26,36 @@ export const falRequestMaxBytes = 64 * 1024 * 1024;
 /** fal のキュー API を呼ぶ。接続先は設定の baseUrl だけで決まる。 */
 export class FalAdapter implements EngineAdapter {
     readonly id = 'fal';
-    readonly capabilities = capabilities;
-    readonly estimate = estimateCost;
-    /** fal の参照表記は Image 1 / Video 1 / Audio 1。
-     * @param kind 参照の種類
-     * @param number 種類ごとの番号
-     * @returns API が使う参照表記
-     */
-    readonly formatReference = (kind: Parameters<typeof formatReference>[0], number: number): string => formatReference(kind, number).replace(/^@/, '');
 
     /**
-     * @param config fal の接続設定
+     * @param context 設定とデータの保存先
      */
-    constructor(private readonly config: Config['fal']) {}
+    constructor(private readonly context: ProviderContext) {}
+
+    /** 変換済みの画像と、元の動画・音声を data URI にする。
+     * https://fal.ai/models/minimax/h3-max/reference-to-video/api#files
+     * @param references 固定した参照の並び
+     * @param context 終了通知 (fal は配信口を使わない)
+     * @returns API に送る参照
+     */
+    async prepareReferences(references: Composition['references'], { signal }: { delivery: ReferenceDelivery; signal: AbortSignal }): Promise<PreparedReference[]> {
+        let dataUriBytes = 0;
+        return mapReferences(this.context.config, this.context.dataDirectory, references, signal, async (reference, file) => {
+            // fal の OpenAPI に画像の辺・画素数・単体容量の上限がないため、アプリの送信上限64MBに収まる大きさにする
+            // https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max/reference-to-video
+            const filePath = reference.kind === 'image' ?
+                (await prepareReferenceImage(file.filePath, file.identity, this.context.dataDirectory, { cacheTag: 'fal', maxEdge: Infinity, maxBytes: Math.floor((falRequestMaxBytes - 1024) * 3 / 4) }, signal)).filePath :
+                file.filePath;
+            const contentType = referenceContentType(filePath);
+            // 音声は ModelArk と同じ15MBを上限とし、画像と動画は下の送信全体の上限で抑える
+            const size = (await stat(filePath)).size;
+            if (reference.kind === 'audio' && size > 15 * 1024 * 1024) throw new Error(`参照のファイルが大きすぎます。「${path.basename(filePath)}」を15MB以下に圧縮してください。`);
+            // Base64 化後の合計を読み込み前に確認し、送信上限内の参照だけをメモリに載せる
+            dataUriBytes += Math.ceil(size / 3) * 4 + `data:${contentType};base64,`.length;
+            if (dataUriBytes > falRequestMaxBytes) throw new Error('参照のファイルが大きすぎます。参照を減らすか圧縮して、送信データを64MB以下にしてください。');
+            return { kind: reference.kind, url: await readDataUri(filePath, contentType) };
+        });
+    }
 
     /** 承認済みの入力をモデルのキューへ投入する。
      * @param take 固定した入力
@@ -49,25 +67,14 @@ export class FalAdapter implements EngineAdapter {
     async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal): Promise<{ engineJobId: string }> {
         const engine = take.engine;
         if (!engine || engine.engineId !== this.id) throw new Error('fal のエンジン設定がありません。');
-        const ability = capabilities(engine);
+        const model = falModels.find((item) => item.id === engine.model);
+        if (!model) throw new Error('fal ではこのモデルを使えません。');
         if (engine.draft || draftTaskID) throw new Error('fal は下書きの生成に対応していません。');
-        const isImage = engine.model.endsWith('/image-to-video');
-        const isReference = engine.model.endsWith('/reference-to-video');
+        const limits = model.capabilities.referenceLimits;
         const counts = { image: 0, video: 0, audio: 0 };
         for (const reference of references) counts[reference.kind]++;
-        if (references.length > ability.referenceLimits.total || Object.entries(counts).some(([kind, count]) => count > ability.referenceLimits[kind as PreparedReference['kind']])) throw new Error('このモデルの参照の上限を超えています。参照を減らしてください。');
-        if (isImage && (references.length !== 1 || counts.image !== 1)) throw new Error('I2V は参照画像を1枚選んでください。');
-        const body: Record<string, unknown> = {
-            prompt: take.sentPrompt ?? '', duration: engine.duration, resolution: engine.resolution.toUpperCase(),
-            // 展開済みのプロンプトをそのまま送り、サービス側の書き換えを無効にする
-            prompt_expansion_mode: 'disabled',
-        };
-        if (isImage) body.image_url = references[0].url;
-        else body.aspect_ratio = engine.ratio === 'Auto' ? 'adaptive' : engine.ratio;
-        if (isReference) {
-            for (const kind of ['image', 'video', 'audio'] as const) body[`reference_${kind}_urls`] = references.filter((reference) => reference.kind === kind).map((reference) => reference.url);
-        }
-        const serialized = JSON.stringify(body);
+        if (references.length > limits.total || Object.entries(counts).some(([kind, count]) => count > limits[kind as PreparedReference['kind']])) throw new Error('このモデルの参照の上限を超えています。参照を減らしてください。');
+        const serialized = JSON.stringify(model.buildRequest(engine, take.sentPrompt ?? '', references));
         const bytes = Buffer.byteLength(serialized);
         if (bytes > falRequestMaxBytes) throw new Error('参照のファイルが大きすぎます。参照を減らすか圧縮して、送信データを64MB以下にしてください。');
         // 毎秒128KiBのアップロード時間に応答待ち30秒を加え、送信量に応じた待ち時間を確保する
@@ -114,8 +121,8 @@ export class FalAdapter implements EngineAdapter {
         const isSubmission = init.method === 'POST';
         let response: Response;
         try {
-            response = await fetch(this.config.baseUrl.replace(/\/$/, '') + suffix, {
-                ...init, headers: { Authorization: `Key ${this.config.apiKey}`, 'Content-Type': 'application/json' },
+            response = await fetch(this.context.config.fal.baseUrl.replace(/\/$/, '') + suffix, {
+                ...init, headers: { Authorization: `Key ${this.context.config.fal.apiKey}`, 'Content-Type': 'application/json' },
                 signal: AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(timeoutMs)]),
             });
         } catch (error) {

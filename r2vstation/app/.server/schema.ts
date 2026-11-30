@@ -7,11 +7,13 @@ export const identitySchema = z.object({
     ino: z.string(), dev: z.string(), size: z.number().nonnegative(), fingerprint: z.string(),
 });
 export const engineSchema = z.object({
-    engineId: z.enum(['modelark', 'runway-unlimited', 'runway-credits', 'fal', 'higgsfield', 'openai', 'google']),
+    // エンジンとモデルの組は登録済みの提供元 (engines/providers) が投入と見積もりの時点で検証する
+    // 提供を終えたモデルで保存した過去のテイクも読めるように、ここでは識別子の形だけを確かめる
+    engineId: z.string().min(1),
     // 旧 GPT Image 2.5 で保存済みの履歴は上位互換の 2.6 へ正規化して読み出す
     model: z.preprocess(
         (value) => value === 'gpt-image-2.5-flare' ? 'gpt-image-2.6-flare' : value === 'gpt-image-2.5-sunburst' ? 'gpt-image-2.6-sunburst' : value,
-        z.enum(['seedance-2.5', 'seedance-2.5-flash', 'seedance-2.0', 'h3', 'minimax/h3/reference-to-video', 'minimax/h3-max/reference-to-video', 'minimax/h3-max/text-to-video', 'minimax/h3-max-turbo/text-to-video', 'minimax/h3-max-turbo/image-to-video', 'sand/magi-2/reference-to-video', 'sand/magi-2/image-to-video', 'sand/magi-2/text-to-video', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image']),
+        z.string().min(1),
     ),
     resolution: z.string(), ratio: z.string(), duration: z.number().default(0),
     generateAudio: z.boolean().default(false), draft: z.boolean().default(false),

@@ -6,12 +6,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import sharp from 'sharp';
 
-import { TransientPollError } from '~/.server/engines/adapter';
-import { capabilities, imageModels, isImageEngine, selectNextTakes } from '~/.server/engines/capabilities';
-import { HiggsfieldAdapter } from '~/.server/engines/higgsfield';
-import { SubmissionUnknownError } from '~/.server/engines/modelark';
-import { modelarkTokenPrice } from '~/.server/engines/pricing';
-import { prepareReferences, ReferenceDelivery } from '~/.server/engines/references';
+import { SubmissionUnknownError, TransientPollError } from '~/.server/engines/adapter';
+import { capabilities, isImageEngine } from '~/.server/engines/capabilities';
+import { resolveModel } from '~/.server/engines/providers';
+import { selectNextTakes } from '~/.server/engines/providers/runway/queue';
+import { ReferenceDelivery } from '~/.server/engines/references';
 import { RunwayError } from '~/.server/engines/runway';
 import { identify, resolveInside, sameFile, serialize, videoExtensions, writeJSON } from '~/.server/fs';
 import { generationGroup } from '~/.server/schema';
@@ -238,22 +237,13 @@ export class GenerationRunner {
                 if (take.draftOf && !draftTaskID) throw new Error('本生成の元の下書きタスクが見つかりません。');
                 step = 'references';
                 // API 経由では送信先に合わせて参照を用意し、Runway はブラウザから元ファイルをアップロードする
-                const references = !draftTaskID && (adapter.id === 'modelark' || adapter.id === 'fal' || adapter.id === 'higgsfield') ?
-                    await prepareReferences(
-                        this.operations.config,
-                        this.dataDirectory,
-                        take.sentReferences ?? [],
-                        delivery,
-                        signal,
-                        adapter.id,
-                        adapter instanceof HiggsfieldAdapter ? (filePath, contentType, uploadSignal) => adapter.uploadFile(filePath, contentType, uploadSignal) : undefined,
-                    ) : [];
+                const references = !draftTaskID && adapter.prepareReferences ? await adapter.prepareReferences(take.sentReferences ?? [], { delivery, signal }) : [];
                 signal.throwIfAborted();
                 step = 'submit';
                 const project = adapter.id.startsWith('runway-') ? (await this.operations.listProjects()).projects.find((item) => item.id === entry.projectID) : undefined;
                 // 同期型の画像 API は応答までが生成時間なので、呼び出す前に投入時刻を残す
                 let submittedAt = new Date().toISOString();
-                const isSynchronous = adapter.id === 'openai' || adapter.id === 'google';
+                const isSynchronous = adapter.isSynchronous === true;
                 if (isSynchronous) await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
                     for (const member of generationGroup(data, target)) member.job = { ...member.job, submittedAt, engineStatus: 'running' };
@@ -318,8 +308,12 @@ export class GenerationRunner {
                     if (target.job.error?.step === 'poll') delete target.job.error;
                     if (target.cost && result.tokens !== undefined) {
                         target.cost.tokens = result.tokens;
-                        target.cost.usd = result.tokens / 1_000_000 * modelarkTokenPrice(target.engine!, (target.cost.referenceVideoSeconds ?? 0) > 0);
-                        target.cost.actualJpy = target.cost.usd * target.cost.fxRate;
+                        // 使用量から実績額を求められるモデルだけ、見積もり額を実績額で置き換える
+                        const usd = resolveModel(target.engine!).model.priceFromUsage?.(target.engine!, result.tokens, target.cost.referenceVideoSeconds ?? 0);
+                        if (usd !== undefined) {
+                            target.cost.usd = usd;
+                            target.cost.actualJpy = usd * target.cost.fxRate;
+                        }
                     }
                     if (target.cost && result.actualUsd !== undefined) {
                         target.cost.usd = result.actualUsd;
@@ -348,7 +342,7 @@ export class GenerationRunner {
                             // 再起動後の取り込みでは、既に保存した同じ画像をそのまま使う
                             if (target.file) return;
                             const suffix = (target.groupSize ?? 1) > 1 ? String.fromCharCode(97 + index) : '';
-                            const modelName = imageModels[target.engine!.model as keyof typeof imageModels].replaceAll(' ', '');
+                            const modelName = resolveModel(target.engine!).model.fileLabel;
                             const name = `Take${String(target.number).padStart(2, '0')}${suffix}_${modelName}.${extension}`;
                             const destination = await resolveInside(this.operations.config.projectsRoot, path.relative(this.operations.config.projectsRoot, path.join(directory, name)));
                             await assertAbsent(destination);
@@ -374,10 +368,7 @@ export class GenerationRunner {
                 await this.operations.changeSession(entry.projectID, entry.sessionID, async (data, directory) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
                     if (!target.engine) throw new Error('生成テイクのエンジン設定がありません。');
-                    const modelName = target.engine.model.startsWith('minimax/') ?
-                        (target.engine.model.startsWith('minimax/h3-max-turbo/') ? 'H3MaxTurbo' : target.engine.model.startsWith('minimax/h3-max/') ? 'H3Max' : 'H3') :
-                        target.engine.model.startsWith('sand/magi-2/') ? 'MAGI2' :
-                            target.engine.model === 'h3' ? 'H3' : target.engine.model === 'seedance-2.5' ? 'Seedance2.5' : target.engine.model === 'seedance-2.5-flash' ? 'Seedance2.5Flash' : 'Seedance2.0';
+                    const modelName = resolveModel(target.engine).model.fileLabel;
                     const name = `Take${String(target.number).padStart(2, '0')}_${modelName}${target.engine.draft ? '_draft' : ''}`;
                     const destination = await resolveInside(this.operations.config.projectsRoot, path.relative(this.operations.config.projectsRoot, path.join(directory, name + '.mp4')));
                     // 手作業の同名ファイルを上書きせず、衝突は取り込み工程の失敗として残す

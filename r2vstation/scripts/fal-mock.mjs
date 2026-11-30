@@ -12,7 +12,7 @@ const execute = promisify(execFile);
 const directory = process.env.FAL_MOCK_DIR ?? await mkdtemp(path.join(tmpdir(), 'r2vstation-fal-'));
 const port = Number(process.env.FAL_MOCK_PORT ?? 10604);
 const taskDelay = Number(process.env.FAL_MOCK_DELAY_MS ?? 3000);
-const models = new Set(['minimax/h3/reference-to-video', 'minimax/h3-max/reference-to-video', 'minimax/h3-max/text-to-video', 'minimax/h3-max-turbo/text-to-video', 'minimax/h3-max-turbo/image-to-video']);
+const models = new Set(['minimax/h3/reference-to-video', 'minimax/h3-max/reference-to-video', 'minimax/h3-max-turbo/reference-to-video']);
 const tasks = new Map();
 const pending = new Set();
 const abort = new AbortController();
@@ -34,7 +34,6 @@ async function complete(task) {
         await delay(taskDelay / 2, undefined, { signal: abort.signal });
         task.status = 'IN_PROGRESS';
         const references = ['image', 'video', 'audio'].flatMap((kind) => (task.request[`reference_${kind}_urls`] ?? []).map((url) => ({ kind, url })));
-        if (task.request.image_url) references.push({ kind: 'image', url: task.request.image_url });
         for (const reference of references) {
             const response = await fetch(reference.url, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30000)]) });
             if (!response.ok) throw new Error(`Reference HTTP ${response.status}`);
@@ -65,16 +64,16 @@ const server = createServer(async (request, response) => {
             for await (const chunk of request) chunks.push(chunk);
             const body = JSON.parse(Buffer.concat(chunks).toString());
             const isBase = model === 'minimax/h3/reference-to-video';
-            const isImage = model.endsWith('/image-to-video');
-            const isReference = model.endsWith('/reference-to-video');
             const counts = ['image', 'video', 'audio'].map((kind) => body[`reference_${kind}_urls`]?.length ?? 0);
+            // Turbo は公式の既定値 balanced、それ以外は書き換えなしの disabled で送られる
+            const expansionMode = model === 'minimax/h3-max-turbo/reference-to-video' ? 'balanced' : 'disabled';
             // アダプタの出力をそのまま受理せず、公式スキーマと用途ごとの制約を確認する
-            const validKeys = ['prompt', 'duration', 'resolution', 'prompt_expansion_mode', ...(isImage ? ['image_url'] : ['aspect_ratio']), ...(isReference ? ['reference_image_urls', 'reference_video_urls', 'reference_audio_urls'] : [])];
+            const validKeys = ['prompt', 'duration', 'resolution', 'prompt_expansion_mode', 'aspect_ratio', 'reference_image_urls', 'reference_video_urls', 'reference_audio_urls'];
             if (Object.keys(body).some((key) => !validKeys.includes(key)) || typeof body.prompt !== 'string' || body.prompt.length < 1 || body.prompt.length > 50000 ||
-                body.prompt_expansion_mode !== 'disabled' || !Number.isInteger(body.duration) || body.duration < (isBase ? 5 : 1) || body.duration > 15 ||
+                body.prompt_expansion_mode !== expansionMode || !Number.isInteger(body.duration) || body.duration < (isBase ? 5 : 1) || body.duration > 15 ||
                 !(isBase ? ['480P', '768P', '2K', '4K'] : ['480P', '768P', '1080P']).includes(body.resolution) ||
-                (!isImage && ![...(isReference ? ['adaptive'] : []), '16:9', '9:16', '1:1', '4:3', '3:4', '21:9'].includes(body.aspect_ratio)) ||
-                (isImage && typeof body.image_url !== 'string') || counts[0] > 9 || counts[1] > 3 || counts[2] > 3 || counts.reduce((sum, count) => sum + count, 0) > 12) {
+                !['adaptive', '16:9', '9:16', '1:1', '4:3', '3:4', '21:9'].includes(body.aspect_ratio) ||
+                counts[0] > 9 || counts[1] > 3 || counts[2] > 3 || counts.reduce((sum, count) => sum + count, 0) > 12) {
                 response.writeHead(422); response.end(JSON.stringify({ detail: 'Invalid model input' })); return;
             }
             const task = { id: randomUUID(), model, status: 'IN_QUEUE', request: body, polls: 0 };

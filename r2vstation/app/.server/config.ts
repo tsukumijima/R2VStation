@@ -17,6 +17,9 @@ export const configSchema = z.object({
     higgsfield: z.object({
         apiKey: z.string().default(''), baseUrl: z.string().url('Higgsfield の Base URL が正しくありません。').default('https://api.higgsfield.ai'),
     }).prefault({}),
+    wavespeed: z.object({
+        apiKey: z.string().default(''), baseUrl: z.string().url('WaveSpeedAI の Base URL が正しくありません。').default('https://api.wavespeed.ai/api/v3'),
+    }).prefault({}),
     openai: z.object({
         apiKey: z.string().default(''), baseUrl: z.string().url('OpenAI の Base URL が正しくありません。').default('https://api.openai.com/v1'),
     }).prefault({}),
@@ -47,6 +50,7 @@ export const configPatchSchema = z.object({
     modelark: providerPatchSchema.optional(),
     fal: providerPatchSchema.optional(),
     higgsfield: providerPatchSchema.optional(),
+    wavespeed: providerPatchSchema.optional(),
     openai: providerPatchSchema.optional(),
     google: providerPatchSchema.optional(),
     runway: z.object({
@@ -129,6 +133,10 @@ export async function saveConfigPatch(appRoot: string, dataDirectory: string, pa
                 apiKey: patch.higgsfield?.apiKey !== undefined ? patch.higgsfield.apiKey : existing.higgsfield.apiKey,
                 baseUrl: patch.higgsfield?.baseUrl ?? existing.higgsfield.baseUrl,
             },
+            wavespeed: {
+                apiKey: patch.wavespeed?.apiKey !== undefined ? patch.wavespeed.apiKey : existing.wavespeed.apiKey,
+                baseUrl: patch.wavespeed?.baseUrl ?? existing.wavespeed.baseUrl,
+            },
             openai: {
                 apiKey: patch.openai?.apiKey !== undefined ? patch.openai.apiKey : existing.openai.apiKey,
                 baseUrl: patch.openai?.baseUrl ?? existing.openai.baseUrl,
@@ -179,6 +187,7 @@ export function applyConfigInPlace(current: Config, next: Config): { pendingRest
     Object.assign(current.modelark, next.modelark);
     Object.assign(current.fal, next.fal);
     Object.assign(current.higgsfield, next.higgsfield);
+    Object.assign(current.wavespeed, next.wavespeed);
     Object.assign(current.openai, next.openai);
     Object.assign(current.google, next.google);
     Object.assign(current.budget, next.budget);

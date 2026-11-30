@@ -13,8 +13,8 @@ const { FileSync } = await loader.import('../app/.server/sync.ts', import.meta.u
 const { GenerationRunner } = await loader.import('../app/.server/generation.ts', import.meta.url);
 const { RunwayBrowser, RunwayError } = await loader.import('../app/.server/engines/runway.ts', import.meta.url);
 const { TransientPollError } = await loader.import('../app/.server/engines/adapter.ts', import.meta.url);
-const { FalAdapter, falRequestMaxBytes } = await loader.import('../app/.server/engines/fal.ts', import.meta.url);
-const { prepareReferences, ReferenceDelivery } = await loader.import('../app/.server/engines/references.ts', import.meta.url);
+const { FalAdapter, falRequestMaxBytes } = await loader.import('../app/.server/engines/providers/fal/adapter.ts', import.meta.url);
+const { ReferenceDelivery } = await loader.import('../app/.server/engines/references.ts', import.meta.url);
 const { configSchema } = await loader.import('../app/.server/config.ts', import.meta.url);
 const { generationBudgetEntry, recordBudgetEntries } = await loader.import('../app/.server/budget.ts', import.meta.url);
 const { identify } = await loader.import('../app/.server/fs.ts', import.meta.url);
@@ -25,16 +25,17 @@ const directory = await mkdtemp(path.join(tmpdir(), 'r2vstation-engine-recovery-
 const originalFetch = global.fetch;
 const RealDate = Date;
 const results = [];
-const engine = { engineId: 'fal', model: 'minimax/h3-max/text-to-video', resolution: '768p', ratio: '16:9', duration: 10, generateAudio: true, draft: false };
+const engine = { engineId: 'fal', model: 'minimax/h3-max/reference-to-video', resolution: '768p', ratio: '16:9', duration: 10, generateAudio: true, draft: false };
 const composition = { engine, references: [], prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: 'Sample prompt' }]] }] } };
 
-/** 課金 API への通信を拒否し、為替だけ固定値で返す。
+/** 課金 API への通信を拒否し、為替だけ固定値で返す (2026年10月31日までは予約後の相場の変動を再現する低い値)。
  * @param input 取得先
  * @returns 模擬した為替の応答
  */
 global.fetch = async (input) => {
     assert.equal(String(input), 'https://api.frankfurter.dev/v1/latest?base=USD&symbols=JPY');
-    return Response.json({ date: new Date().toISOString().slice(0, 10), rates: { JPY: 150 } });
+    const date = new Date().toISOString().slice(0, 10);
+    return Response.json({ date, rates: { JPY: date <= '2026-10-31' ? 97.5 : 150 } });
 };
 
 /** 一時作品を作り、監視やエンジンの投入を起動せずに操作層を組み立てる。
@@ -79,7 +80,7 @@ try {
     }
     record('monthly-budget', { completedWithoutActualRetained: 3, actualNotCountedTwice: true });
 
-    // 割引終了をまたいだ予約は更新額で承認し直し、月の上限も更新額で判定する
+    // 相場の更新をまたいだ予約は更新額で承認し直し、月の上限も更新額で判定する
     let now = '2026-10-31T12:00:00+09:00';
     global.Date = class extends RealDate {
         constructor(...args) { super(...(args.length ? args : [now])); }
@@ -250,9 +251,9 @@ try {
         const source = path.join(size.root, name);
         await writeFile(source, ''); await truncate(source, megabytes * 1024 * 1024);
         const ref = { refId: randomUUID(), kind, path: name, identity: await identify(source) };
-        await assert.rejects(prepareReferences(size.config, size.data, [ref], delivery, new AbortController().signal, 'fal'), /参照のファイルが大きすぎます/);
+        await assert.rejects(new FalAdapter({ config: size.config, dataDirectory: size.data }).prepareReferences([ref], { delivery, signal: new AbortController().signal }), /参照のファイルが大きすぎます/);
     }
-    const fal = new FalAdapter({ apiKey: 'mock-only', baseUrl: 'http://127.0.0.1:1' });
+    const fal = new FalAdapter({ config: configSchema.parse({ projectsRoot: size.root, fal: { apiKey: 'mock-only', baseUrl: 'http://127.0.0.1:1' } }), dataDirectory: size.data });
     let submittedTimeout;
     fal.request = async (_suffix, _init, _schema, timeout) => { submittedTimeout = timeout; return { request_id: 'mock' }; };
     await fal.submit({ engine: { ...engine, model: 'minimax/h3/reference-to-video' }, sentPrompt: 'Sample' }, [{ kind: 'image', url: 'data:image/png;base64,' + 'A'.repeat(1024 * 1024) }], undefined, new AbortController().signal);

@@ -10,7 +10,8 @@ import { register } from 'tsx/esm/api';
 
 const loader = register({ namespace: 'runway-image-verification' });
 const { RunwayBrowser } = await loader.import('../app/.server/engines/runway.ts', import.meta.url);
-const { imageModels } = await loader.import('../app/.server/engines/capabilities.ts', import.meta.url);
+const { imageModelSpecs } = await loader.import('../app/.server/engines/providers/shared.ts', import.meta.url);
+const imageModels = Object.fromEntries(Object.entries(imageModelSpecs).map(([model, spec]) => [model, spec.label]));
 const { configSchema } = await loader.import('../app/.server/config.ts', import.meta.url);
 const directory = await mkdtemp(path.join(tmpdir(), 'r2vstation-runway-image-mock-'));
 const browser = await chromium.launch({ channel: 'chrome', headless: true });

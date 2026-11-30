@@ -1,18 +1,20 @@
 import { createWriteStream } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import { z } from 'zod';
 
-import { TransientPollError } from '~/.server/engines/adapter';
-import { capabilities } from '~/.server/engines/capabilities';
-import { estimateCost } from '~/.server/engines/pricing';
-import { formatReference } from '~/.server/engines/prompt';
+import { SubmissionUnknownError, TransientPollError } from '~/.server/engines/adapter';
+import { modelArkModels } from '~/.server/engines/providers/modelark/models';
+import { mapReferences, prepareReferenceImage, probeVideoStreams, readDataUri, referenceCacheDirectory, transcodeReference } from '~/.server/engines/references';
 import { transfer } from '~/.server/transfer';
 
-import type { Config } from '~/.server/config';
 import type { EngineAdapter, PollResult, PreparedReference } from '~/.server/engines/adapter';
-import type { Take } from '~/.server/schema';
+import type { ProviderContext } from '~/.server/engines/providers/types';
+import type { ReferenceDelivery } from '~/.server/engines/references';
+import type { Composition, Take } from '~/.server/schema';
 
 const taskSchema = z.object({
     id: z.string(), status: z.string().optional(),
@@ -20,31 +22,69 @@ const taskSchema = z.object({
     usage: z.object({ completion_tokens: z.number().nonnegative().optional() }).optional(),
     error: z.object({ message: z.string() }).optional(),
 });
-const models = {
-    'seedance-2.5': 'dreamina-seedance-2-5-260628',
-    'seedance-2.5-flash': 'dreamina-seedance-2-5-flash-261115',
-    'seedance-2.0': 'dreamina-seedance-2-0-260128',
-};
-
-/** 受付の有無を確定できず、自動再投入してはいけない通信の失敗。 */
-export class SubmissionUnknownError extends Error {}
 
 /** ModelArk のタスク API を呼ぶ。実行先は設定の baseUrl だけで決まる。 */
 export class ModelArkAdapter implements EngineAdapter {
     readonly id = 'modelark';
-    readonly capabilities = capabilities;
-    /** ModelArk の番号表記は種類名と番号を続ける。
-     * @param kind 参照の種類
-     * @param number 種類ごとの番号
-     * @returns API が使う参照表記
-     */
-    readonly formatReference = (kind: Parameters<typeof formatReference>[0], number: number): string => formatReference(kind, number).replace(' ', '');
-    readonly estimate = estimateCost;
 
     /**
-     * @param config ModelArk の接続設定
+     * @param context 設定とデータの保存先
      */
-    constructor(private readonly config: Config['modelark']) {}
+    constructor(private readonly context: ProviderContext) {}
+
+    /** 画像と音声は data URI にし、参照動画は投入の間だけ開く配信口から公開する。
+     * @param references 固定した参照の並び
+     * @param context この投入が所有する動画の配信口と終了通知
+     * @returns API に送る参照
+     */
+    async prepareReferences(references: Composition['references'], { delivery, signal }: { delivery: ReferenceDelivery; signal: AbortSignal }): Promise<PreparedReference[]> {
+        const videos: string[] = [];
+        const prepared = await mapReferences(this.context.config, this.context.dataDirectory, references, signal, async (reference, { filePath, identity }) => {
+            if (reference.kind === 'image') {
+                // ModelArk の公式仕様に従い、短辺300ピクセル以上・縦横比 0.4〜2.5・各辺6000px以下・画像1枚30MB未満に収める
+                // https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api?redirect=1
+                const image = await prepareReferenceImage(filePath, identity, this.context.dataDirectory, {
+                    cacheTag: 'modelark', maxEdge: 6000, maxBytes: 30 * 1000 * 1000 - 1, minShortEdge: 300, aspectRange: [0.4, 2.5],
+                    sizeError: '参照画像は短辺300ピクセル以上、縦横比 0.4〜2.5 の画像を選んでください。',
+                }, signal);
+                return { kind: 'image', url: await readDataUri(image.filePath, image.contentType) };
+            }
+            if (reference.kind === 'video') {
+                const streams = await probeVideoStreams(filePath, signal);
+                const video = streams.find((stream) => stream.codec_type === 'video');
+                const audio = streams.find((stream) => stream.codec_type === 'audio');
+                const [frames, seconds] = (video?.avg_frame_rate ?? '0/1').split('/').map(Number);
+                const fps = frames / seconds;
+                const width = video?.width ?? 0;
+                const height = video?.height ?? 0;
+                // ModelArk の公開仕様で受理される動画だけを、一時公開の対象にする
+                if (!['.mp4', '.mov'].includes(path.extname(filePath).toLowerCase()) || (await stat(filePath)).size > 200 * 1024 * 1024 ||
+                    !['h264', 'hevc'].includes(video?.codec_name ?? '') || (audio && !['aac', 'mp3'].includes(audio.codec_name ?? '')) ||
+                    !Number.isFinite(fps) || fps < 24 || fps > 60 || Math.min(width, height) < 300 || Math.max(width, height) > 6000 ||
+                    width / height < 0.4 || width / height > 2.5 || width * height < 407696 || width * height > 8295044) {
+                    throw new Error('参照動画を ModelArk 対応の MP4 / MOV にしてください。映像は H.264 / H.265、24〜60fps、短辺300ピクセル以上、200MB以下が必要です。');
+                }
+                videos.push(filePath);
+                return { kind: 'video', url: '' };
+            }
+            // API が対応する音声形式は再エンコードせず、そのまま data URI へ変換する
+            const extension = path.extname(filePath).toLowerCase();
+            if (['.wav', '.mp3'].includes(extension)) {
+                const bytes = await readFile(filePath);
+                if (bytes.length > 15 * 1024 * 1024) throw new Error('参照音声は15MB以下にしてください。');
+                return { kind: 'audio', url: `data:audio/${extension.slice(1)};base64,${bytes.toString('base64')}` };
+            }
+            const destination = path.join(referenceCacheDirectory(this.context.dataDirectory), identity.fingerprint + '-mp3-192k.mp3');
+            await transcodeReference(filePath, destination, ['-vn', '-codec:a', 'libmp3lame', '-b:a', '192k'], signal);
+            return { kind: 'audio', url: await readDataUri(destination, 'audio/mp3') };
+        });
+        if (videos.length > 0) {
+            const urls = await delivery.start(videos, signal);
+            let index = 0;
+            for (const reference of prepared) if (reference.kind === 'video') reference.url = urls[index++];
+        }
+        return prepared;
+    }
 
     /** 入力を API の content 配列へ変えて投入する。
      * @param take 承認済みの固定入力
@@ -55,8 +95,9 @@ export class ModelArkAdapter implements EngineAdapter {
      */
     async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal): Promise<{ engineJobId: string }> {
         if (!take.engine) throw new Error('生成テイクのエンジン設定がありません。');
-        if (!(take.engine.model in models)) throw new Error('ModelArk ではこのモデルを使えません。');
-        const modelId = models[take.engine.model as keyof typeof models];
+        const model = modelArkModels.find((item) => item.id === take.engine!.model);
+        if (!model) throw new Error('ModelArk ではこのモデルを使えません。');
+        const modelId = model.apiModel;
         const content: Record<string, unknown>[] = [{ type: 'text', text: take.sentPrompt ?? '' }];
         for (const reference of references) content.push({ type: `${reference.kind}_url`, [`${reference.kind}_url`]: { url: reference.url }, role: `reference_${reference.kind}` });
         // 本生成では下書きのタスクだけを指定し、変更できない入力項目を再送しない
@@ -102,8 +143,8 @@ export class ModelArkAdapter implements EngineAdapter {
         let response: Response;
         // 受付前の拒否と、受付後に応答だけを失った可能性のある失敗を区別する
         try {
-            response = await fetch(this.config.baseUrl.replace(/\/$/, '') + '/contents/generations/tasks' + suffix, {
-                ...init, headers: { Authorization: `Bearer ${this.config.apiKey}`, 'Content-Type': 'application/json' },
+            response = await fetch(this.context.config.modelark.baseUrl.replace(/\/$/, '') + '/contents/generations/tasks' + suffix, {
+                ...init, headers: { Authorization: `Bearer ${this.context.config.modelark.apiKey}`, 'Content-Type': 'application/json' },
                 signal: AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(30000)]),
             });
         } catch (error) {

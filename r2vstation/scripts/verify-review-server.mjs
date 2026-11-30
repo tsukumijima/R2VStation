@@ -18,7 +18,7 @@ const tsImport = loader.import;
 const { Operations } = await tsImport('../app/.server/operations.ts', import.meta.url);
 const { FileSync } = await tsImport('../app/.server/sync.ts', import.meta.url);
 const { GenerationRunner } = await tsImport('../app/.server/generation.ts', import.meta.url);
-const { ModelArkAdapter } = await tsImport('../app/.server/engines/modelark.ts', import.meta.url);
+const { ModelArkAdapter } = await tsImport('../app/.server/engines/providers/modelark/adapter.ts', import.meta.url);
 const { configSchema } = await tsImport('../app/.server/config.ts', import.meta.url);
 const { identify, serialize } = await tsImport('../app/.server/fs.ts', import.meta.url);
 const { TileGenerator } = await tsImport('../app/.server/tiles/index.ts', import.meta.url);
@@ -116,7 +116,7 @@ try {
         const f = await fixture('tile-failure');
         const entry = await takeEntry(f);
         TileGenerator.generate = async () => { throw new Error('ffprobe unavailable'); };
-        await f.runner.run(entry, new ModelArkAdapter(f.operations.config.modelark));
+        await f.runner.run(entry, new ModelArkAdapter({ config: f.operations.config, dataDirectory: f.operations.dataDirectory }));
         const take = (await sessionJSON(f.sessionPath)).takes[0];
         assert.equal(take.status, 'completed'); assert.ok((await stat(path.join(f.sessionPath, take.file.name))).size > 0); assert.equal(take.tile, undefined);
         TileGenerator.generate = async (_source, destination) => copyFile(path.join(directory, 'mock/sample.mp4'), destination);
@@ -180,12 +180,12 @@ try {
     });
     await check('7: poll 503 keeps tracking/budget, restart resumes same task', async () => {
         const f = await fixture('poll'); const entry = await takeEntry(f, 'queued', '[mock-poll-503]');
-        await f.runner.run(entry, new ModelArkAdapter(f.operations.config.modelark));
+        await f.runner.run(entry, new ModelArkAdapter({ config: f.operations.config, dataDirectory: f.operations.dataDirectory }));
         const take = (await sessionJSON(f.sessionPath)).takes[0]; assert.equal(take.status, 'generating');
         assert.equal((await f.operations.monthlyUsage()).committedJpy, 175);
         await f.runner.close(); const resumed = new GenerationRunner(f.operations, f.data); runners.push(resumed);
         await resumed.start(); clearTimeout(resumed.timer);
-        await resumed.run({ ...entry, take }, new ModelArkAdapter(f.operations.config.modelark));
+        await resumed.run({ ...entry, take }, new ModelArkAdapter({ config: f.operations.config, dataDirectory: f.operations.dataDirectory }));
         assert.equal((await sessionJSON(f.sessionPath)).takes[0].status, 'completed');
     });
     await check('10: version snapshots survive block edits and deletion', async () => {
@@ -235,7 +235,7 @@ try {
     });
     await check('CR: accepted submission with lost response stays uncertain and budgeted', async () => {
         const f = await fixture('submit-drop'); const entry = await takeEntry(f, 'queued', '[mock-submit-drop]');
-        await f.runner.run(entry, new ModelArkAdapter(f.operations.config.modelark));
+        await f.runner.run(entry, new ModelArkAdapter({ config: f.operations.config, dataDirectory: f.operations.dataDirectory }));
         const take = (await sessionJSON(f.sessionPath)).takes[0]; assert.equal(take.status, 'submitting'); assert.equal(take.job.error.step, 'submit-unknown');
         assert.equal((await f.operations.monthlyUsage()).committedJpy, 175);
         await f.runner.dispatch(); await delay(100); assert.equal(f.runner.running.size, 0);
@@ -250,10 +250,10 @@ try {
         global.setTimeout = (callback, milliseconds, ...args) => originalSetTimeout(callback, milliseconds === 30000 ? 100 : milliseconds, ...args);
         const controller = new AbortController(); const watchdog = setTimeout(() => controller.abort(new Error('watchdog')), 500);
         const start = Date.now();
-        try { await assert.rejects(() => new ModelArkAdapter({}).download(modelarkURL + '/stalled.mp4', path.join(directory, 'stalled.mp4'), controller.signal)); assert.ok(Date.now() - start < 350); }
+        try { await assert.rejects(() => new ModelArkAdapter({ config: {}, dataDirectory: directory }).download(modelarkURL + '/stalled.mp4', path.join(directory, 'stalled.mp4'), controller.signal)); assert.ok(Date.now() - start < 350); }
         finally { clearTimeout(watchdog); }
         const f = await fixture('download-stall'); const entry = await takeEntry(f, 'queued', '[mock-download-stall]');
-        const adapter = new ModelArkAdapter(f.operations.config.modelark);
+        const adapter = new ModelArkAdapter({ config: f.operations.config, dataDirectory: f.operations.dataDirectory });
         // 生成完了後に結果の受信を停止させ、テイクにダウンロードの失敗が記録されることを確認する
         const submitted = await adapter.submit(entry.take, [], undefined, new AbortController().signal); await delay(60);
         await f.operations.changeSession(f.project.id, f.session.id, session => { session.takes[0].status = 'generating'; session.takes[0].job = submitted; });

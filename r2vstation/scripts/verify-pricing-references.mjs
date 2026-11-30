@@ -12,8 +12,9 @@ import sharp from 'sharp';
 import { register } from 'tsx/esm/api';
 
 const loader = register({ namespace: 'pricing-references' });
-const { estimateCost, falVideoReferenceTokens } = await loader.import('../app/.server/engines/pricing.ts', import.meta.url);
-const { prepareReferences, ReferenceDelivery, referenceMediaInfo } = await loader.import('../app/.server/engines/references.ts', import.meta.url);
+const { estimateCost: estimate } = await loader.import('../app/.server/engines/pricing.ts', import.meta.url);
+const { falVideoReferenceTokens } = await loader.import('../app/.server/engines/providers/fal/models.ts', import.meta.url);
+const { ReferenceDelivery, referenceMediaInfo } = await loader.import('../app/.server/engines/references.ts', import.meta.url);
 const { Operations } = await loader.import('../app/.server/operations.ts', import.meta.url);
 const { GenerationRunner } = await loader.import('../app/.server/generation.ts', import.meta.url);
 const { TransientPollError } = await loader.import('../app/.server/engines/adapter.ts', import.meta.url);
@@ -29,6 +30,15 @@ const dataDirectory = path.join(directory, 'data');
 const fx = { rate: 150, date: dayjs().format('YYYY-MM-DD'), source: 'cache' };
 const engine = { engineId: 'modelark', model: 'seedance-2.5', resolution: '480p', ratio: '16:9', duration: 5, generateAudio: true, draft: false };
 const results = [];
+
+/** 出力設定と参照の集計から見積もる。
+ * @param settings 出力設定
+ * @param referenceVideoSeconds 参照動画の合計秒数
+ * @param imageCount 参照画像の枚数
+ * @param rate 相場
+ * @returns 見積もり
+ */
+const estimateCost = (settings, referenceVideoSeconds, imageCount, rate) => estimate({ engine: settings, referenceVideoSeconds, imageCount, referenceTokens: 0, promptCharacters: 0 }, rate);
 
 // 出典: ModelArk の最低トークン数の表。期待値は公式表から転記し、実装の式とは独立させる
 const minimums = [
@@ -88,6 +98,12 @@ try {
     const session = await operations.createSession(project.id, 'Pricing');
     const referenceDirectory = path.join(projectsRoot, project.path, '02_Reference/Other');
     const signal = new AbortController().signal;
+    /** 送信先のアダプタで参照を送信用に変換する。
+     * @param engineID 送信先
+     * @param items 固定した参照
+     * @returns 送信用の参照
+     */
+    const prepareReferences = (engineID, items) => operations.adapters.find((adapter) => adapter.id === engineID).prepareReferences(items, { delivery: new ReferenceDelivery('unused'), signal });
     // 本生成は下書きに記録された元入力の尺を使い、最低量の補正は本生成の出力寸法で計算する
     const draftID = randomUUID();
     const draftComposition = { engine: { ...engine, draft: true }, references: [], prompt: { segments: [] } };
@@ -115,7 +131,7 @@ try {
         references.push({ refId: randomUUID(), kind: 'image', path: path.relative(projectsRoot, filePath), identity: await identify(filePath) });
     }
     for (const engineID of ['modelark', 'fal']) {
-        const prepared = await prepareReferences(config, dataDirectory, references, new ReferenceDelivery('unused'), signal, engineID);
+        const prepared = await prepareReferences(engineID, references);
         const adapter = operations.adapters.find((adapter) => adapter.id === engineID);
         const settings = engineID === 'modelark' ? engine : { ...engine, engineId: 'fal', model: 'minimax/h3-max/reference-to-video' };
         await adapter.submit({ engine: settings, sentPrompt: 'Sample landscape' }, prepared, undefined, signal);
@@ -147,7 +163,7 @@ try {
             const take = await operations.generate(project.id, session.id, { composition, approvedEstimateJpy: quote.cost.estimatedJpy });
             const adapter = operations.adapters.find((item) => item.id === engineID);
             await runner.run({ projectID: project.id, sessionID: session.id, take }, {
-                id: engineID, submit: adapter.submit.bind(adapter), poll: async () => { throw new TransientPollError('Mock polling paused'); },
+                id: engineID, prepareReferences: adapter.prepareReferences.bind(adapter), submit: adapter.submit.bind(adapter), poll: async () => { throw new TransientPollError('Mock polling paused'); },
             });
             const body = received.at(-1).body;
             const url = engineID === 'modelark' ? body.content.find((item) => item.type === 'image_url').image_url.url : body.reference_image_urls[0];
@@ -163,7 +179,7 @@ try {
     await sharp({ create: { width: 6400, height: 3200, channels: 3, background: '#356ca1' } }).png().toFile(largePath);
     const largeReference = { refId: randomUUID(), kind: 'image', path: path.relative(projectsRoot, largePath), identity: await identify(largePath) };
     for (const [engineID, expectedWidth] of [['modelark', 6000], ['fal', 6400]]) {
-        const [prepared] = await prepareReferences(config, dataDirectory, [largeReference], new ReferenceDelivery('unused'), signal, engineID);
+        const [prepared] = await prepareReferences(engineID, [largeReference]);
         const metadata = await sharp(Buffer.from(prepared.url.split(',')[1], 'base64')).metadata();
         assert.deepEqual([metadata.width, metadata.height], [expectedWidth, expectedWidth / 2]);
         results.push({ check: 'maximum-image-size', engineID, expectedWidth, actualWidth: metadata.width });
@@ -173,7 +189,7 @@ try {
     await sharp(randomBytes(3000 * 3000 * 4), { raw: { width: 3000, height: 3000, channels: 4 } }).png().toFile(noisyPath);
     const noisyReference = { refId: randomUUID(), kind: 'image', path: path.relative(projectsRoot, noisyPath), identity: await identify(noisyPath) };
     assert.ok(noisyReference.identity.size >= 30_000_000);
-    const [noisyPrepared] = await prepareReferences(config, dataDirectory, [noisyReference], new ReferenceDelivery('unused'), signal);
+    const [noisyPrepared] = await prepareReferences('modelark', [noisyReference]);
     const noisyBytes = Buffer.from(noisyPrepared.url.split(',')[1], 'base64');
     const noisyMetadata = await sharp(noisyBytes).metadata();
     assert.ok(noisyBytes.length < 30_000_000);

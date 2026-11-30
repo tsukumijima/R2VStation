@@ -3,7 +3,6 @@ import { cp, mkdir, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import dayjs from 'dayjs';
-import sharp from 'sharp';
 import { z } from 'zod';
 
 import { evaluateAutoPolicy } from '~/.server/auto-policy';
@@ -11,12 +10,9 @@ import { generationBudgetEntry, readBudgetLedger, recordBudgetEntries } from '~/
 import { listProjects, listSessions, projectFolders, projectSubfolders, type ProjectEntry, type SessionEntry } from '~/.server/catalog';
 import { applyConfigInPlace, listPendingRestartFields, readRawConfig, resolveConfigPaths, saveConfigPatch, type Config } from '~/.server/config';
 import { capabilities, engineCapabilities, isImageEngine } from '~/.server/engines/capabilities';
-import { FalAdapter } from '~/.server/engines/fal';
-import { HiggsfieldAdapter } from '~/.server/engines/higgsfield';
-import { ImageAPIAdapter } from '~/.server/engines/image-api';
-import { ModelArkAdapter } from '~/.server/engines/modelark';
-import { estimateCost, falVideoReferenceTokens, readExchangeRate } from '~/.server/engines/pricing';
+import { estimateCost, readExchangeRate } from '~/.server/engines/pricing';
 import { countPromptCharacters, expandPrompt, parsePromptText } from '~/.server/engines/prompt';
+import { createAdapters, findProvider, providers, referenceFormatter, resolveModel } from '~/.server/engines/providers';
 import { locateReference, referenceDuration, referenceMediaInfo, type ReferenceSearch } from '~/.server/engines/references';
 import { audioExtensions, fileConcurrency, identify, imageExtensions, mapConcurrent, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
 import { Materials } from '~/.server/materials';
@@ -28,6 +24,7 @@ import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSc
 import { VConStudio } from '~/.server/vcon';
 
 import type { EngineAdapter } from '~/.server/engines/adapter';
+import type { ReferenceProbe } from '~/.server/engines/providers/types';
 
 export type SessionView = Omit<Session, 'takes'> & {
     path: string;
@@ -62,7 +59,7 @@ export class Operations {
         this.media = new MediaAccess(config.projectsRoot);
         this.materials = new Materials(config, sync, this.media, dataDirectory);
         this.vcon = new VConStudio(this);
-        this.adapters = [new ModelArkAdapter(config.modelark), new FalAdapter(config.fal), new HiggsfieldAdapter(config.higgsfield, dataDirectory), new ImageAPIAdapter('openai', config, dataDirectory), new ImageAPIAdapter('google', config, dataDirectory)];
+        this.adapters = createAdapters({ config, dataDirectory });
     }
 
     /** 設定画面で編集する設定内容を読み出す。
@@ -224,7 +221,8 @@ export class Operations {
         if (draftTakeID) {
             sourceDraft = this.selectTakes(session, [draftTakeID])[0];
             if (!sourceDraft.engine?.draft || sourceDraft.status !== 'completed' || !sourceDraft.job?.engineJobId) throw new Error('完了した下書きのテイクを選んでください。');
-            if (sourceDraft.engine.engineId === 'modelark' && dayjs().diff(dayjs(sourceDraft.job.submittedAt), 'day') >= 7) throw new Error('下書きの有効期限7日を過ぎています。下書きを作り直してください。');
+            const retentionDays = resolveModel(sourceDraft.engine).model.draftRetentionDays;
+            if (retentionDays !== undefined && dayjs().diff(dayjs(sourceDraft.job.submittedAt), 'day') >= retentionDays) throw new Error(`下書きの有効期限${retentionDays}日を過ぎています。下書きを作り直してください。`);
             const version = session.versions.find((item) => item.version === sourceDraft!.version);
             if (!version) throw new Error('下書きの版が見つかりません。');
             input = structuredClone(version.composition);
@@ -232,6 +230,7 @@ export class Operations {
             input.references = sourceDraft.sentReferences ?? input.references;
         }
         const ability = this.engineAbility(input.engine);
+        const { provider, model } = resolveModel(input.engine);
         if (ability.kind === 'image') {
             if (input.references.some((reference) => reference.kind !== 'image') || input.engine.generateAudio) throw new Error('画像のセッションで使える参照は画像だけです。');
             // テイクには実際に使う枚数と品質を固定し、品質指定のないモデルはその項目を外す
@@ -244,11 +243,11 @@ export class Operations {
         const counts = { image: 0, video: 0, audio: 0 };
         let videoSeconds = sourceDraft?.cost?.referenceVideoSeconds ?? 0;
         let audioSeconds = 0;
-        let falReferenceTokens = 0;
+        const probes: ReferenceProbe[] = [];
         const referenceIDs = new Set<string>();
         // Runway の次の投入では同じファイル ID の最新版を固定し、承認後のアップロードはその指紋を照合する
         // 投入に使う見積もりは、改名先の候補もそのたびに調べ直した索引で照合する
-        const referenceSearch: ReferenceSearch = { ...(options.shouldReuseReferenceIndex === true ? this.sync.referenceSearch() : { paths: new Map() }), canRefreshContent: input.engine.engineId.startsWith('runway-') };
+        const referenceSearch: ReferenceSearch = { ...(options.shouldReuseReferenceIndex === true ? this.sync.referenceSearch() : { paths: new Map() }), canRefreshContent: provider.usesLatestReferenceContent === true };
         const limits = ability.referenceLimits;
         // 参照動画・音声の1件ごとの上限はモデルごとの合計上限 (15秒 / MAGI-2 は30秒) に合わせる
         const maxSingleVideoSec = limits.videoTotalSec > 0 ? limits.videoTotalSec : 15;
@@ -261,45 +260,33 @@ export class Operations {
             if (sourceDraft) continue;
             const located = await locateReference(this.config.projectsRoot, reference, referenceSearch);
             Object.assign(reference, located.reference);
-            // H3 Max R2V は出力とは別に参照も課金されるため、公開された縦横比別の表で概算する
-            // https://fal.ai/models/minimax/h3-max/reference-to-video#pricing
-            if (input.engine.model === 'minimax/h3-max/reference-to-video' && reference.kind === 'image') {
-                const metadata = await sharp(located.filePath).metadata();
-                if (!metadata.width || !metadata.height) throw new Error('参照画像の大きさを読み取れません。別の画像を選んでください。');
-                const aspect = Math.max(metadata.width, metadata.height) / Math.min(metadata.width, metadata.height);
-                if (aspect > 2.5) throw new Error('H3 Max の参照画像は縦横比 2:5〜5:2 にしてください。');
-                falReferenceTokens += aspect <= 1 ? 1024 : aspect <= 4 / 3 ? 1376 : aspect <= 16 / 9 ? 1824 : 2560;
-            }
-            if (reference.kind !== 'image') {
+            if (reference.kind === 'image') probes.push({ kind: 'image', filePath: located.filePath });
+            else {
                 const media = await this.media.read(located.filePath, () => referenceMediaInfo(located.filePath, path.join(this.dataDirectory, 'cache/durations')));
                 const duration = media.duration;
                 const maxSingleSec = reference.kind === 'video' ? maxSingleVideoSec : maxSingleAudioSec;
                 if (duration < 2 || duration > maxSingleSec) throw new Error(`参照動画・音声は1件2〜${maxSingleSec}秒にしてください。`);
                 if (reference.kind === 'video') videoSeconds += duration;
                 else audioSeconds += duration;
-                if (input.engine.model === 'minimax/h3-max/reference-to-video') {
-                    // 動画は出力の尺までの実フレーム数を数え、16:9の公式例から補間する
-                    if (reference.kind === 'video') {
-                        if (!media.frameRate) throw new Error('参照動画のフレームレートを読み取れません。別の動画を選んでください。');
-                        falReferenceTokens += falVideoReferenceTokens(Math.min(duration, input.engine.duration) * media.frameRate, input.engine.resolution);
-                    } else falReferenceTokens += duration * 80;
-                }
+                probes.push({ kind: reference.kind, filePath: located.filePath, duration, frameRate: media.frameRate });
             }
         }
         if (counts.image > limits.image || counts.video > limits.video || counts.audio > limits.audio || input.references.length > limits.total || videoSeconds > limits.videoTotalSec || audioSeconds > limits.audioTotalSec) throw new Error(`参照は画像${limits.image}枚・動画${limits.video}本・音声${limits.audio}本・合計${limits.total}件まで、動画と音声はそれぞれ合計${limits.videoTotalSec}秒・${limits.audioTotalSec}秒までです。`);
-        if (input.engine.model === 'minimax/h3-max-turbo/image-to-video' && counts.image !== 1) throw new Error('I2V は参照画像を1枚選んでください。');
-        if (input.engine.model === 'sand/magi-2/image-to-video' && (counts.image < 1 || counts.image > 2)) throw new Error('MAGI-2 I2V は開始フレーム用の参照画像を1枚選んでください (2枚目は終了フレームとして使われます)。');
-        if (input.engine.model === 'sand/magi-2/reference-to-video' && input.references.length === 0) throw new Error('MAGI-2 R2V は参照を1件以上選んでください。参照なしで生成する場合は T2V を選んでください。');
-        if (input.engine.engineId !== 'fal' && input.engine.engineId !== 'higgsfield' && counts.audio > 0 && counts.image + counts.video === 0) throw new Error('音声の参照には画像か動画も追加してください。');
-        const format = this.adapters.find((adapter) => adapter.id === input.engine.engineId)?.formatReference;
+        // 参照とプロンプトの必須条件は、モデルが宣言した能力で判定する
+        if (ability.requiresReference && input.references.length === 0) throw new Error(`${ability.modelLabel} は参照を1件以上選んでください。`);
+        if (!ability.allowsAudioOnlyReferences && counts.audio > 0 && counts.image + counts.video === 0) throw new Error('音声の参照には画像か動画も追加してください。');
+        // 参照の形式の検証と課金上の参照トークンの計算はモデルが受け持つ (本生成は下書きの見積もりを引き継ぐ)
+        const { referenceTokens } = !sourceDraft && model.inspectReferences ? await model.inspectReferences(probes, input.engine) : { referenceTokens: 0 };
+        const format = referenceFormatter(input.engine.engineId);
         const blocks = sourceDraft ? session.versions.find((item) => item.version === sourceDraft!.version)?.blocks ?? [] :
             (await this.listBlocks()).filter((block) => input.prompt.segments.some((segment) => segment.type === 'block' && segment.blockId === block.id)).map((block) => blockSchema.parse(block));
         const sentPrompt = sourceDraft?.sentPrompt ?? expandPrompt(input, blocks, format);
         const characterCount = countPromptCharacters(sentPrompt);
-        if ((input.engine.engineId === 'fal' || input.engine.model === 'sand/magi-2/text-to-video') && characterCount === 0) throw new Error('プロンプトを入力してください。');
+        // 本生成は下書きで送った全文をそのまま使うため、提供元の API が求めるプロンプトの必須条件は新しい入力にだけ掛ける
+        if (!sourceDraft && ability.requiresPrompt && characterCount === 0) throw new Error('プロンプトを入力してください。');
         if (ability.promptMaxChars !== null && characterCount > ability.promptMaxChars) throw new Error(`プロンプトは展開後${ability.promptMaxChars}文字以内にしてください。現在は${characterCount}文字です。`);
         const fx = await readExchangeRate(this.dataDirectory, this.config.budget.defaultUsdJpy);
-        return { composition: input, blocks, sentPrompt, characterCount, capabilities: ability, cost: estimateCost(input.engine, videoSeconds, counts.image, fx, ability.kind === 'image' ? Math.ceil(characterCount / 3) : falReferenceTokens) };
+        return { composition: input, blocks, sentPrompt, characterCount, capabilities: ability, cost: estimateCost({ engine: input.engine, referenceVideoSeconds: videoSeconds, imageCount: counts.image, referenceTokens, promptCharacters: characterCount }, fx) };
     }
 
     /** エンジン・モデル・解像度・縦横比・尺・枚数・品質・下書き・音声の組み合わせが能力表で選べるか検証する。
@@ -359,9 +346,9 @@ export class Operations {
      */
     async updateSessionAutoPolicy(projectID: string, sessionID: string, policy: AutoPolicy | null): Promise<SessionView> {
         const valid = autoPolicySchema.nullable().parse(policy);
-        // 提供元のキーは能力表にあるエンジン ID に限り、打ち間違いで枠が効かない状態を防ぐ
-        const engineIds = new Set(engineCapabilities.map((ability) => ability.engineId));
-        const unknown = Object.keys(valid?.providers ?? {}).filter((engineId) => !engineIds.has(engineId as never));
+        // 提供元のキーは登録済みのエンジン ID に限り、打ち間違いで枠が効かない状態を防ぐ
+        const engineIds = new Set(providers.map((provider) => provider.id));
+        const unknown = Object.keys(valid?.providers ?? {}).filter((engineId) => !engineIds.has(engineId));
         if (unknown.length) throw new Error(`自律生成の提供元 ${unknown.join('・')} はありません。${[...engineIds].join('・')} から選んでください。`);
         return this.changeSession(projectID, sessionID, (session) => {
             if (valid) session.autoPolicy = valid;
@@ -536,7 +523,7 @@ export class Operations {
     generationCapabilities(kind?: Session['kind']) {
         return engineCapabilities.filter((ability) => !kind || ability.kind === kind).map((ability) => {
             const isConnected = this.adapters.some((adapter) => adapter.id === ability.engineId);
-            return { ...ability, isConnected, unavailableReason: isConnected ? undefined : 'Runway の自動操作はまだつながっていないため、投入できません。' };
+            return { ...ability, isConnected, unavailableReason: isConnected ? undefined : findProvider(ability.engineId)?.unavailableReason ?? `${ability.engineLabel} はまだつながっていないため、投入できません。` };
         });
     }
 
@@ -1424,7 +1411,7 @@ export class Operations {
         // ファイルの改名・移動・内容の変更を、生成時と同じ身元の判定で調べる
         for (const reference of entry.data.draft.references) {
             try {
-                const located = await locateReference(this.config.projectsRoot, reference, { ...referenceSearch, canRefreshContent: entry.data.draft.engine.engineId.startsWith('runway-') });
+                const located = await locateReference(this.config.projectsRoot, reference, { ...referenceSearch, canRefreshContent: findProvider(entry.data.draft.engine.engineId)?.usesLatestReferenceContent === true });
                 referenceAvailability.push({ refId: reference.refId, isMissing: false, path: located.reference.path });
             } catch (error) {
                 referenceAvailability.push({ refId: reference.refId, isMissing: true, error: error instanceof Error ? error.message : String(error) });
@@ -1450,7 +1437,7 @@ export class Operations {
         const paths: (string | null)[] = [];
         for (const reference of take.sentReferences ?? []) {
             try {
-                const located = await locateReference(this.config.projectsRoot, reference, { ...referenceSearch, canRefreshContent: take.engine?.engineId.startsWith('runway-') ?? false });
+                const located = await locateReference(this.config.projectsRoot, reference, { ...referenceSearch, canRefreshContent: take.engine !== undefined && findProvider(take.engine.engineId)?.usesLatestReferenceContent === true });
                 paths.push(located.reference.path);
             } catch {
                 paths.push(null);

@@ -6,17 +6,16 @@ import { pipeline } from 'node:stream/promises';
 
 import { z } from 'zod';
 
-import { TransientPollError } from '~/.server/engines/adapter';
-import { capabilities } from '~/.server/engines/capabilities';
-import { SubmissionUnknownError } from '~/.server/engines/modelark';
-import { estimateCost } from '~/.server/engines/pricing';
-import { formatReference } from '~/.server/engines/prompt';
+import { SubmissionUnknownError, TransientPollError } from '~/.server/engines/adapter';
+import { higgsfieldModels } from '~/.server/engines/providers/higgsfield/models';
+import { mapReferences, mp4TranscodeArgs, prepareReferenceImage, referenceCacheDirectory, transcodeReference, wavTranscodeArgs } from '~/.server/engines/references';
 import { readJSON, serialize, writeJSON } from '~/.server/fs';
 import { transfer } from '~/.server/transfer';
 
-import type { Config } from '~/.server/config';
 import type { EngineAdapter, PollResult, PreparedReference } from '~/.server/engines/adapter';
-import type { Take } from '~/.server/schema';
+import type { ProviderContext } from '~/.server/engines/providers/types';
+import type { ReferenceDelivery } from '~/.server/engines/references';
+import type { Composition, Take } from '~/.server/schema';
 
 const uploadUrlSchema = z.object({
     public_url: z.string().url(),
@@ -40,20 +39,45 @@ const pendingSubmissionSchema = z.object({
     body: z.record(z.string(), z.unknown()),
 });
 
-/** Higgsfield API を呼ぶ (MAGI-2 の R2V・I2V・T2V に対応)。接続先は設定の baseUrl で決まる。 */
+/** Higgsfield API を呼ぶ (MAGI-2 R2V)。接続先は設定の baseUrl で決まる。 */
 export class HiggsfieldAdapter implements EngineAdapter {
     readonly id = 'higgsfield';
-    readonly capabilities = capabilities;
-    readonly estimate = estimateCost;
-    readonly formatReference = formatReference;
     private readonly jobsDirectory: string;
 
     /**
-     * @param config Higgsfield の接続設定 (設定画面からの変更がインプレースで反映される)
-     * @param dataDirectory 受付不明時の再照合用ジョブファイルを置く保存先
+     * @param context 設定 (設定画面からの変更がインプレースで反映される) と、受付不明時の再照合用ジョブファイルを置く保存先
      */
-    constructor(private readonly config: Config['higgsfield'], dataDirectory = path.resolve('data')) {
-        this.jobsDirectory = path.join(dataDirectory, 'higgsfield', 'jobs');
+    constructor(private readonly context: ProviderContext) {
+        this.jobsDirectory = path.join(context.dataDirectory, 'higgsfield', 'jobs');
+    }
+
+    /** 設定画面からの変更を反映した接続設定 */
+    private get config() { return this.context.config.higgsfield; }
+
+    /** 参照を公式の presigned URL 対応形式 (画像・video/mp4・audio/wav) へ整えて一時アップロードする。
+     * https://docs.higgsfield.ai/docs/concepts/file-uploads
+     * @param references 固定した参照の並び
+     * @param context 終了通知 (Higgsfield は配信口を使わない)
+     * @returns API に送る公開 HTTPS URL の参照
+     */
+    async prepareReferences(references: Composition['references'], { signal }: { delivery: ReferenceDelivery; signal: AbortSignal }): Promise<PreparedReference[]> {
+        const directory = referenceCacheDirectory(this.context.dataDirectory);
+        return mapReferences(this.context.config, this.context.dataDirectory, references, signal, async (reference, { filePath, identity }) => {
+            // 画像は1枚30MB未満の公開 HTTPS URL を受け付ける
+            if (reference.kind === 'image') {
+                const image = await prepareReferenceImage(filePath, identity, this.context.dataDirectory, { cacheTag: 'higgsfield', maxEdge: Infinity, maxBytes: 30 * 1000 * 1000 - 1 }, signal);
+                return { kind: 'image', url: await this.uploadFile(image.filePath, image.contentType, signal) };
+            }
+            const extension = path.extname(filePath).toLowerCase();
+            if (reference.kind === 'video') {
+                const sendPath = extension === '.mp4' ? filePath : await transcodeReference(filePath, path.join(directory, `${identity.fingerprint}-higgsfield.mp4`), mp4TranscodeArgs, signal);
+                if ((await stat(sendPath)).size > 200 * 1024 * 1024) throw new Error('参照動画は200MB以下にしてください。');
+                return { kind: 'video', url: await this.uploadFile(sendPath, 'video/mp4', signal) };
+            }
+            const sendPath = extension === '.wav' ? filePath : await transcodeReference(filePath, path.join(directory, `${identity.fingerprint}-higgsfield.wav`), wavTranscodeArgs, signal);
+            if ((await stat(sendPath)).size > 15 * 1024 * 1024) throw new Error('参照音声は15MB以下にしてください。');
+            return { kind: 'audio', url: await this.uploadFile(sendPath, 'audio/wav', signal) };
+        });
     }
 
     /** ローカルの参照ファイルを presigned URL 経由でストリームアップロードし、公開 HTTPS URL を返す。
@@ -108,42 +132,17 @@ export class HiggsfieldAdapter implements EngineAdapter {
         this.assertApiKey();
         const engine = take.engine;
         if (!engine || engine.engineId !== this.id) throw new Error('Higgsfield のエンジン設定がありません。');
-        const ability = capabilities(engine);
+        const model = higgsfieldModels.find((item) => item.id === engine.model);
+        if (!model) throw new Error('Higgsfield ではこのモデルを使えません。');
         if (engine.draft || draftTaskID) throw new Error('Higgsfield (MAGI-2) は下書きの生成に対応していません。');
-        const isText = engine.model === 'sand/magi-2/text-to-video';
-        const isImage = engine.model === 'sand/magi-2/image-to-video';
-        const isReference = engine.model === 'sand/magi-2/reference-to-video';
-        const images = references.filter((reference) => reference.kind === 'image').map((reference) => reference.url);
-        const videos = references.filter((reference) => reference.kind === 'video').map((reference) => reference.url);
-        const audios = references.filter((reference) => reference.kind === 'audio').map((reference) => reference.url);
-        if (references.length > ability.referenceLimits.total || images.length > ability.referenceLimits.image || videos.length > ability.referenceLimits.video || audios.length > ability.referenceLimits.audio) {
+        const limits = model.capabilities.referenceLimits;
+        const counts = { image: 0, video: 0, audio: 0 };
+        for (const reference of references) counts[reference.kind]++;
+        if (references.length > limits.total || counts.image > limits.image || counts.video > limits.video || counts.audio > limits.audio) {
             throw new Error('このモデルの参照の上限を超えています。参照を減らしてください。');
         }
-        if (isImage && (images.length < 1 || images.length > 2 || videos.length > 0 || audios.length > 0)) {
-            throw new Error('MAGI-2 I2V は開始フレーム用の参照画像を1枚選んでください (2枚目は終了フレームとして使われます)。');
-        }
-        if (isReference && references.length === 0) {
-            throw new Error('MAGI-2 R2V は参照を1件以上選んでください。参照なしで生成する場合は T2V を選んでください。');
-        }
-        const prompt = (take.sentPrompt ?? '').trim();
-        if (isText && prompt.length === 0) throw new Error('MAGI-2 T2V ではプロンプトを入力してください。');
-        // 公式 JSON スキーマは additionalProperties: false のため、該当モードの必須・有効な項目だけを送る
-        const body: Record<string, unknown> = {
-            duration: engine.duration,
-            resolution: engine.resolution,
-            aspect_ratio: engine.ratio,
-            generate_audio: engine.generateAudio,
-        };
-        // prompt は minLength: 1 かつ空白のみ不可のため、空文字ならキーごと省く
-        if (prompt.length > 0) body.prompt = take.sentPrompt;
-        if (isImage) {
-            body.image_url = images[0];
-            if (images[1]) body.end_image_url = images[1];
-        } else if (isReference) {
-            if (images.length > 0) body.image_urls = images;
-            if (videos.length > 0) body.video_urls = videos;
-            if (audios.length > 0) body.audio_urls = audios;
-        }
+        if (model.capabilities.requiresReference && references.length === 0) throw new Error(`${model.label} は参照を1件以上選んでください。`);
+        const body = model.buildRequest(engine, take.sentPrompt ?? '', references);
         const endpoint = '/' + engine.model;
         const jobPath = this.jobFilePath(take.id);
         await serialize(jobPath, async () => {

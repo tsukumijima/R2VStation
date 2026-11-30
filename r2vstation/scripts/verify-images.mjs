@@ -19,8 +19,11 @@ const { Operations } = await loader.import('../app/.server/operations.ts', impor
 const { FileSync } = await loader.import('../app/.server/sync.ts', import.meta.url);
 const { GenerationRunner } = await loader.import('../app/.server/generation.ts', import.meta.url);
 const { sessionSchema } = await loader.import('../app/.server/schema.ts', import.meta.url);
-const { imageDimensions } = await loader.import('../app/.server/engines/pricing.ts', import.meta.url);
-const { capabilities, imageModels, selectNextTakes } = await loader.import('../app/.server/engines/capabilities.ts', import.meta.url);
+const { imageDimensions } = await loader.import('../app/.server/engines/providers/openai/models.ts', import.meta.url);
+const { capabilities } = await loader.import('../app/.server/engines/capabilities.ts', import.meta.url);
+const { selectNextTakes } = await loader.import('../app/.server/engines/providers/runway/queue.ts', import.meta.url);
+const { imageModelSpecs } = await loader.import('../app/.server/engines/providers/shared.ts', import.meta.url);
+const imageModels = Object.fromEntries(Object.entries(imageModelSpecs).map(([model, spec]) => [model, spec.label]));
 const { formatReference } = await loader.import('../app/.server/engines/prompt.ts', import.meta.url);
 const { estimateCost } = await loader.import('../app/.server/engines/pricing.ts', import.meta.url);
 const { sessionLoader, operationsAction, approvalsLoader } = await loader.import('../app/.server/route-handlers.ts', import.meta.url);

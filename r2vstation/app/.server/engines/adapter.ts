@@ -1,6 +1,4 @@
-import type { capabilities, EngineSettings } from '~/.server/engines/capabilities';
-import type { estimateCost } from '~/.server/engines/pricing';
-import type { formatReference } from '~/.server/engines/prompt';
+import type { ReferenceDelivery } from '~/.server/engines/references';
 import type { Composition, Take } from '~/.server/schema';
 
 export type PreparedReference = { kind: Composition['references'][number]['kind']; url: string };
@@ -25,12 +23,21 @@ export class TransientPollError extends Error {
     }
 }
 
+/** 受付の有無を確定できず、自動再投入してはいけない通信の失敗。 */
+export class SubmissionUnknownError extends Error {}
+
 /** 投入と結果の取得を、画面や常駐処理から独立させるアダプタ。 */
 export interface EngineAdapter {
-    id: EngineSettings['engineId'];
-    capabilities: typeof capabilities;
-    formatReference: typeof formatReference;
-    estimate: typeof estimateCost;
+    id: string;
+    /** 投入の応答までが生成時間になる同期型の API か (画像 API)。投入前に開始時刻を記録する */
+    readonly isSynchronous?: boolean;
+    /**
+     * 固定した参照を、送信先が受け付ける data URI や公開 URL にする (ブラウザから元ファイルを渡す Runway などは省略する)
+     * @param references 固定した参照の並び
+     * @param context この投入が所有する動画の配信口と終了通知
+     * @returns API に送る参照
+     */
+    prepareReferences?(references: Composition['references'], context: { delivery: ReferenceDelivery; signal: AbortSignal }): Promise<PreparedReference[]>;
     submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, project?: GenerationProject): Promise<{ engineJobId: string }>;
     poll(engineJobId: string, signal: AbortSignal): Promise<PollResult>;
     download(url: string, destination: string, signal: AbortSignal): Promise<void>;

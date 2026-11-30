@@ -10,7 +10,6 @@ import mime from 'mime-types';
 import sharp from 'sharp';
 import { z } from 'zod';
 
-import { falRequestMaxBytes } from '~/.server/engines/fal';
 import { identify, readJSON, resolveInside, sameFile, serialize, walk, writeJSON } from '~/.server/fs';
 
 import type { Server } from 'node:http';
@@ -274,198 +273,156 @@ export class ReferenceDelivery {
     }
 }
 
-/** 元の参照を変更せず、送信先が受け付ける data URI または公開 URL にする。
- * @param config ファイルとトンネルの設定
- * @param dataDirectory 派生画像と音声の保存先
- * @param references 固定した参照の並び
- * @param delivery この投入が所有する動画の配信口
+/** 送信用に変換した参照のキャッシュの置き場 (既存のキャッシュを使い続けるため、フォルダ名は変えない)。
+ * @param dataDirectory 設定とキャッシュの保存先
+ * @returns キャッシュのフォルダ
+ */
+export function referenceCacheDirectory(dataDirectory: string): string {
+    return path.join(dataDirectory, 'cache/modelark');
+}
+
+/** 送信先ごとの画像の制約 */
+export type ReferenceImageRules = {
+    /** キャッシュのファイル名に入れる送信先の名前 (変換条件が違う送信先でキャッシュを共有しない) */
+    cacheTag: string;
+    /** 長辺の上限 (上限がない送信先は Infinity) */
+    maxEdge: number;
+    /** エンコード後の容量の上限 */
+    maxBytes: number;
+    /** 縮小後も保つ短辺の下限 */
+    minShortEdge?: number;
+    /** 受け付ける縦横比 (幅 / 高さ) の範囲 */
+    aspectRange?: [number, number];
+    /** 短辺や縦横比が範囲外のときに出す理由 */
+    sizeError?: string;
+};
+
+/** 画像を送信先の上限に収まる PNG (透過あり) か JPEG にし、変換結果をキャッシュする。
+ * 料金は画像の大きさで変わらないので、上限を超える画像だけを縮小し、それ以外は元の画質のまま送る。
+ * @param filePath 元の画像
+ * @param identity 元の画像の身元 (キャッシュのキー)
+ * @param dataDirectory 設定とキャッシュの保存先
+ * @param rules 送信先の制約
  * @param signal 終了通知
- * @param engineID 参照の送信先
- * @param upload Higgsfield 向けの presigned URL アップロード関数
+ * @returns 送る画像のパスと MIME タイプ
+ */
+export async function prepareReferenceImage(filePath: string, identity: FileIdentity, dataDirectory: string, rules: ReferenceImageRules, signal: AbortSignal): Promise<{ filePath: string; contentType: 'image/png' | 'image/jpeg' }> {
+    const directory = referenceCacheDirectory(dataDirectory);
+    await mkdir(directory, { recursive: true });
+    const metadata = await sharp(filePath).metadata();
+    if (!metadata.width || !metadata.height) throw new Error('参照画像の大きさを読み取れません。別の画像を選んでください。');
+    const aspect = metadata.width / metadata.height;
+    // 送信先が短辺と縦横比を制限する場合は、変換前に元の画像で確かめる
+    if ((rules.minShortEdge !== undefined && Math.min(metadata.width, metadata.height) < rules.minShortEdge) || (rules.aspectRange && (aspect < rules.aspectRange[0] || aspect > rules.aspectRange[1]))) {
+        throw new Error(rules.sizeError ?? '参照画像の大きさか縦横比が送信先の条件に合いません。別の画像を選んでください。');
+    }
+    const hasTransparency = metadata.hasAlpha && !(await sharp(filePath).stats()).isOpaque;
+    const extension = hasTransparency ? '.png' : '.jpg';
+    const destination = path.join(directory, `${identity.fingerprint}-max-${rules.cacheTag}-transparent-png-jpeg85-v2${extension}`);
+    // 同じ素材を同時に投入した場合も、変換条件を含むキャッシュの作成を1回にまとめる
+    await serialize(destination, async () => {
+        try { await stat(destination); }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            let edge = Math.min(rules.maxEdge, Math.max(metadata.width!, metadata.height!));
+            // エンコード後の容量を測り、容量上限を超えた場合だけ縦横比を保ってさらに縮小する
+            while (true) {
+                signal.throwIfAborted();
+                const image = sharp(filePath).rotate().resize(edge, edge, { fit: 'inside', withoutEnlargement: true });
+                const { data, info } = await (hasTransparency ? image.png() : image.jpeg({ quality: 85 })).toBuffer({ resolveWithObject: true });
+                if (rules.minShortEdge !== undefined && Math.min(info.width, info.height) < rules.minShortEdge) throw new Error(`縮小した参照画像の短辺が${rules.minShortEdge}ピクセル未満になります。大きさの設定か参照画像を選び直してください。`);
+                if (data.length <= rules.maxBytes) { await writeFile(destination, data); break; }
+                if (edge <= 1) throw new Error('参照画像を送信できる容量に縮小できませんでした。別の画像を選んでください。');
+                edge = Math.max(1, Math.floor(edge * Math.min(0.9, Math.sqrt(rules.maxBytes / data.length) * 0.95)));
+            }
+        }
+    });
+    return { filePath: destination, contentType: hasTransparency ? 'image/png' : 'image/jpeg' };
+}
+
+/** ffmpeg で参照を変換し、結果をキャッシュする。中断時に不完全な変換結果を残さないよう、一時ファイルへ書き出してから移す。
+ * @param filePath 元のファイル
+ * @param destination キャッシュの保存先
+ * @param args 入力と出力の間に置く ffmpeg の引数
+ * @param signal 終了通知
+ * @returns 変換後のファイルのパス
+ */
+export async function transcodeReference(filePath: string, destination: string, args: string[], signal: AbortSignal): Promise<string> {
+    await mkdir(path.dirname(destination), { recursive: true });
+    await serialize(destination, async () => {
+        try { await stat(destination); }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            const temporary = path.join(path.dirname(destination), `.${path.basename(destination)}.${randomUUID()}.tmp${path.extname(destination)}`);
+            try {
+                await execute('ffmpeg', ['-v', 'error', '-nostdin', '-threads', '1', '-i', filePath, ...args, '-y', temporary], { windowsHide: true, signal });
+                await rename(temporary, destination);
+            } catch (convertError) {
+                await rm(temporary, { force: true });
+                throw convertError;
+            }
+        }
+    });
+    return destination;
+}
+
+/** ffmpeg の引数: H.264 / AAC の MP4 にする */
+export const mp4TranscodeArgs = ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart'];
+/** ffmpeg の引数: 44.1kHz ステレオの 16bit WAV にする */
+export const wavTranscodeArgs = ['-vn', '-acodec', 'pcm_s16le', '-ar', '44100', '-ac', '2'];
+
+/** ファイルを data URI にする。
+ * @param filePath 送るファイル
+ * @param contentType MIME タイプ
+ * @returns data URI
+ */
+export async function readDataUri(filePath: string, contentType: string): Promise<string> {
+    const bytes = await readFile(filePath);
+    return `data:${contentType};base64,${bytes.toString('base64')}`;
+}
+
+/** 参照ファイルの MIME タイプを拡張子から決める。
+ * @param filePath 送るファイル
+ * @returns MIME タイプ
+ */
+export function referenceContentType(filePath: string): string {
+    const contentType = mime.lookup(filePath);
+    if (!contentType) throw new Error('参照ファイルの形式を判別できません。別の形式で保存してください。');
+    return contentType;
+}
+
+/** ffprobe で参照動画の映像と音声のストリームを読み取る。
+ * @param filePath 参照動画
+ * @param signal 終了通知
+ * @returns ストリームの一覧
+ */
+export async function probeVideoStreams(filePath: string, signal: AbortSignal) {
+    const { stdout } = await execute('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height,avg_frame_rate', '-of', 'json', filePath], { windowsHide: true, signal });
+    return videoSchema.parse(JSON.parse(stdout)).streams;
+}
+
+/** 元の参照を変更せず、送信先ごとの変換を並び順のまま適用する。
+ * @param config ファイルの設定
+ * @param dataDirectory 派生ファイルの保存先
+ * @param references 固定した参照の並び
+ * @param signal 終了通知
+ * @param convert 送るファイル1件を送信先の形にする処理
  * @returns API に送る参照
  */
-export async function prepareReferences(
-    config: Config,
+export async function mapReferences(
+    config: Pick<Config, 'projectsRoot'>,
     dataDirectory: string,
     references: Composition['references'],
-    delivery: ReferenceDelivery,
     signal: AbortSignal,
-    engineID: 'modelark' | 'fal' | 'higgsfield' = 'modelark',
-    upload?: (filePath: string, contentType: string, signal: AbortSignal) => Promise<string>,
+    convert: (reference: Composition['references'][number], file: { filePath: string; identity: FileIdentity }) => Promise<PreparedReference>,
 ): Promise<PreparedReference[]> {
-    const directory = path.join(dataDirectory, 'cache/modelark');
-    await mkdir(directory, { recursive: true });
     const prepared: PreparedReference[] = [];
-    const videos: string[] = [];
-    let falDataUriBytes = 0;
     // 種類ごとの番号は元の並びを保ち、変換で順序を変えない
     for (const reference of references) {
         // 音声を渡さない設定の参照動画は、音声を外した複製を送る
-        let { filePath } = await resolveSendFile(config, dataDirectory, reference, signal);
-        // 透過部分がある画像は PNG で保持し、送信先の上限を超えるときだけ縮小する
-        if (reference.kind === 'image') {
-            const metadata = await sharp(filePath).metadata();
-            if (!metadata.width || !metadata.height) throw new Error('参照画像の大きさを読み取れません。別の画像を選んでください。');
-            // 短辺と縦横比の条件は ModelArk の仕様で、fal の縦横比は見積もりの時点で確かめている
-            if (engineID === 'modelark' && (Math.min(metadata.width, metadata.height) < 300 || metadata.width / metadata.height < 0.4 || metadata.width / metadata.height > 2.5)) throw new Error('参照画像は短辺300ピクセル以上、縦横比 0.4〜2.5 の画像を選んでください。');
-            const hasTransparency = metadata.hasAlpha && !(await sharp(filePath).stats()).isOpaque;
-            const extension = hasTransparency ? '.png' : '.jpg';
-            // ModelArk の公式仕様に従い、各辺6000px以下・画像1枚30MB未満に収める
-            // https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api?redirect=1
-            // Higgsfield (MAGI-2) も画像1枚30MB未満の公開 HTTPS URL を受け付ける
-            // fal の OpenAPI に画像の辺・画素数・単体容量の上限がないため、アプリの送信上限64MBに収まる大きさにする
-            // https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max/reference-to-video
-            // 料金は画像の大きさで変わらないので、上限を超える画像だけを縮小し、それ以外は元の画質のまま送る
-            const maxEdge = engineID === 'modelark' ? 6000 : Infinity;
-            const maxBytes = engineID === 'fal' ? Math.floor((falRequestMaxBytes - 1024) * 3 / 4) : 30 * 1000 * 1000 - 1;
-            const destination = path.join(directory, `${reference.identity.fingerprint}-max-${engineID}-transparent-png-jpeg85-v2${extension}`);
-            // 同じ素材を同時に投入した場合も、変換条件を含むキャッシュの作成を1回にまとめる
-            await serialize(destination, async () => {
-                try { await stat(destination); }
-                catch (error) {
-                    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-                    let edge = Math.min(maxEdge, Math.max(metadata.width!, metadata.height!));
-                    // エンコード後の容量を測り、容量上限を超えた場合だけ縦横比を保ってさらに縮小する
-                    while (true) {
-                        signal.throwIfAborted();
-                        const image = sharp(filePath).rotate().resize(edge, edge, { fit: 'inside', withoutEnlargement: true });
-                        const { data, info } = await (hasTransparency ? image.png() : image.jpeg({ quality: 85 })).toBuffer({ resolveWithObject: true });
-                        if (engineID === 'modelark' && Math.min(info.width, info.height) < 300) throw new Error('縮小した参照画像の短辺が300ピクセル未満になります。大きさの設定か参照画像を選び直してください。');
-                        if (data.length <= maxBytes) { await writeFile(destination, data); break; }
-                        if (edge <= 1) throw new Error('参照画像を送信できる容量に縮小できませんでした。別の画像を選んでください。');
-                        edge = Math.max(1, Math.floor(edge * Math.min(0.9, Math.sqrt(maxBytes / data.length) * 0.95)));
-                    }
-                }
-            });
-            filePath = destination;
-            // ModelArk の画像は直接 data URI にし、Higgsfield は presigned URL で一時アップロードする
-            if (engineID === 'modelark') {
-                const bytes = await readFile(filePath);
-                prepared.push({ kind: 'image', url: `data:image/${hasTransparency ? 'png' : 'jpeg'};base64,${bytes.toString('base64')}` });
-                continue;
-            }
-            if (engineID === 'higgsfield') {
-                if (!upload) throw new Error('Higgsfield のアップロード処理が初期化されていません。');
-                const url = await upload(filePath, hasTransparency ? 'image/png' : 'image/jpeg', signal);
-                prepared.push({ kind: 'image', url });
-                continue;
-            }
-        }
-        // Higgsfield の動画・音声は公式の presigned URL 対応形式 (video/mp4・audio/wav) へ整えてアップロードする
-        // https://docs.higgsfield.ai/docs/concepts/file-uploads
-        if (engineID === 'higgsfield') {
-            if (!upload) throw new Error('Higgsfield のアップロード処理が初期化されていません。');
-            const extension = path.extname(filePath).toLowerCase();
-            if (reference.kind === 'video') {
-                let sendVideoPath = filePath;
-                if (extension !== '.mp4') {
-                    const destination = path.join(directory, `${reference.identity.fingerprint}${reference.includeAudio === false ? '-mute' : ''}-higgsfield.mp4`);
-                    await serialize(destination, async () => {
-                        try { await stat(destination); }
-                        catch (error) {
-                            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-                            // 中断時に不完全な変換キャッシュを残さないよう、一時ファイルへ書き出してから移す
-                            const temporary = path.join(directory, `.${path.basename(destination)}.${randomUUID()}.tmp.mp4`);
-                            try {
-                                await execute('ffmpeg', ['-v', 'error', '-nostdin', '-threads', '1', '-i', filePath, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart', '-y', temporary], { windowsHide: true, signal });
-                                await rename(temporary, destination);
-                            } catch (convertError) {
-                                await rm(temporary, { force: true });
-                                throw convertError;
-                            }
-                        }
-                    });
-                    sendVideoPath = destination;
-                }
-                if ((await stat(sendVideoPath)).size > 200 * 1024 * 1024) throw new Error('参照動画は200MB以下にしてください。');
-                const url = await upload(sendVideoPath, 'video/mp4', signal);
-                prepared.push({ kind: 'video', url });
-                continue;
-            }
-            let sendAudioPath = filePath;
-            if (extension !== '.wav') {
-                const destination = path.join(directory, `${reference.identity.fingerprint}-higgsfield.wav`);
-                await serialize(destination, async () => {
-                    try { await stat(destination); }
-                    catch (error) {
-                        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-                        // 中断時に不完全な変換キャッシュを残さないよう、一時ファイルへ書き出してから移す
-                        const temporary = path.join(directory, `.${path.basename(destination)}.${randomUUID()}.tmp.wav`);
-                        try {
-                            await execute('ffmpeg', ['-v', 'error', '-nostdin', '-threads', '1', '-i', filePath, '-vn', '-acodec', 'pcm_s16le', '-ar', '44100', '-ac', '2', '-y', temporary], { windowsHide: true, signal });
-                            await rename(temporary, destination);
-                        } catch (convertError) {
-                            await rm(temporary, { force: true });
-                            throw convertError;
-                        }
-                    }
-                });
-                sendAudioPath = destination;
-            }
-            if ((await stat(sendAudioPath)).size > 15 * 1024 * 1024) throw new Error('参照音声は15MB以下にしてください。');
-            const url = await upload(sendAudioPath, 'audio/wav', signal);
-            prepared.push({ kind: 'audio', url });
-            continue;
-        }
-        // fal は変換済み画像と、元の動画・音声を data URI で送る
-        // https://fal.ai/models/minimax/h3-max/reference-to-video/api#files
-        if (engineID === 'fal') {
-            const contentType = mime.lookup(filePath);
-            if (!contentType) throw new Error('参照ファイルの形式を判別できません。別の形式で保存してください。');
-            // 音声は ModelArk と同じ15MBを上限とし、画像と動画は下の送信全体の上限で抑える
-            const size = (await stat(filePath)).size;
-            if (reference.kind === 'audio' && size > 15 * 1024 * 1024) throw new Error(`参照のファイルが大きすぎます。「${path.basename(filePath)}」を15MB以下に圧縮してください。`);
-            // Base64 化後の合計を読み込み前に確認し、送信上限内の参照だけをメモリに載せる
-            falDataUriBytes += Math.ceil(size / 3) * 4 + `data:${contentType};base64,`.length;
-            if (falDataUriBytes > falRequestMaxBytes) throw new Error('参照のファイルが大きすぎます。参照を減らすか圧縮して、送信データを64MB以下にしてください。');
-            const bytes = await readFile(filePath);
-            signal.throwIfAborted();
-            prepared.push({ kind: reference.kind, url: `data:${contentType};base64,${bytes.toString('base64')}` });
-            continue;
-        }
-        if (reference.kind === 'video') {
-            const { stdout } = await execute('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height,avg_frame_rate', '-of', 'json', filePath], { windowsHide: true, signal });
-            const info = videoSchema.parse(JSON.parse(stdout));
-            const video = info.streams.find((stream) => stream.codec_type === 'video');
-            const audio = info.streams.find((stream) => stream.codec_type === 'audio');
-            const [frames, seconds] = (video?.avg_frame_rate ?? '0/1').split('/').map(Number);
-            const fps = frames / seconds;
-            const width = video?.width ?? 0;
-            const height = video?.height ?? 0;
-            // ModelArk の公開仕様で受理される動画だけを、一時公開の対象にする
-            if (!['.mp4', '.mov'].includes(path.extname(filePath).toLowerCase()) || (await stat(filePath)).size > 200 * 1024 * 1024 ||
-                !['h264', 'hevc'].includes(video?.codec_name ?? '') || (audio && !['aac', 'mp3'].includes(audio.codec_name ?? '')) ||
-                !Number.isFinite(fps) || fps < 24 || fps > 60 || Math.min(width, height) < 300 || Math.max(width, height) > 6000 ||
-                width / height < 0.4 || width / height > 2.5 || width * height < 407696 || width * height > 8295044) {
-                throw new Error('参照動画を ModelArk 対応の MP4 / MOV にしてください。映像は H.264 / H.265、24〜60fps、短辺300ピクセル以上、200MB以下が必要です。');
-            }
-            videos.push(filePath); prepared.push({ kind: 'video', url: '' }); continue;
-        }
-        // API が対応する音声形式は再エンコードせず、そのまま data URI へ変換する
-        const extension = path.extname(filePath).toLowerCase();
-        if (reference.kind === 'audio' && ['.wav', '.mp3'].includes(extension)) {
-            const bytes = await readFile(filePath);
-            if (bytes.length > 15 * 1024 * 1024) throw new Error('参照音声は15MB以下にしてください。');
-            prepared.push({ kind: 'audio', url: `data:audio/${extension.slice(1)};base64,${bytes.toString('base64')}` });
-            continue;
-        }
-        const key = reference.identity.fingerprint + '-mp3-192k';
-        const destination = path.join(directory, key + '.mp3');
-        // 同じ素材を同時に投入した場合も、キャッシュの作成を1回にまとめる
-        await serialize(destination, async () => {
-            try { await stat(destination); }
-            catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-                await execute('ffmpeg', ['-v', 'error', '-nostdin', '-threads', '1', '-i', filePath, '-vn', '-codec:a', 'libmp3lame', '-b:a', '192k', '-y', destination], { windowsHide: true, signal });
-            }
-        });
-        const bytes = await readFile(destination);
-        prepared.push({ kind: reference.kind, url: `data:audio/mp3;base64,${bytes.toString('base64')}` });
-    }
-    if (videos.length > 0) {
-        const urls = await delivery.start(videos, signal);
-        let index = 0;
-        for (const reference of prepared) if (reference.kind === 'video') reference.url = urls[index++];
+        const { filePath, identity } = await resolveSendFile(config, dataDirectory, reference, signal);
+        signal.throwIfAborted();
+        prepared.push(await convert(reference, { filePath, identity }));
     }
     return prepared;
 }
