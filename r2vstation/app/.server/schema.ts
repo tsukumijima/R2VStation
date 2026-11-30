@@ -8,7 +8,7 @@ export const identitySchema = z.object({
 });
 export const engineSchema = z.object({
     engineId: z.enum(['modelark', 'runway-unlimited', 'runway-credits', 'fal', 'openai', 'google']),
-    model: z.enum(['seedance-2.5', 'seedance-2.0', 'h3', 'minimax/h3/reference-to-video', 'minimax/h3-max/reference-to-video', 'minimax/h3-max/text-to-video', 'minimax/h3-max-turbo/text-to-video', 'minimax/h3-max-turbo/image-to-video', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image']),
+    model: z.enum(['seedance-2.5', 'seedance-2.5-flash', 'seedance-2.0', 'h3', 'minimax/h3/reference-to-video', 'minimax/h3-max/reference-to-video', 'minimax/h3-max/text-to-video', 'minimax/h3-max-turbo/text-to-video', 'minimax/h3-max-turbo/image-to-video', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image']),
     resolution: z.string(), ratio: z.string(), duration: z.number().default(0),
     generateAudio: z.boolean().default(false), draft: z.boolean().default(false),
     imageCount: z.union([z.literal(1), z.literal(2), z.literal(4)]).optional(),
@@ -92,7 +92,7 @@ export const takeSchema = z.object({
         return take;
     });
 export const projectSchema = z.object({
-    schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), createdAt: z.string(),
+    schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), description: z.string().optional(), createdAt: z.string(),
 });
 const undoSchema = z.object({ id: z.string().uuid().optional(), takes: z.array(z.object({
     id: z.string().uuid(), ratings: ratingsSchema.partial().optional(),

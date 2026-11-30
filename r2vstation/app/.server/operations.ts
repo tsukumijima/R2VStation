@@ -542,6 +542,30 @@ export class Operations {
         return (await this.listProjects()).projects.find((project) => project.path === relativePath)!;
     }
 
+    /** 作品の名前と説明を R2VStation.json へ保存する (フォルダ名は変更せず参照パスを保つ)。
+     * @param projectID 作品 ID
+     * @param patch 変更する名前と説明
+     * @returns 更新後の作品情報
+     */
+    async updateProject(projectID: string, patch: { name: string; description?: string }): Promise<ProjectEntry> {
+        const project = await this.findProject(projectID);
+        const validName = validateName(patch.name);
+        const trimmedDescription = patch.description?.trim() ?? '';
+        const directory = await resolveInside(this.config.projectsRoot, project.path);
+        const filePath = path.join(directory, 'R2VStation.json');
+        await serialize(filePath, async () => {
+            const current = await readJSON(filePath, projectSchema);
+            const next = {
+                ...current,
+                name: validName,
+                ...(trimmedDescription !== '' ? { description: trimmedDescription } : { description: undefined }),
+            };
+            await writeJSON(filePath, projectSchema, next);
+        });
+        this.sync.notify();
+        return (await this.listProjects()).projects.find((entry) => entry.id === projectID)!;
+    }
+
     /** 作品を開き、手動操作に追随してから情報を返す。
      * @param projectID 作品 ID
      * @param options 読み出しオプション (タイルのフレーム情報が必要ない画面では省略して高速化する)

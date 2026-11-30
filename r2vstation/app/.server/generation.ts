@@ -363,7 +363,7 @@ export class GenerationRunner {
                     if (!target.engine) throw new Error('生成テイクのエンジン設定がありません。');
                     const modelName = target.engine.model.startsWith('minimax/') ?
                         (target.engine.model.startsWith('minimax/h3-max-turbo/') ? 'H3MaxTurbo' : target.engine.model.startsWith('minimax/h3-max/') ? 'H3Max' : 'H3') :
-                        target.engine.model === 'h3' ? 'H3' : target.engine.model === 'seedance-2.5' ? 'Seedance2.5' : 'Seedance2.0';
+                        target.engine.model === 'h3' ? 'H3' : target.engine.model === 'seedance-2.5' ? 'Seedance2.5' : target.engine.model === 'seedance-2.5-flash' ? 'Seedance2.5Flash' : 'Seedance2.0';
                     const name = `Take${String(target.number).padStart(2, '0')}_${modelName}${target.engine.draft ? '_draft' : ''}`;
                     const destination = await resolveInside(this.operations.config.projectsRoot, path.relative(this.operations.config.projectsRoot, path.join(directory, name + '.mp4')));
                     // 手作業の同名ファイルを上書きせず、衝突は取り込み工程の失敗として残す

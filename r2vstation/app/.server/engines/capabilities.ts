@@ -12,11 +12,14 @@ const noReferences = { image: 0, video: 0, audio: 0, total: 0, videoTotalSec: 0,
 const videoCapabilities = [
     // ModelArk の固定の文字数上限は未確認のため、null で表す
     { ...seedance, engineId: 'modelark', engineLabel: 'ModelArk', isBillable: true, model: 'seedance-2.5', modelLabel: 'Seedance 2.5', resolutions: ['480p', '720p', '1080p'], supportsDraft: true, promptMaxChars: null },
+    { ...seedance, engineId: 'modelark', engineLabel: 'ModelArk', isBillable: true, model: 'seedance-2.5-flash', modelLabel: 'Seedance 2.5 Flash', resolutions: ['480p', '720p'], supportsDraft: false, promptMaxChars: null },
     { ...seedance, engineId: 'modelark', engineLabel: 'ModelArk', isBillable: true, model: 'seedance-2.0', modelLabel: 'Seedance 2.0', resolutions: ['480p', '720p', '1080p'], supportsDraft: false, promptMaxChars: null },
     // Runway の実画面で選べる解像度に合わせ、尺と参照数は全エンジンで 2.0 互換に保つ
     { ...seedance, engineId: 'runway-unlimited', engineLabel: 'Runway Unlimited', isBillable: false, model: 'seedance-2.5', modelLabel: 'Seedance 2.5', resolutions: ['480p', '720p'], ratios: ['Auto', ...ratios], supportsDraft: false, promptMaxChars: 3500 },
-    { ...seedance, engineId: 'runway-unlimited', engineLabel: 'Runway Unlimited', isBillable: false, model: 'seedance-2.0', modelLabel: 'Seedance 2.0', resolutions: ['480p', '720p'], supportsDraft: false, promptMaxChars: 3500 },
+    { ...seedance, engineId: 'runway-unlimited', engineLabel: 'Runway Unlimited', isBillable: false, model: 'seedance-2.5-flash', modelLabel: 'Seedance 2.5 Flash', resolutions: ['480p', '720p'], ratios: ['Auto', ...ratios], supportsDraft: false, promptMaxChars: 3500 },
+    { ...seedance, engineId: 'runway-unlimited', engineLabel: 'Runway Unlimited', isBillable: false, model: 'seedance-2.0', modelLabel: 'Seedance 2.0', resolutions: ['480p', '720p'], ratios: ['Auto', ...ratios], supportsDraft: false, promptMaxChars: 3500 },
     { ...seedance, engineId: 'runway-credits', engineLabel: 'Runway クレジット', isBillable: true, model: 'seedance-2.5', modelLabel: 'Seedance 2.5', resolutions: ['480p', '720p', '1080p'], ratios: ['Auto', ...ratios], supportsDraft: false, promptMaxChars: 3500 },
+    { ...seedance, engineId: 'runway-credits', engineLabel: 'Runway クレジット', isBillable: true, model: 'seedance-2.5-flash', modelLabel: 'Seedance 2.5 Flash', resolutions: ['480p', '720p'], ratios: ['Auto', ...ratios], supportsDraft: false, promptMaxChars: 3500 },
     { ...seedance, engineId: 'runway-credits', engineLabel: 'Runway クレジット', isBillable: true, model: 'seedance-2.0', modelLabel: 'Seedance 2.0', resolutions: ['480p', '720p', '1080p', '4K'], supportsDraft: false, promptMaxChars: 3500 },
     { ...seedance, engineId: 'runway-credits', engineLabel: 'Runway クレジット', isBillable: true, model: 'h3', modelLabel: 'H3', resolutions: ['768p', '2K'], durations: { min: 5, max: 15 }, supportsAudio: false, supportsDraft: false, promptMaxChars: 3500 },
     { ...fal, engineId: 'fal', model: 'minimax/h3/reference-to-video', modelLabel: 'H3 R2V', resolutions: ['480p', '768p', '2K', '4K'], ratios: ['Auto', ...ratios], durations: { min: 5, max: 15 }, referenceLimits: falReferences },
@@ -90,11 +93,11 @@ export function selectNextTakes<T extends Pick<Take, 'engine'>>(queued: readonly
     // 動画が生成中でなければ、待ち行列の先頭が 2.0 でも 2.5 から開始する
     const draftModel = waiting.find((take) => take.engine?.model === 'seedance-2.5');
     if (active.length < 2 && !active.some((take) => take.engine && !isImageEngine(take.engine)) && draftModel) { selected.push(draftModel); active.push(draftModel); }
-    // 2.5 が待っている間に 2.0 を単独で追加すると、2.5 がいつまでも開始できない
+    // 2.5 が待っている間に 2.0 や 2.5 Flash を単独で追加すると、2.5 がいつまでも開始できない
     if (draftModel && !active.some((take) => take.engine?.model === 'seedance-2.5')) return selected;
     for (const take of waiting) {
         if (active.length >= 2) break;
-        if (take.engine?.model !== 'seedance-2.0') continue;
+        if (take.engine?.model !== 'seedance-2.0' && take.engine?.model !== 'seedance-2.5-flash') continue;
         selected.push(take); active.push(take);
     }
     return selected;

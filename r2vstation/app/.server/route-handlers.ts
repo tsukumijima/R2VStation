@@ -26,14 +26,18 @@ export async function respond<T>(operation: () => Promise<T>): Promise<T | Respo
     }
 }
 
-/** 全画面に共通のナビゲーションが使う、承認待ちの件数と前回開いた場所を返す。
+/** 全画面に共通のナビゲーションと作品切替モーダルが使う、承認待ちの件数・前回開いた場所・作品一覧を返す。
  * @param args loader の引数
- * @returns 承認待ちの件数と復元先
+ * @returns 承認待ちの件数・復元先・作品一覧と未登録フォルダ候補
  */
 export async function rootLoader({ context }: LoaderFunctionArgs) {
     const { operations } = context.get(backgroundServicesContext);
-    const { pendingApprovalCount } = await operations.navigation();
-    return { pendingApprovalCount, lastLocation: await operations.lastLocation() };
+    const [{ pendingApprovalCount }, lastLocation, { projects, candidates }] = await Promise.all([
+        operations.navigation(),
+        operations.lastLocation(),
+        operations.listProjects(),
+    ]);
+    return { pendingApprovalCount, lastLocation, projects, candidates };
 }
 export type RootLoaderData = Awaited<ReturnType<typeof rootLoader>>;
 
@@ -270,8 +274,10 @@ export async function operationsAction({ context, params, request }: ActionFunct
                 result = await operations.createProject(z.string().parse(body.name)); message = '作品を作成しました。'; break;
             case 'openProjectFolder':
                 result = await operations.openProjectFolder(z.string().parse(body.path)); message = '作品として開きました。'; break;
+            case 'updateProject':
+                result = await operations.updateProject(z.string().uuid().parse(body.projectID ?? projectID), z.object({ name: z.string(), description: z.string().optional() }).parse(body)); message = '作品の情報を保存しました。'; break;
             case 'createMissingFolders':
-                result = await operations.createMissingFolders(projectID); message = '足りないフォルダを作成しました。'; break;
+                result = await operations.createMissingFolders(z.string().uuid().parse(body.projectID ?? projectID)); message = '足りないフォルダを作成しました。'; break;
             case 'createSession':
                 result = await operations.createSession(projectID, z.string().parse(body.name ?? ''), body.draft === undefined ? undefined : compositionSchema.parse(body.draft), z.enum(['video', 'image']).default('video').parse(body.kind)); message = 'セッションを作成しました。'; break;
             case 'renameSession':

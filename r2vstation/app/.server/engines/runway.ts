@@ -18,7 +18,7 @@ import type { EngineAdapter, GenerationProject, PollResult, PreparedReference } 
 import type { Operations } from '~/.server/operations';
 import type { Take } from '~/.server/schema';
 
-const models = { 'seedance-2.5': 'Seedance 2.5', 'seedance-2.0': 'Seedance 2.0', h3: 'MiniMax H3', ...imageModels };
+const models = { 'seedance-2.5': 'Seedance 2.5', 'seedance-2.5-flash': 'Seedance 2.5 Flash', 'seedance-2.0': 'Seedance 2.0', h3: 'MiniMax H3', ...imageModels };
 const stepNames: Record<string, string> = {
     browser: 'ブラウザの起動', login: 'ログインの確認', session: 'セッションの準備', model: 'モデルの選択',
     mode: '生成モードの選択', settings: '設定の指定', references: '参照の追加', prompt: 'プロンプトの入力',

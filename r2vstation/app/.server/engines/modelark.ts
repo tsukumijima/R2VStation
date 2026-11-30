@@ -20,7 +20,11 @@ const taskSchema = z.object({
     usage: z.object({ completion_tokens: z.number().nonnegative().optional() }).optional(),
     error: z.object({ message: z.string() }).optional(),
 });
-const models = { 'seedance-2.5': 'dreamina-seedance-2-5-260628', 'seedance-2.0': 'dreamina-seedance-2-0-260128' };
+const models = {
+    'seedance-2.5': 'dreamina-seedance-2-5-260628',
+    'seedance-2.5-flash': 'dreamina-seedance-2-5-flash-261115',
+    'seedance-2.0': 'dreamina-seedance-2-0-260128',
+};
 
 /** 受付の有無を確定できず、自動再投入してはいけない通信の失敗。 */
 export class SubmissionUnknownError extends Error {}
@@ -51,12 +55,13 @@ export class ModelArkAdapter implements EngineAdapter {
      */
     async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal): Promise<{ engineJobId: string }> {
         if (!take.engine) throw new Error('生成テイクのエンジン設定がありません。');
-        if (take.engine.model !== 'seedance-2.5' && take.engine.model !== 'seedance-2.0') throw new Error('ModelArk ではこのモデルを使えません。');
+        if (!(take.engine.model in models)) throw new Error('ModelArk ではこのモデルを使えません。');
+        const modelId = models[take.engine.model as keyof typeof models];
         const content: Record<string, unknown>[] = [{ type: 'text', text: take.sentPrompt ?? '' }];
         for (const reference of references) content.push({ type: `${reference.kind}_url`, [`${reference.kind}_url`]: { url: reference.url }, role: `reference_${reference.kind}` });
         // 本生成では下書きのタスクだけを指定し、変更できない入力項目を再送しない
-        const body = draftTaskID ? { model: models[take.engine.model], content: [{ type: 'draft_task', draft_task: { id: draftTaskID } }], resolution: '1080p' } : {
-            model: models[take.engine.model], content, resolution: take.engine.draft ? '480p' : take.engine.resolution,
+        const body = draftTaskID ? { model: modelId, content: [{ type: 'draft_task', draft_task: { id: draftTaskID } }], resolution: '1080p' } : {
+            model: modelId, content, resolution: take.engine.draft ? '480p' : take.engine.resolution,
             ratio: take.engine.ratio, duration: take.engine.duration, generate_audio: take.engine.generateAudio, draft: take.engine.draft || undefined,
         };
         const serialized = JSON.stringify(body);

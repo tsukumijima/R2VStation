@@ -74,6 +74,7 @@ export async function readExchangeRate(dataDirectory: string, defaultRate: numbe
 export function modelarkTokenPrice(engine: EngineSettings, hasVideo: boolean): number {
     const is1080 = !engine.draft && engine.resolution === '1080p';
     if (engine.model === 'seedance-2.5') return hasVideo ? (is1080 ? 7 : 6.4) : (is1080 ? 11.7 : 10.7);
+    if (engine.model === 'seedance-2.5-flash') return hasVideo ? 4.3 : 7;
     return hasVideo ? (is1080 ? 4.7 : 4.3) : (is1080 ? 7.7 : 7);
 }
 
@@ -178,6 +179,9 @@ export function estimateCost(engine: EngineSettings, videoSeconds: number, image
         const resolution = engine.draft ? '480p' : engine.resolution;
         if (engine.model === 'seedance-2.5') {
             const output = { '480p': 20, '720p': 30, '1080p': 68 }[resolution]!;
+            credits = engine.duration * output + videoSeconds * output / 2;
+        } else if (engine.model === 'seedance-2.5-flash') {
+            const output = { '480p': 13, '720p': 20 }[resolution]!;
             credits = engine.duration * output + videoSeconds * output / 2;
         } else if (engine.model === 'seedance-2.0') {
             // 480p と 720p は Runway の画面で確認した秒単価を使う
