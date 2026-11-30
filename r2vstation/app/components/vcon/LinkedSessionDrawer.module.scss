@@ -257,6 +257,28 @@
         font-weight: 700;
     }
 
+    // テイクの生成した時刻と所要時間 (狭い列では所要時間を次の行へ送る)
+    &__take-time {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 6px;
+        color: rgb(var(--text-light));
+        font-size: 10px;
+        font-variant-numeric: tabular-nums;
+        line-height: 1.5;
+
+        span {
+            display: inline-flex;
+            align-items: center;
+            gap: 2px;
+            white-space: nowrap;
+        }
+
+        iconify-icon {
+            color: rgb(var(--text-placeholder));
+        }
+    }
+
     &__take-label {
         position: absolute;
         bottom: 3px;

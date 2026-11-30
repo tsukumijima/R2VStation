@@ -5,6 +5,7 @@ import { memo, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router';
 
 import { ContextMenu } from '~/components/ContextMenu';
+import { computeGenerationDurationSeconds, formatGenerationDuration, formatJstDateTime } from '~/utils/dateTime';
 
 import styles from './LinkedSessionDrawer.module.scss';
 
@@ -24,6 +25,35 @@ function formatTakeShortLabel(fileName: string): string {
     return withoutExt.length > 14 ? `${withoutExt.slice(0, 13)}…` : withoutExt;
 }
 
+/**
+ * ドロワーのテイクの、生成した時刻 (日本時間) と生成にかかった時間
+ *
+ * @param props.take テイクの要約
+ */
+function DrawerTakeTime({ take }: { take: DrawerTakeSummary }) {
+    const generatedAt = formatJstDateTime(take.submittedAt ?? take.createdAt ?? null);
+    if (generatedAt === null) {
+        return null;
+    }
+    const seconds = take.createdAt !== undefined
+        ? computeGenerationDurationSeconds({ origin: 'generated', createdAt: take.createdAt, submittedAt: take.submittedAt ?? null, providerCompletedAt: null, completedAt: take.completedAt ?? null })
+        : null;
+    return (
+        <p className={styles['session-drawer__take-time']}>
+            <span>
+                <Icon icon="solar:clock-circle-linear" width={11} />
+                {generatedAt}
+            </span>
+            {seconds !== null && (
+                <span>
+                    <Icon icon="solar:stopwatch-linear" width={11} />
+                    {formatGenerationDuration(seconds)}
+                </span>
+            )}
+        </p>
+    );
+}
+
 /** ドロワーに表示するテイクの要約 */
 interface DrawerTakeSummary {
     id: string;
@@ -33,6 +63,11 @@ interface DrawerTakeSummary {
     durationSec?: number;
     visualRating?: number;
     isRejected: boolean;
+    /** テイクを作った時刻 (古い loader の応答では無い) */
+    createdAt?: string;
+    /** 投入した時刻と、取り込みを終えた時刻 */
+    submittedAt?: string | null;
+    completedAt?: string | null;
 }
 
 /** ドロワーに表示するセッションの要約 */
@@ -503,6 +538,7 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
                                                                     <Icon icon="solar:menu-dots-bold" width={13} rotate={1} />
                                                                 </button>
                                                             </div>
+                                                            <DrawerTakeTime take={take} />
                                                             <div className={styles['session-drawer__take-actions']}>
                                                                 {isVideoTake === true ? (
                                                                     <button

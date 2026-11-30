@@ -7,6 +7,8 @@ import { AppModal } from '~/components/AppModal';
 import { ContextMenu } from '~/components/ContextMenu';
 import { formatTakeName } from '~/components/GenerateViewModels';
 import { GenerationProgress, MemoTakeCard, isRunning, takeStatusBadge } from '~/components/TakeCard';
+import { TakeInfoModal } from '~/components/TakeInfoModal';
+import { TakeSummary, TakeTimeStamp } from '~/components/TakeMeta';
 import { VideoPlayer } from '~/components/VideoPlayer';
 import { useLongPress } from '~/hooks/useLongPress';
 import { DEFAULT_TAKE_FILTER, setTakeFilter, takeFilters } from '~/stores/takeFilter';
@@ -234,6 +236,8 @@ export function TakePanel(props: TakePanelProps) {
     const isAtBottom = useSignal(true);
     const isHelpOpen = useSignal(false);
     const menu = useSignal<{ takeId: string; position: ContextMenuPosition } | null>(null);
+    // 情報のダイアログで見ているテイク (閉じているときは null)
+    const infoTakeId = useSignal<string | null>(null);
     const now = useSignal(Date.now());
     const scrollerRef = useRef<HTMLDivElement | null>(null);
     const mapRef = useRef<HTMLDivElement | null>(null);
@@ -744,9 +748,19 @@ export function TakePanel(props: TakePanelProps) {
                 onAction: () => propsRef.current.onQuickMaterial?.(take.takeId, 0),
             }] : []),
             { key: 'materials', label: '素材ツールで開く', icon: 'solar:magic-stick-3-linear', isDisabled: take.fileUrl === null, onAction: () => propsRef.current.onOpenInMaterials(take.takeId) },
+            {
+                key: 'info',
+                label: '情報を表示',
+                icon: 'solar:info-circle-linear',
+                onAction: () => {
+                    infoTakeId.value = take.takeId;
+                },
+            },
         ];
     };
     const menuTake = menu.value === null ? null : takesSignal.value.find(item => item.takeId === menu.value?.takeId) ?? null;
+    // 情報のダイアログは開いている間も読み直しの最新の記録を出す
+    const infoTake = infoTakeId.value === null ? null : takesSignal.value.find(item => item.takeId === infoTakeId.value) ?? null;
 
     // ***** 描画 *****
 
@@ -1073,6 +1087,14 @@ export function TakePanel(props: TakePanelProps) {
                 }}
             />
 
+            <TakeInfoModal
+                take={infoTake}
+                kind={kind}
+                onClose={() => {
+                    infoTakeId.value = null;
+                }}
+            />
+
             <AppModal isOpen={isHelpOpen.value} onOpenChange={(isOpen) => {
                 isHelpOpen.value = isOpen;
             }}>
@@ -1128,103 +1150,107 @@ function GridItem({ take, kind, displayMode, isPlaying, isOnScreen, now, isSelec
         ? take.tile.url
         : take.thumbnailUrl;
     return (
-        <div
-            data-grid-take-id={take.takeId}
-            role="option"
-            aria-selected={isSelected}
-            aria-label={formatTakeName(take)}
-            tabIndex={-1}
-            className={[
-                styles['grid-item'],
-                isCurrent === true ? styles['grid-item--current'] : '',
-                isSelected === true ? styles['grid-item--selected'] : '',
-                take.isRejected === true ? styles['grid-item--rejected'] : '',
-            ].join(' ')}
-            style={{ aspectRatio: kind === 'image' ? undefined : '16 / 9' }}
-            onClick={onClick}
-            onDoubleClick={onOpen}
-            onKeyDown={() => undefined}
-            onContextMenu={(event) => {
-                event.preventDefault();
-                onOpenMenu({ x: event.clientX, y: event.clientY });
-            }}
-            {...longPressHandlers}
-        >
-            {isShowingVideo === true ? (
-                <VideoPlayer
-                    src={take.fileUrl!}
-                    poster={take.thumbnailUrl ?? undefined}
-                    autoPlay
-                    defaultMuted
-                    compact
-                />
-            ) : imageSrc !== null ? (
-                <img
-                    src={imageSrc}
-                    alt=""
-                    draggable={false}
-                    loading="lazy"
-                    decoding="async"
-                    className={styles['grid-item__image']}
-                />
-            ) : null}
-            <span className={styles['grid-item__number']}>{formatTakeName(take).replace('Take', '')}</span>
-            {take.status === 'completed' && (
-                <div className={styles['grid-item__quick']} onClick={(event) => event.stopPropagation()}>
-                    {kind === 'video' && take.fileUrl !== null && (
-                        <Tooltip content={isShowingVideo === true ? 'サムネイルへ戻す (Space)' : 'この場で消音再生 (Space)'}>
+        <Tooltip content={<TakeSummary take={take} kind={kind} groupSize={take.groupSize ?? 1} now={now} />} placement="bottom" delay={600} closeDelay={0}>
+            <div
+                data-grid-take-id={take.takeId}
+                role="option"
+                aria-selected={isSelected}
+                aria-label={formatTakeName(take)}
+                tabIndex={-1}
+                className={[
+                    styles['grid-item'],
+                    isCurrent === true ? styles['grid-item--current'] : '',
+                    isSelected === true ? styles['grid-item--selected'] : '',
+                    take.isRejected === true ? styles['grid-item--rejected'] : '',
+                ].join(' ')}
+                style={{ aspectRatio: kind === 'image' ? undefined : '16 / 9' }}
+                onClick={onClick}
+                onDoubleClick={onOpen}
+                onKeyDown={() => undefined}
+                onContextMenu={(event) => {
+                    event.preventDefault();
+                    onOpenMenu({ x: event.clientX, y: event.clientY });
+                }}
+                {...longPressHandlers}
+            >
+                {isShowingVideo === true ? (
+                    <VideoPlayer
+                        src={take.fileUrl!}
+                        poster={take.thumbnailUrl ?? undefined}
+                        autoPlay
+                        defaultMuted
+                        compact
+                    />
+                ) : imageSrc !== null ? (
+                    <img
+                        src={imageSrc}
+                        alt=""
+                        draggable={false}
+                        loading="lazy"
+                        decoding="async"
+                        className={styles['grid-item__image']}
+                    />
+                ) : null}
+                <span className={styles['grid-item__number']}>{formatTakeName(take).replace('Take', '')}</span>
+                {take.status === 'completed' && (
+                    <div className={styles['grid-item__quick']} onClick={(event) => event.stopPropagation()}>
+                        {kind === 'video' && take.fileUrl !== null && (
+                            <Tooltip content={isShowingVideo === true ? 'サムネイルへ戻す (Space)' : 'この場で消音再生 (Space)'}>
+                                <button
+                                    type="button"
+                                    className={[
+                                        styles['grid-item__quick-btn'],
+                                        isShowingVideo === true ? styles['grid-item__quick-btn--on'] : '',
+                                    ].join(' ')}
+                                    aria-label={isShowingVideo === true ? '再生を止める' : 'この場で再生'}
+                                    onClick={onTogglePlay}
+                                >
+                                    <Icon icon={isShowingVideo === true ? 'solar:stop-bold' : 'solar:play-bold'} width="13" />
+                                </button>
+                            </Tooltip>
+                        )}
+                        {([1, 2, 3] as const).map(value => (
+                            <Tooltip key={value} content={`評価 ★${value}`}>
+                                <button
+                                    type="button"
+                                    className={[
+                                        styles['grid-item__quick-btn'],
+                                        (take.ratings.video ?? 0) >= value ? styles['grid-item__quick-btn--on'] : '',
+                                    ].join(' ')}
+                                    aria-label={`評価 ${value}`}
+                                    onClick={() => onRate(value)}
+                                >
+                                    <Icon icon={(take.ratings.video ?? 0) >= value ? 'solar:star-bold' : 'solar:star-linear'} width="13" />
+                                </button>
+                            </Tooltip>
+                        ))}
+                        <Tooltip content={take.isRejected === true ? '不採用から戻す' : '不採用にする'}>
                             <button
                                 type="button"
                                 className={[
                                     styles['grid-item__quick-btn'],
-                                    isShowingVideo === true ? styles['grid-item__quick-btn--on'] : '',
+                                    take.isRejected === true ? styles['grid-item__quick-btn--danger'] : '',
                                 ].join(' ')}
-                                aria-label={isShowingVideo === true ? '再生を止める' : 'この場で再生'}
-                                onClick={onTogglePlay}
+                                aria-label={take.isRejected === true ? '不採用から戻す' : '不採用にする'}
+                                onClick={onToggleRejected}
                             >
-                                <Icon icon={isShowingVideo === true ? 'solar:stop-bold' : 'solar:play-bold'} width="13" />
+                                <Icon icon="solar:dislike-linear" width="13" />
                             </button>
                         </Tooltip>
-                    )}
-                    {([1, 2, 3] as const).map(value => (
-                        <Tooltip key={value} content={`評価 ★${value}`}>
-                            <button
-                                type="button"
-                                className={[
-                                    styles['grid-item__quick-btn'],
-                                    (take.ratings.video ?? 0) >= value ? styles['grid-item__quick-btn--on'] : '',
-                                ].join(' ')}
-                                aria-label={`評価 ${value}`}
-                                onClick={() => onRate(value)}
-                            >
-                                <Icon icon={(take.ratings.video ?? 0) >= value ? 'solar:star-bold' : 'solar:star-linear'} width="13" />
-                            </button>
-                        </Tooltip>
-                    ))}
-                    <Tooltip content={take.isRejected === true ? '不採用から戻す' : '不採用にする'}>
-                        <button
-                            type="button"
-                            className={[
-                                styles['grid-item__quick-btn'],
-                                take.isRejected === true ? styles['grid-item__quick-btn--danger'] : '',
-                            ].join(' ')}
-                            aria-label={take.isRejected === true ? '不採用から戻す' : '不採用にする'}
-                            onClick={onToggleRejected}
-                        >
-                            <Icon icon="solar:dislike-linear" width="13" />
-                        </button>
-                    </Tooltip>
-                </div>
-            )}
-            {statusBadge !== null && (
-                <span className={styles['grid-item__status']}>
-                    <Icon icon={statusBadge.icon} width="18" />
-                    {statusBadge.label}
-                </span>
-            )}
-            {isRunning(take) === true && <GenerationProgress take={take} now={now} isCompact />}
-            <RatingBadges take={take} />
-        </div>
+                    </div>
+                )}
+                {statusBadge !== null && (
+                    <span className={styles['grid-item__status']}>
+                        <Icon icon={statusBadge.icon} width="18" />
+                        {statusBadge.label}
+                    </span>
+                )}
+                {/* 生成した時刻と所要時間は、評価の印と重ならないよう下端の帯に常に出す */}
+                {isShowingVideo === false && <TakeTimeStamp take={take} now={now} className={styles['grid-item__footer']} />}
+                {isRunning(take) === true && <GenerationProgress take={take} now={now} isCompact />}
+                <RatingBadges take={take} />
+            </div>
+        </Tooltip>
     );
 }
 
@@ -1307,32 +1333,34 @@ function TakeMap({ cards, kind, now, selectedIds, currentId, visibleRatios, mapR
 function MapItem({ take, kind, now, isSelected, isCurrent, onClick, onOpenMenu }: { take: TakeItem; kind: SessionKind; now: number; isSelected: boolean; isCurrent: boolean; onClick: (event: React.MouseEvent) => void; onOpenMenu: (position: ContextMenuPosition) => void }) {
     const statusBadge = takeStatusBadge(take, now);
     return (
-        <button
-            type="button"
-            data-map-take-id={take.takeId}
-            aria-label={`${formatTakeName(take)} へ移る`}
-            aria-pressed={isSelected}
-            className={[
-                styles['map-item'],
-                kind === 'video' ? styles['map-item--video'] : '',
-                isCurrent === true ? styles['map-item--current'] : '',
-                isSelected === true ? styles['map-item--selected'] : '',
-                take.isRejected === true ? styles['map-item--rejected'] : '',
-            ].join(' ')}
-            onClick={onClick}
-            onContextMenu={(event) => {
-                event.preventDefault();
-                onOpenMenu({ x: event.clientX, y: event.clientY });
-            }}
-        >
-            {take.thumbnailUrl !== null && <img src={take.thumbnailUrl} alt="" draggable={false} loading="lazy" className={styles['map-item__image']} />}
-            {statusBadge !== null && (
-                <span className={styles['map-item__status']}>
-                    <Icon icon={statusBadge.icon} width="14" />
-                </span>
-            )}
-            {isRunning(take) === true && <GenerationProgress take={take} now={now} isCompact />}
-            <RatingBadges take={take} />
-        </button>
+        <Tooltip content={<TakeSummary take={take} kind={kind} groupSize={take.groupSize ?? 1} now={now} />} placement="left" delay={400} closeDelay={0}>
+            <button
+                type="button"
+                data-map-take-id={take.takeId}
+                aria-label={`${formatTakeName(take)} へ移る`}
+                aria-pressed={isSelected}
+                className={[
+                    styles['map-item'],
+                    kind === 'video' ? styles['map-item--video'] : '',
+                    isCurrent === true ? styles['map-item--current'] : '',
+                    isSelected === true ? styles['map-item--selected'] : '',
+                    take.isRejected === true ? styles['map-item--rejected'] : '',
+                ].join(' ')}
+                onClick={onClick}
+                onContextMenu={(event) => {
+                    event.preventDefault();
+                    onOpenMenu({ x: event.clientX, y: event.clientY });
+                }}
+            >
+                {take.thumbnailUrl !== null && <img src={take.thumbnailUrl} alt="" draggable={false} loading="lazy" className={styles['map-item__image']} />}
+                {statusBadge !== null && (
+                    <span className={styles['map-item__status']}>
+                        <Icon icon={statusBadge.icon} width="14" />
+                    </span>
+                )}
+                {isRunning(take) === true && <GenerationProgress take={take} now={now} isCompact />}
+                <RatingBadges take={take} />
+            </button>
+        </Tooltip>
     );
 }

@@ -328,6 +328,27 @@
         color: rgb(var(--text-light));
         font-size: 12px;
     }
+
+    // 生成した時刻と所要時間の帯 (下端に重ね、評価の印はこの帯の上へ逃がす)
+    // 共通の時刻表示の文字の大きさより優先させるため、親のクラスを重ねて詳細度を上げる
+    & &__footer {
+        position: absolute;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        z-index: 1;
+        justify-content: space-between;
+        gap: 6px;
+        overflow: hidden;
+        padding: 12px 6px 3px;
+        background: linear-gradient(to bottom, transparent, rgb(0 0 0 / 0.78));
+        font-size: 10.5px;
+        pointer-events: none;
+    }
+
+    .take-badges {
+        bottom: 21px;
+    }
 }
 
 .take-badges {

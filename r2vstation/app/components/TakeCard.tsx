@@ -4,7 +4,8 @@ import { useSignal } from '@preact/signals-react';
 import dayjs from 'dayjs';
 import { memo, useEffect, useRef } from 'react';
 
-import { IMAGE_QUALITY_LABELS, formatTakeName } from '~/components/GenerateViewModels';
+import { formatTakeName } from '~/components/GenerateViewModels';
+import { TakeSettingChips, TakeSummary, TakeTimeStamp } from '~/components/TakeMeta';
 import { TwoStepButton } from '~/components/TwoStepButton';
 import { VideoPlayer } from '~/components/VideoPlayer';
 import { showSnackbar } from '~/contexts/snackbar';
@@ -321,6 +322,7 @@ function TakeCard(props: TakeCardProps) {
             }}
         >
             <CardHeader {...props} countSuffix={countSuffix} />
+            <CardMetaRow {...props} />
             {/* 長押しのメニューは本体の上だけで受ける (ボタンの長押しと取り合わないため) */}
             <div
                 className={[styles['take-card__body'], isVideoPlayer === true ? styles['take-card__body--player'] : ''].join(' ')}
@@ -332,7 +334,6 @@ function TakeCard(props: TakeCardProps) {
             {/* プロンプトと設定復元ボタンは視線誘導に沿って常にプレイヤー／タイルの直下に配置する */}
             <CardPromptRow
                 take={take}
-                isImage={isImage}
                 isPromptOpen={isPromptOpen.value}
                 onTogglePrompt={() => {
                     isPromptOpen.value = !isPromptOpen.value;
@@ -360,8 +361,31 @@ function isSameTake(left: TakeItem, right: TakeItem): boolean {
         if (key === 'tile') {
             return left.tile?.url === right.tile?.url && left.tile?.frames === right.tile?.frames;
         }
+        // 内部の記録は loader を読み直すたびに作り直されるので、中身の文字列で比べる (文字列は記録ごとに1回だけ作る)
+        if (key === 'details') {
+            return left.details === right.details || serializeDetails(left.details) === serializeDetails(right.details);
+        }
         return left[key] === right[key];
     });
+}
+
+/** 内部の記録を比べるための文字列 (同じ記録を何度も文字列にしないよう、記録ごとに覚えておく) */
+const serializedDetails = new WeakMap<TakeItem['details'], string>();
+
+/**
+ * 内部の記録を比べるための文字列にする
+ *
+ * @param details テイクの内部の記録
+ * @returns 比べるための文字列
+ */
+function serializeDetails(details: TakeItem['details']): string {
+    const cached = serializedDetails.get(details);
+    if (cached !== undefined) {
+        return cached;
+    }
+    const serialized = JSON.stringify(details);
+    serializedDetails.set(details, serialized);
+    return serialized;
 }
 
 /**
@@ -426,21 +450,6 @@ function CardHeader({ takes, kind, focusTake: take, countSuffix, onRate, onToggl
     const isImage = kind === 'image';
     const lead = takes[0];
     const isCompleted = take.status === 'completed';
-    // 手で置いた動画は生成の設定を持たないので、そのことだけを出す (Runway 履歴がある場合は設定も並べる)
-    const meta = take.isManual === true
-        ? take.engineLabel
-        : [
-            take.engineLabel,
-            ...(take.resolution !== '' ? [take.resolution] : []),
-            ...(take.ratio !== '' ? [take.ratio] : []),
-            ...(isImage === true ? [`${Math.max(takes.length, lead.groupSize ?? 1)}枚`] : take.duration > 0 ? [`${take.duration}s`] : []),
-            ...(isImage === false && take.hasAudio !== null && take.hasAudio !== undefined ? [take.hasAudio === true ? '音声あり' : '音声なし'] : []),
-            ...(take.quality !== null ? [`品質 ${IMAGE_QUALITY_LABELS[take.quality] ?? take.quality}`] : []),
-            ...(take.conversionLabel !== null && take.conversionLabel !== undefined && take.conversionLabel !== '' ? [take.conversionLabel] : []),
-            ...(take.isDraft === true ? ['Draft'] : []),
-            ...(take.draftOfNumber !== null ? [`Take${String(take.draftOfNumber).padStart(2, '0')} の本生成`] : []),
-        ].join(' · ');
-
     return (
         <header className={styles['card-header']}>
             <div className={styles['card-header__row']}>
@@ -448,9 +457,6 @@ function CardHeader({ takes, kind, focusTake: take, countSuffix, onRate, onToggl
                 {/* 画像の組では、見出しの評価がどの1枚にかかるかを添える */}
                 {isImage === true && takes.length > 1 && <span className={styles['card-header__image']}>{formatTakeName(take).slice(-1)}</span>}
                 <span className={styles['card-header__model']}>{take.modelLabel !== '' ? take.modelLabel : take.engineLabel}</span>
-                <Tooltip content={meta} delay={350} closeDelay={0}>
-                    <span className={styles['card-header__meta']}>{meta}</span>
-                </Tooltip>
                 <div className={styles['card-header__actions']}>
                     {(isImage === true ? ['video'] as const : ['video', 'audio'] as const).map(axis => (
                         <RatingStars key={axis} take={take} axis={axis} label={isImage === true ? '評価' : axis === 'video' ? '映像' : '音声'} countSuffix={countSuffix} isDisabled={isCompleted === false} onRate={value => onRate(axis, value)} />
@@ -488,18 +494,36 @@ function CardHeader({ takes, kind, focusTake: take, countSuffix, onRate, onToggl
 }
 
 /**
+ * 見出しの下の1行の帯 (生成設定のチップと、生成した時刻・かかった時間)
+ *
+ * 設定はプロンプトと分けてチップで並べ、ホバーで設定・時刻・料金のまとめをツールチップに出す。
+ * 時刻と所要時間はダイアログを開かずに読めるよう、どの幅でも右端に常に出す。
+ */
+function CardMetaRow({ takes, kind, focusTake: take, now }: TakeCardProps) {
+    const groupSize = Math.max(takes.length, takes[0].groupSize ?? 1);
+    return (
+        <div className={styles['card-meta']}>
+            <Tooltip content={<TakeSummary take={take} kind={kind} groupSize={groupSize} now={now} />} placement="bottom-start" delay={300} closeDelay={0}>
+                <span className={styles['card-meta__settings']} tabIndex={0} aria-label={`${formatTakeName(take)} の生成設定`}>
+                    <TakeSettingChips take={take} kind={kind} groupSize={groupSize} />
+                </span>
+            </Tooltip>
+            <TakeTimeStamp take={take} now={now} className={styles['card-meta__time']} />
+        </div>
+    );
+}
+
+/**
  * プレイヤーまたはタイルの直下に置くプロンプト要約と設定復元バー (スマホでもラベルを省略しない)
  */
 function CardPromptRow({
     take,
-    isImage,
     isPromptOpen,
     onTogglePrompt,
     onRestorePrompt,
     isMatchingDraft,
 }: {
     take: TakeItem;
-    isImage: boolean;
     isPromptOpen: boolean;
     onTogglePrompt: () => void;
     onRestorePrompt: () => void;
@@ -548,11 +572,6 @@ function CardPromptRow({
             </div>
             {isPromptOpen === true && (
                 <div className={styles['sent-prompt']}>
-                    {take.isManual === false && (
-                        <p className="mb-1 text-xs text-app-light">
-                            {[take.modelLabel, take.engineLabel, take.resolution, take.ratio, isImage === false && take.duration > 0 ? `${take.duration}s` : '', isImage === false && take.hasAudio !== null && take.hasAudio !== undefined ? (take.hasAudio === true ? '音声あり' : '音声なし') : '', take.conversionLabel ?? ''].filter(Boolean).join(' · ')}
-                        </p>
-                    )}
                     <p className={`${styles['sent-prompt__text']} scrollbar-thin`}>{take.sentPrompt}</p>
                 </div>
             )}

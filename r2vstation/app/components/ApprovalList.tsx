@@ -4,11 +4,11 @@ import { CSS } from '@dnd-kit/utilities';
 import { Button, Chip, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
-import dayjs from 'dayjs';
 import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router';
 
 import { TwoStepButton } from '~/components/TwoStepButton';
+import { formatJstDateTime } from '~/utils/dateTime';
 import { formatEstimate, formatJpy, formatPrice } from '~/utils/PromptDoc';
 import { sortableAccessibility } from '~/utils/sortableAccessibility';
 
@@ -177,7 +177,7 @@ function ApprovalSummary({ item }: { item: ApprovalItem }) {
             </div>
             <div className={styles['approval-item__meta']}>
                 {item.projectName !== '' && `${item.projectName} · `}{item.engineLabel} · {item.modelLabel} · {item.resolution} · {item.ratio} · {/* 画像の組は尺の代わりに枚数を出す */}{item.imageCount !== null ? `${item.imageCount}枚` : `${item.duration}s`}
-                {item.isDraft === true && ' · Draft'} · {dayjs(item.createdAt).format('M/D HH:mm')}
+                {item.isDraft === true && ' · Draft'} · <span className="tabular-nums">{formatJstDateTime(item.createdAt)}</span>
             </div>
             {/* プロンプトの @Image 1 などと同じ番号で、送る参照を並べる */}
             {item.references.length > 0 && (
