@@ -8,6 +8,7 @@ import { ScreenHeader } from '~/components/screens/ScreenHeader';
 import { showSnackbar } from '~/contexts/snackbar';
 import { isSucceeded, useOperation } from '~/hooks/useOperation';
 import { formatGenerationDuration } from '~/utils/dateTime';
+import { DEFAULT_WORKER_URL } from '~/utils/workerURL';
 
 import styles from './SettingsScreen.module.scss';
 
@@ -42,7 +43,6 @@ interface ProviderSpec {
     defaultBaseUrl: string;
 }
 
-const DEFAULT_WORKER_URL = 'http://127.0.0.1:10602';
 const DEFAULT_CLOUDFLARED_PATH = 'cloudflared';
 const DEFAULT_USD_JPY = 150;
 const SETTINGS_INPUT_CLASS_NAMES = {
@@ -212,6 +212,8 @@ export function SettingsScreen() {
     const isCheckingWorker = useSignal(false);
     const workerHealth = useSignal<WorkerHealthResult | null>(null);
     const draft = useSignal<EditableConfig>(structuredClone(data.config));
+    // URL を確認している間は、自動保存キューへ積まずに候補として保持する
+    const workerURLInput = useSignal<string | null>(null);
     const monthlyLimitInput = useSignal(data.config.budget.monthlyLimitJpy === null ? '' : String(data.config.budget.monthlyLimitJpy));
     const defaultRateInput = useSignal(String(data.config.budget.defaultUsdJpy));
     const revealedKeys = useSignal<Partial<Record<ProviderKey, boolean>>>({});
@@ -275,6 +277,10 @@ export function SettingsScreen() {
                         if (pendingFieldKeysRef.current.has(fieldKey) === false) {
                             dirtyFieldsRef.current.delete(fieldKey);
                         }
+                    }
+                    // 空欄や末尾スラッシュを含む入力は、サーバーで正規化した値に揃える
+                    if (sentKeys.includes('worker.url') && dirtyFieldsRef.current.has('worker.url') === false) {
+                        draft.value = { ...draft.peek(), worker: response.result.config.worker };
                     }
                     pendingRestartFields.value = response.result.pendingRestartFields;
                     if (pendingFieldKeysRef.current.size === 0) {
@@ -424,19 +430,35 @@ export function SettingsScreen() {
     };
 
     /**
+     * URL 欄と確認ボタンの外へフォーカスが移ったときに、候補を自動保存する
+     */
+    const saveWorkerURL = () => {
+        const url = workerURLInput.peek();
+        // 入力を変更していない場合は保存リクエストを送らない
+        if (url === null || url === draft.peek().worker.url) {
+            workerURLInput.value = null;
+            return;
+        }
+        queueFieldUpdate('worker.url', { worker: { url } }, prev => ({ ...prev, worker: { ...prev.worker, url } }), true);
+        workerURLInput.value = null;
+    };
+
+    /**
      * GPU Worker へ接続できるかを確認し、結果をスナックバーと入力欄の下に出す
      */
     const checkWorkerHealth = async () => {
+        // 連打を防ぎつつ、ボタンにフォーカスを残す
         if (isCheckingWorker.value === true) {
             return;
         }
-        // 入力途中の URL も保存してから確認する (保存すればサーバー再起動なしで反映される)
-        flushSave();
+        const url = workerURLInput.peek() ?? draft.peek().worker.url;
         isCheckingWorker.value = true;
         try {
-            const typedUrl = draft.peek().worker.url.trim();
-            const url = typedUrl !== '' ? typedUrl : DEFAULT_WORKER_URL;
             const response = await healthOperation.run<WorkerHealthResult>({ intent: 'checkWorkerHealth', url }, '/settings');
+            // 入力が変わった場合は、失敗の通知も含めて古い結果を表示しない
+            if (url !== (workerURLInput.peek() ?? draft.peek().worker.url)) {
+                return;
+            }
             // 操作そのものが失敗したときは isSucceeded がスナックバーで理由を出すので、入力欄の下にも同じ理由を残す
             if (isSucceeded(response) === false) {
                 workerHealth.value = { ok: false, url, latencyMs: 0, version: null, hasGpu: null, loadedModels: [], uptimeSeconds: null, error: response.error };
@@ -693,7 +715,10 @@ export function SettingsScreen() {
                                     onBlur={flushSave}
                                 />
                                 <div className={styles['worker-field']}>
-                                    <div className={styles['field-with-reset']}>
+                                    <div className={styles['field-with-reset']} onBlur={(event) => {
+                                        // URL 欄と接続確認ボタンの間を移動しても、候補のまま保持する
+                                        if (event.currentTarget.contains(event.relatedTarget) === false) saveWorkerURL();
+                                    }}>
                                         <Input
                                             size="sm"
                                             variant="bordered"
@@ -702,15 +727,14 @@ export function SettingsScreen() {
                                             labelPlacement="outside"
                                             placeholder={DEFAULT_WORKER_URL}
                                             description={`稼働中: ${data.resolvedWorkerUrl} (保存するとサーバー再起動なしですぐ反映されます)`}
-                                            value={current.worker.url}
+                                            value={workerURLInput.value ?? current.worker.url}
                                             onValueChange={(value) => {
                                                 // URL を変えたら前の確認結果は当てはまらないので消す
                                                 workerHealth.value = null;
-                                                queueFieldUpdate('worker.url', { worker: { url: value } }, prev => ({ ...prev, worker: { ...prev.worker, url: value } }));
+                                                workerURLInput.value = value;
                                             }}
-                                            onBlur={flushSave}
                                         />
-                                        {current.worker.url !== DEFAULT_WORKER_URL && (
+                                        {(workerURLInput.value ?? current.worker.url) !== DEFAULT_WORKER_URL && (
                                             <Tooltip content={`既定の URL (${DEFAULT_WORKER_URL}) に戻す`}>
                                                 <Button
                                                     isIconOnly
@@ -720,6 +744,7 @@ export function SettingsScreen() {
                                                     aria-label="GPU Worker URL を既定値に戻す"
                                                     onPress={() => {
                                                         workerHealth.value = null;
+                                                        workerURLInput.value = null;
                                                         queueFieldUpdate('worker.url', { worker: { url: DEFAULT_WORKER_URL } }, prev => ({ ...prev, worker: { ...prev.worker, url: DEFAULT_WORKER_URL } }), true);
                                                     }}
                                                 >
@@ -733,8 +758,8 @@ export function SettingsScreen() {
                                                 variant="flat"
                                                 color="primary"
                                                 className={styles['field-with-reset__btn']}
-                                                isLoading={isCheckingWorker.value}
-                                                startContent={isCheckingWorker.value === false ? <Icon icon="solar:plug-circle-linear" width="16" /> : undefined}
+                                                aria-busy={isCheckingWorker.value}
+                                                startContent={<Icon icon={isCheckingWorker.value ? 'svg-spinners:ring-resize' : 'solar:plug-circle-linear'} width="16" />}
                                                 onPress={() => void checkWorkerHealth()}
                                             >
                                                 接続を確認
