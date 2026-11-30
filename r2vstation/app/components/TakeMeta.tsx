@@ -84,7 +84,7 @@ export function takeDurationLabel(take: TakeItem, now: number): { label: string;
 }
 
 /**
- * 生成設定のチップの並び (語の途中で折り返さず、入りきらない分は右端でぼかして隠す)
+ * 生成設定のチップの並び (語の途中では折り返さず、入りきらないときはチップ単位で次の行へ送る)
  */
 export function TakeSettingChips({ take, kind, groupSize = 1, className = '' }: { take: TakeItem; kind: SessionKind; groupSize?: number; className?: string }) {
     return (

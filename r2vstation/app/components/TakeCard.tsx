@@ -494,10 +494,11 @@ function CardHeader({ takes, kind, focusTake: take, countSuffix, onRate, onToggl
 }
 
 /**
- * 見出しの下の1行の帯 (生成設定のチップと、生成した時刻・かかった時間)
+ * 見出しの下の帯 (生成設定のチップと、生成した時刻・かかった時間)
  *
  * 設定はプロンプトと分けてチップで並べ、ホバーで設定・時刻・料金のまとめをツールチップに出す。
  * 時刻と所要時間はダイアログを開かずに読めるよう、どの幅でも右端に常に出す。
+ * 1行に入りきらない幅では時刻を次の行へ送り、チップもチップ単位で折り返して、どの文字も隠さない。
  */
 function CardMetaRow({ takes, kind, focusTake: take, now }: TakeCardProps) {
     const groupSize = Math.max(takes.length, takes[0].groupSize ?? 1);
