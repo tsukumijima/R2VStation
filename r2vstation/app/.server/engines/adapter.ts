@@ -45,7 +45,8 @@ export interface EngineAdapter {
     prepareReferences?(references: Composition['references'], context: { delivery: ReferenceDelivery; signal: AbortSignal }): Promise<PreparedReference[]>;
     submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, project?: GenerationProject, startSubmission?: StartSubmission): Promise<SubmissionReceipt>;
     poll(engineJobId: string, signal: AbortSignal, connection?: GenerationConnection, take?: Take): Promise<PollResult>;
-    download(url: string, destination: string, signal: AbortSignal): Promise<void>;
+    /** 動画の配信形式が結果ごとに異なる場合は、取り込みに使う拡張子を返す */
+    download(url: string, destination: string, signal: AbortSignal): Promise<void | '.mp4' | '.mov'>;
     recoverSubmission?(takeID: string, signal: AbortSignal, take?: Take): Promise<SubmissionReceipt | undefined>;
     confirmSubmission?(takeID: string, engineJobId: string): Promise<void>;
 }

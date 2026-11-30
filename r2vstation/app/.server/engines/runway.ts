@@ -686,6 +686,12 @@ export class RunwayBrowser {
         return page.getByRole('textbox', { name: /^(Prompt|Text Prompt Input)$/ }).evaluate((node) => {
             const copy = node.cloneNode(true) as HTMLElement;
             copy.querySelectorAll('[data-reference]').forEach((chip) => chip.replaceWith(chip.getAttribute('data-reference')!));
+            // 貼り付けた各行は段落になり、空行にはキャレットを置くための br だけが入る
+            for (const paragraph of copy.querySelectorAll(':scope > p')) {
+                if (paragraph.previousSibling) paragraph.before('\n');
+                paragraph.querySelector(':scope > br:last-child')?.remove();
+                paragraph.querySelectorAll('br').forEach((lineBreak) => lineBreak.replaceWith('\n'));
+            }
             return copy.textContent ?? '';
         });
     }
@@ -697,42 +703,21 @@ export class RunwayBrowser {
      */
     private async writePrompt(page: Page, prompt: string, labels: string[]): Promise<void> {
         const textbox = page.getByRole('textbox', { name: /^(Prompt|Text Prompt Input)$/ });
-        const parts = prompt.split(/(@(?:Image|Video|Audio) \d+)/g);
-        // 通常のテキストだけなら一度で入力し、参照があるときはテキストとチップを順に挿入する
-        if (!parts.some((part) => labels.includes(part))) {
-            await textbox.fill(prompt);
-            return;
-        }
-        await textbox.fill('');
-        for (const [index, part] of parts.entries()) {
-            if (!labels.includes(part)) {
-                if (part) await page.keyboard.insertText(part);
-                continue;
-            }
-            const label = part.slice(1);
-            const previous = parts[index - 1];
-            const shouldInsertSpace = previous.length > 0 ? /\S$/.test(previous) : index > 1;
-            // 日本語の文中でも候補を開けるよう、一時的に参照の手前を空白で区切る
-            if (shouldInsertSpace) await page.keyboard.insertText(' ');
-            await page.keyboard.insertText('@');
-            await page.getByRole('option', { name: new RegExp(`^${label}\\b`) }).click();
-            if (shouldInsertSpace) {
-                // キャレットをチップの直前へ移し、一時的に入れた空白だけを削除する
-                await textbox.locator('[data-reference]').last().evaluate((chip) => {
-                    const range = document.createRange();
-                    range.setStartBefore(chip);
-                    range.collapse(true);
-                    const selection = document.getSelection()!;
-                    selection.removeAllRanges();
-                    selection.addRange(range);
-                });
-                await page.keyboard.press('Backspace');
-                await textbox.press('Control+End');
-            }
-            // チップの挿入で付く空白を、元のプロンプトの空白1文字として扱う
-            const following = parts[index + 1];
-            if (following.startsWith(' ')) parts[index + 1] = following.slice(1);
-            else await page.keyboard.press('Backspace');
+        // エディタの全選択で末尾のチップまで消す。選択範囲に直接貼ると参照番号が文字列として残ることがある
+        // エディタが段落と参照チップをまとめて作るため、入力中のキャレット位置に依存しない
+        await textbox.press('ControlOrMeta+a');
+        await textbox.press('Backspace');
+        if (!prompt) return;
+        await textbox.evaluate((node, text) => {
+            const clipboardData = new DataTransfer();
+            clipboardData.setData('text/plain', text);
+            node.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+        }, prompt);
+        // 参照番号が素の文字列で残っていても全文は一致するため、重複を含めてチップの順番も確認する
+        const expected = (prompt.match(/@(?:Image|Video|Audio) \d+/g) ?? []).filter((label) => labels.includes(label));
+        const chips = await textbox.locator('[data-reference][data-asset-id]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-reference')));
+        if (expected.length !== chips.length || expected.some((label, index) => label !== chips[index])) {
+            throw new Error('Runway に入力した参照番号が添付素材のチップと一致しません。プロンプトと参照を確認してください。');
         }
     }
 
@@ -760,11 +745,8 @@ export class RunwayBrowser {
                     continue;
                 }
                 hasEditedPrompt = true;
-                // 同じ参照を続けて入力してもチップに変換されるよう、一度空にする
-                await textbox.fill('');
                 await this.writePrompt(page, label, labels);
-                const chip = page.locator('[data-reference]').filter({ hasText: label.slice(1) });
-                await chip.waitFor();
+                const chip = textbox.locator(`[data-reference="${label}"]`);
                 references.push({ label, assetID: z.string().uuid().parse(await chip.getAttribute('data-asset-id')) });
             }
         } finally {
@@ -1093,9 +1075,10 @@ export class RunwayBrowser {
      * @param url poll() が返した結果の ID
      * @param destination 保存先
      * @param signal 終了通知
+     * @returns 動画の場合はダウンロードしたファイルの拡張子
      */
-    async download(url: string, destination: string, signal: AbortSignal): Promise<void> {
-        await this.operate(signal, async (page, setStep) => {
+    async download(url: string, destination: string, signal: AbortSignal): Promise<void | '.mp4' | '.mov'> {
+        return this.operate(signal, async (page, setStep) => {
             setStep('download');
             const [id, imageIndex] = url.replace(/^runway:/, '').split(':');
             const takeID = z.string().uuid().parse(id);
@@ -1114,16 +1097,18 @@ export class RunwayBrowser {
                 if (job.outputKind === 'image') await asset.click();
                 else await row.getByRole('button', { name: 'Open in lightbox', exact: true }).click();
                 const viewer = page.getByRole('dialog', { name: 'Asset viewer', exact: true });
-                const button = viewer.getByRole('button', { name: job.outputKind === 'image' ? 'Download asset' : 'Download', exact: true });
+                const button = viewer.getByRole('button', { name: job.outputKind === 'image' ? 'Download asset' : /^Download(?: MOV| MP4)?$/, exact: true });
                 try {
                     const [download] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), button.click()]);
                     await download.saveAs(destination);
                     const failure = await download.failure();
                     if (failure) throw new Error(`Runway の結果を保存できませんでした。${failure}`);
+                    signal.throwIfAborted();
+                    // Runway の元動画には MOV もあるので、ダウンロードした形式で取り込む
+                    if (job.outputKind !== 'image') return z.enum(['.mp4', '.mov']).parse(path.extname(download.suggestedFilename()).toLowerCase());
                 } finally {
                     await viewer.getByRole('button', { name: 'Close lightbox', exact: true }).click();
                 }
-                signal.throwIfAborted();
                 return;
             }
             if (job.outputKind === 'image') {
@@ -1146,6 +1131,7 @@ export class RunwayBrowser {
             const failure = await results[0].failure();
             if (failure) throw new Error(`Runway の動画を保存できませんでした。${failure}`);
             signal.throwIfAborted();
+            return z.enum(['.mp4', '.mov']).parse(path.extname(results[0].suggestedFilename()).toLowerCase());
         });
     }
 
@@ -1235,6 +1221,7 @@ export class RunwayAdapter implements EngineAdapter {
      * @param url 結果を指す ID
      * @param destination 一時ファイルの保存先
      * @param signal 終了通知
+     * @returns 動画の場合はダウンロードしたファイルの拡張子
      */
-    async download(url: string, destination: string, signal: AbortSignal): Promise<void> { await this.browser.download(url, destination, signal); }
+    async download(url: string, destination: string, signal: AbortSignal) { return this.browser.download(url, destination, signal); }
 }

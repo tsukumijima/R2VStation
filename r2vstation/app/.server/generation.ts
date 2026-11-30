@@ -527,12 +527,12 @@ export class GenerationRunner {
                 if (take.pendingImport) { await this.completeImport(entry, take.id); break; }
                 if (!result.videoUrl) throw new TransientPollError('完了したタスクに動画の URL がありません。');
                 downloaded = path.join(entry.directory, `.r2vtmp-${randomUUID()}.mp4`);
-                await adapter.download(result.videoUrl, downloaded, signal);
+                const extension = await adapter.download(result.videoUrl, downloaded, signal) ?? '.mp4';
                 signal.throwIfAborted();
                 step = 'import';
                 const engine = take.engine!;
                 const modelName = resolveModel(engine).model.fileLabel;
-                const name = `Take${String(take.number).padStart(2, '0')}_${modelName}${engine.draft ? '_draft' : ''}.mp4`;
+                const name = `Take${String(take.number).padStart(2, '0')}_${modelName}${engine.draft ? '_draft' : ''}${extension}`;
                 await this.importOutput(entry, take.id, downloaded, name);
                 downloaded = undefined;
                 this.downloadFailures.delete(take.id);
@@ -556,10 +556,11 @@ export class GenerationRunner {
                         this.pollRetryAt.set(take.id, Date.now() + 30000);
                         return;
                     }
-                    // 生成ボタンの操作に入る前の失敗や、未受付確定の混雑制限 (429) だけを元の順番へ戻す
+                    // プロンプトは同じ全文を再入力しても直らないので、そのテイクに理由を残して後続を進める
+                    // ほかの準備中の失敗と、未受付確定の混雑制限 (429) は元の順番へ戻す
                     const isTransientSubmit = step === 'submit' && error instanceof TransientPollError;
                     const isPreparationFailure = isTransientSubmit || (error instanceof RunwayError && !error.isSubmissionUnknown &&
-                        ['browser', 'login', 'session', 'model', 'mode', 'settings', 'references', 'prompt', 'ready'].includes(error.step) && ['references', 'submit', 'reconcile'].includes(step));
+                        ['browser', 'login', 'session', 'model', 'mode', 'settings', 'references', 'ready'].includes(error.step) && ['references', 'submit', 'reconcile'].includes(step));
                     const isUnknownSubmission = !isPreparationFailure && (['receipt', 'reconcile'].includes(step) || error instanceof SubmissionUnknownError || (error instanceof RunwayError && error.isSubmissionUnknown));
                     const preparationAttempts = isPreparationFailure ? (this.preparationFailures.get(take.id) ?? 0) + 1 : 0;
                     const shouldRetryPreparation = preparationAttempts > 0 && preparationAttempts < 10;
