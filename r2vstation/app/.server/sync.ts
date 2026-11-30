@@ -130,6 +130,8 @@ export class FileSync {
                     copy.data.identityRepair = { previousID: id, repairedAt: new Date().toISOString(), reason: 'セッションの複製を検出したため、新しい ID を付けました。' };
                     // 複製先は最初の投入時に専用の Runway セッションを作る
                     delete copy.data.runway;
+                    // 自律生成の枠は人が設定したセッションだけのものなので、複製で枠が増えないよう複製先からは外す
+                    delete copy.data.autoPolicy;
                     const takeIDs = new Map(copy.data.takes.map((take) => [take.id, crypto.randomUUID()]));
                     const groupIDs = new Map(copy.data.takes.filter((take) => take.groupID).map((take) => [take.groupID!, crypto.randomUUID()]));
                     // 複製内のテイクは元の実体と分け、コピーしたファイルの身元へ対応付ける

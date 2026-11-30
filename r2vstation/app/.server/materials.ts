@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { listProjects, listSessions } from '~/.server/catalog';
 import { locateReference } from '~/.server/engines/references';
 import { fileConcurrency, identify, imageExtensions, mapConcurrent, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
-import { serveFile, type MediaAccess } from '~/.server/media';
+import { previewJpeg, serveFile, type MediaAccess } from '~/.server/media';
 import { folderSchema, identitySchema } from '~/.server/schema';
 import { WorkerClient, workerJobSchema, workerOptionsSchema } from '~/.server/worker';
 
@@ -88,9 +88,10 @@ export class Materials {
     async composeGrid(projectID: string, paths: string[]) {
         z.array(z.string()).min(2).parse(paths);
         const candidates = await this.inputs(projectID);
+        const projectPath = await this.projectPath(projectID);
         const inputs = paths.map((relativePath) => {
-            const input = candidates.find((entry) => entry.path === relativePath && entry.kind === 'image');
-            if (!input) throw new Error('作品か Library の画像を2枚以上選んでください。');
+            const input = this.matchInput(candidates, projectPath, relativePath);
+            if (!input || input.kind !== 'image') throw new Error('作品か Library の画像を2枚以上選んでください。');
             return input;
         });
         const images = [];
@@ -159,19 +160,21 @@ export class Materials {
      */
     async execute(projectID: string, relativePath: string, options: z.input<typeof workerOptionsSchema>, initialCutoutPath?: string): Promise<MaterialJob> {
         // 画面に列挙する素材と同じ範囲から入力を選ぶ
-        const input = (await this.inputs(projectID)).find((entry) => entry.path === relativePath);
+        const candidates = await this.inputs(projectID);
+        const projectPath = await this.projectPath(projectID);
+        const input = this.matchInput(candidates, projectPath, relativePath);
         if (!input) throw new Error('作品か Library の画像・動画を選んでください。');
         const valid = workerOptionsSchema.parse(options);
         if ((valid.tool === 'image-rmbg') !== (input.kind === 'image')) throw new Error('画像には画像の背景除去を、動画には動画のツールを選んでください。');
-        const filePath = await resolveInside(this.config.projectsRoot, relativePath);
+        const filePath = await resolveInside(this.config.projectsRoot, input.path);
         let initialCutout: string | undefined;
-        let initialCutoutIdentity: z.infer<typeof identitySchema> | undefined;
+        let initialCutoutRecord: { path: string; identity: z.infer<typeof identitySchema> } | undefined;
         // MatAnyone2 の初期マスクも、保存済みの素材の身元を記録する
         if (initialCutoutPath) {
-            const mask = (await this.inputs(projectID)).find((entry) => entry.path === initialCutoutPath && entry.kind === 'image');
-            if (!mask || valid.tool !== 'matanyone2') throw new Error('初期マスクには作品か Library の画像を選んでください。');
-            initialCutout = await resolveInside(this.config.projectsRoot, initialCutoutPath);
-            initialCutoutIdentity = mask.identity;
+            const mask = this.matchInput(candidates, projectPath, initialCutoutPath);
+            if (!mask || mask.kind !== 'image' || valid.tool !== 'matanyone2') throw new Error('初期マスクには作品か Library の画像を選んでください。');
+            initialCutout = await resolveInside(this.config.projectsRoot, mask.path);
+            initialCutoutRecord = { path: mask.path, identity: mask.identity };
         }
         const id = randomUUID();
         // アップロード中は作品ごとの排他を保持し、送信完了後にフォルダを変更できるようにする
@@ -181,8 +184,7 @@ export class Materials {
         });
         const now = new Date().toISOString();
         const job = materialJobSchema.parse({ id, projectID, createdAt: now, updatedAt: now, input,
-            initialCutout: initialCutoutPath ? { path: initialCutoutPath, identity: initialCutoutIdentity } : undefined,
-            options: valid, worker, files: [] });
+            initialCutout: initialCutoutRecord, options: valid, worker, files: [] });
         await serialize(this.jobPath(id), () => writeJSON(this.jobPath(id), materialJobSchema, job));
         this.sync.notify();
         return job;
@@ -374,6 +376,56 @@ export class Materials {
         const job = await readJSON(this.jobPath(jobID), materialJobSchema);
         if (job.projectID !== projectID) throw new Error('この作品のジョブを選んでください。');
         return job;
+    }
+
+    /** 保存前の結果ファイルの絶対パスを返す。名前を省略したときは、確認用の画像 (preview) か主な結果 (result) を選ぶ。
+     * @param projectID 操作中の作品
+     * @param jobID アプリのジョブ ID
+     * @param name 結果ファイル名
+     * @returns 結果ファイルの名前と絶対パス
+     */
+    async resultFile(projectID: string, jobID: string, name?: string): Promise<{ name: string; filePath: string }> {
+        return serialize(this.jobPath(jobID), async () => {
+            const job = await this.find(projectID, jobID);
+            const file = name ? job.files.find((entry) => entry.name === name)
+                : job.files.find((entry) => entry.name.startsWith('preview.')) ?? job.files.find((entry) => entry.name.startsWith('result.')) ?? job.files[0];
+            if (!file) throw new Error(job.worker.status === 'succeeded' ? '結果ファイルが見つかりません。list_material_jobs で結果ファイルの名前を確認してください。' : '処理が完了していません。完了を待ってから確認してください。');
+            return { name: file.name, filePath: path.join(path.dirname(this.jobPath(job.id)), file.name) };
+        });
+    }
+
+    /** 保存前の結果画像を、MCP で見せる大きさの JPEG にする。
+     * @param projectID 操作中の作品
+     * @param jobID アプリのジョブ ID
+     * @param name 結果ファイル名 (省略時は確認用の画像か主な結果)
+     * @returns 結果ファイルの名前と JPEG のバイト列
+     */
+    async resultPreview(projectID: string, jobID: string, name?: string): Promise<{ name: string; data: Buffer }> {
+        const file = await this.resultFile(projectID, jobID, name);
+        if (!imageExtensions.has(path.extname(file.name).toLowerCase())) throw new Error(`結果 ${file.name} は画像ではないため表示できません。画像の結果ファイル名を指定するか、保存してから extract_frame でコマを切り出してください。`);
+        return { name: file.name, data: await serialize(this.jobPath(jobID), () => previewJpeg(file.filePath)) };
+    }
+
+    /** 作品フォルダの、作品ルートからの相対パスを返す。
+     * @param projectID 作品 ID
+     * @returns 作品ルートからの相対パス
+     */
+    private async projectPath(projectID: string): Promise<string> {
+        const project = (await listProjects(this.config.projectsRoot)).projects.find((entry) => entry.id === projectID);
+        if (!project) throw new Error('作品が見つかりません。');
+        return project.path;
+    }
+
+    /** 入力候補から指定のパスの素材を選ぶ。作品ルートからのパスと、作品フォルダからのパスの両方を受け付ける。
+     * @param candidates inputs() の結果
+     * @param projectPath 作品フォルダの、作品ルートからの相対パス
+     * @param relativePath 指定されたパス
+     * @returns 一致した素材 (なければ undefined)
+     */
+    private matchInput<T extends { path: string }>(candidates: T[], projectPath: string, relativePath: string): T | undefined {
+        const normalized = relativePath.replaceAll('\\', '/');
+        // 作品ルートからのパスの完全一致を優先し、なければ作品フォルダ内のパスとして読む
+        return candidates.find((entry) => entry.path === normalized) ?? candidates.find((entry) => entry.path === `${projectPath}/${normalized}`);
     }
 
     /** 一時記録の保存先を求める。

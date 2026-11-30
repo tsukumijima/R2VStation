@@ -41,11 +41,11 @@ async function check(name, operation) {
  * @param kind セッションの種類
  * @param status 記録する状態
  * @param actualJpy 実績額。未確定なら null
- * @param isLegacy 台帳の導入前のファイルだけを作るか
+ * @param shouldBypassLedger 台帳を通さずに Session.json だけへ書くか (台帳に記録されていない既存の履歴を作る)
  * @param engineId 使う提供元
  * @returns セッションとテイク
  */
-async function history(fixture, kind, status = 'completed', actualJpy = 30, isLegacy = false, engineId = 'runway-credits') {
+async function history(fixture, kind, status = 'completed', actualJpy = 30, shouldBypassLedger = false, engineId = 'runway-credits') {
     const { operations, project } = fixture;
     const session = await operations.createSession(project.id, 'Billing history', undefined, kind);
     const take = { id: randomUUID(), number: 1, version: 0, origin: 'generated', engine: { ...session.draft.engine, engineId, draft: false }, status,
@@ -53,7 +53,7 @@ async function history(fixture, kind, status = 'completed', actualJpy = 30, isLe
         approval: { approvedAt: new Date().toISOString(), estimateJpy: 40, via: 'ui' },
         job: { engineJobId: randomUUID(), submittedAt: new Date().toISOString(), ...(status === 'completed' ? { completedAt: new Date().toISOString() } : {}) },
         createdAt: new Date().toISOString(), ratings: { video: null, audio: null }, memo: '' };
-    if (isLegacy) {
+    if (shouldBypassLedger) {
         const filePath = path.join(fixture.root, session.path, 'Session.json');
         const data = JSON.parse(await readFile(filePath, 'utf8')); data.takes.push(take);
         await writeFile(filePath, JSON.stringify(data));
@@ -166,21 +166,12 @@ try {
             const usage = await f.operations.monthlyUsage(); assert.equal(usage.committedJpy, 0); assert.equal(usage.actualJpy, kind === 'image' ? 30 : 0);
         });
     }
-    await check('legacy deleted records migrate once and monthly usage reads only the ledger', async (f) => {
-        const { take } = await history(f, 'image', 'completed', 30, true);
-        const legacyPath = path.join(f.operations.dataDirectory, 'budget/deleted.json');
-        await mkdir(path.dirname(legacyPath), { recursive: true });
-        await writeFile(legacyPath, JSON.stringify({ entries: [
-            { id: JSON.stringify(['openai', 'old-completed-job']), chargedAt: new Date().toISOString(), estimatedJpy: 30, actualJpy: 25, isPending: false, isUnsettled: true },
-            { id: JSON.stringify(['modelark', 'old-pending-job']), chargedAt: new Date().toISOString(), estimatedJpy: 40, isPending: true, isUnsettled: false },
-            { id: JSON.stringify([take.engine.engineId, take.job.engineJobId]), chargedAt: new Date().toISOString(), estimatedJpy: 40, isPending: true, isUnsettled: false },
-            { id: JSON.stringify([take.engine.engineId, take.id]), chargedAt: new Date().toISOString(), estimatedJpy: 40, isPending: true, isUnsettled: false },
-        ] }));
+    await check('existing history is imported into the ledger once and monthly usage reads only the ledger', async (f) => {
+        await history(f, 'image', 'completed', 30, true);
         await f.operations.initializeBudget(); await f.operations.initializeBudget();
-        await assert.rejects(access(legacyPath), { code: 'ENOENT' });
         f.operations.listGenerationTakes = async () => { throw new Error('Monthly usage must not scan projects'); };
-        assert.deepEqual(await f.operations.monthlyUsage(), { actualJpy: 55, committedJpy: 40, monthlyLimitJpy: null });
-        assert.equal(JSON.parse(await readFile(path.join(f.operations.dataDirectory, 'budget/ledger.json'), 'utf8')).entries.length, 3);
+        assert.deepEqual(await f.operations.monthlyUsage(), { actualJpy: 30, committedJpy: 0, monthlyLimitJpy: null });
+        assert.equal(JSON.parse(await readFile(path.join(f.operations.dataDirectory, 'budget/ledger.json'), 'utf8')).entries.length, 1);
     });
     await check('unapproved reservations stay outside the ledger, approved groups have one entry', async (f) => {
         const session = await f.operations.createSession(f.project.id, 'Reservations', undefined, 'image');

@@ -9,9 +9,9 @@ import { z } from 'zod';
 
 import { capabilities, engineCapabilities } from '~/.server/engines/capabilities';
 import { locateReference, referenceDuration, type ReferenceSearch } from '~/.server/engines/references';
-import { audioExtensions, identify, imageExtensions, readJSON, recycle, replaceFile, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
+import { audioExtensions, identify, imageExtensions, readJSON, replaceFile, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
 import { characterPatchSchema, characterSchema, vconCutBaseSchema, vconCutSchema, vconSchema, worldSchema, type Character, type Composition, type FileIdentity, type VCon, type VConCut, type World } from '~/.server/schema';
-import { cutTimings, exportFramesVideo, exportRangeVideo, type CutTiming, type ExportedVideo, type RenderedCutPiece } from '~/.server/vcon-export';
+import { cutTimings, exportRangeVideo, type CutTiming, type ExportedVideo, type RenderedCutPiece } from '~/.server/vcon-export';
 import { exportVConToYmmp } from '~/.server/ymmp';
 
 const execute = promisify(execFile);
@@ -53,6 +53,29 @@ export type CharacterEntry = Character & { isSaved: boolean; rootPath: string };
 export type VConView = { vcon: VCon; missingFiles: string[] };
 export type VConExport = ExportedVideo & { path: string; rootPath: string };
 export const vconCutInputSchema = vconCutBaseSchema.partial();
+/** Vコンテ全体の設定の部分更新。値の範囲は保存時に vconSchema で検証する */
+export const vconSettingsInputSchema = z.object({
+    fps: z.number().int().positive().max(120).optional(),
+    resolution: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }).optional(),
+    bpm: z.number().positive().nullable().optional(),
+    bpmOffsetSec: z.number().optional(),
+    audioTracks: z.object({
+        // id が既存のトラックと一致すれば指定した項目だけを上書きし、なければ追加する
+        upsert: z.array(z.object({
+            id: z.string().min(1).optional(),
+            filePath: z.string().min(1).optional(),
+            label: z.string().optional(),
+            startSec: z.number().nonnegative().optional(),
+            inSec: z.number().nonnegative().optional(),
+            outSec: z.number().positive().optional(),
+            volume: z.number().nonnegative().max(400).optional(),
+            fadeInSec: z.number().nonnegative().optional(),
+            fadeOutSec: z.number().nonnegative().optional(),
+            muted: z.boolean().optional(),
+        })).optional(),
+        remove: z.array(z.string().min(1)).optional(),
+    }).optional(),
+});
 export type VConCutInput = z.input<typeof vconCutInputSchema>;
 export type WorldInput = Omit<z.input<typeof worldSchema>, 'id' | 'schemaVersion'> & { id?: string };
 export const snapshotDestinationSchema = z.union([
@@ -166,10 +189,14 @@ export class VConStudio {
             if (isSame === true) continue;
             try {
                 await this.operations.changeSession(projectID, sessionId, (session) => {
-                    session.linkedCutIds = [...after];
+                    // 範囲から作ったセッションの並び順を保つため、残るカットは既存の順のまま、増えたカットは末尾へ足す
+                    const kept = (session.linkedCutIds ?? []).filter((id) => after.has(id));
+                    session.linkedCutIds = [...kept, ...[...after].filter((id) => !kept.includes(id))];
                 });
-            } catch {
-                // 既に削除されたセッションへの同期失敗は無視する
+            } catch (error) {
+                // 既に削除されたセッションへの同期失敗だけを無視し、それ以外は原因を追えるようにログへ残す
+                const isMissing = (error as NodeJS.ErrnoException).code === 'ENOENT' || (error instanceof Error && error.message.includes('見つかりません'));
+                if (isMissing === false) console.warn('Session link sync failed', { projectID, sessionId, error });
             }
         }
     }
@@ -184,7 +211,9 @@ export class VConStudio {
         const partial = vconCutInputSchema.parse(input);
         z.number().int().nonnegative().optional().parse(index);
         let cut!: VConCut;
+        let previousCuts: VConCut[] = [];
         const vcon = await this.change(projectID, (current) => {
+            previousCuts = current.cuts;
             const id = partial.id ?? randomUUID();
             const position = current.cuts.findIndex((item) => item.id === id);
             if (position < 0 && partial.durationSec === undefined) throw new Error('新しいカットには尺 (durationSec) を指定してください。');
@@ -195,19 +224,25 @@ export class VConStudio {
             cuts.splice(Math.min(index ?? (position >= 0 ? position : cuts.length), cuts.length), 0, cut);
             return { ...current, cuts };
         });
+        // カットの linkedSessionIds を変えたときは、相手の Session.json の linkedCutIds も揃える
+        await this.syncSessionLinksFromDiff(projectID, previousCuts, vcon.cuts);
         return { vcon, cut };
     }
 
-    /** カットを削除する。
+    /** カットを削除する。紐づいていたセッションの linkedCutIds からもそのカットを外す。
      * @param projectID 作品 ID
      * @param cutId カット ID
      * @returns 保存した Vコンテ
      */
     async deleteCut(projectID: string, cutId: string): Promise<VCon> {
-        return this.change(projectID, (current) => {
+        let previousCuts: VConCut[] = [];
+        const vcon = await this.change(projectID, (current) => {
             if (!current.cuts.some((cut) => cut.id === cutId)) throw new Error('カットが見つかりません。Vコンテを読み直してください。');
+            previousCuts = current.cuts;
             return { ...current, cuts: current.cuts.filter((cut) => cut.id !== cutId) };
         });
+        await this.syncSessionLinksFromDiff(projectID, previousCuts, vcon.cuts);
+        return vcon;
     }
 
     /** カットを指定した順に並べ替える。
@@ -222,6 +257,44 @@ export class VConStudio {
                 throw new Error('カットの一覧が変わりました。Vコンテを読み直して並べ替えてください。');
             }
             return { ...current, cuts: cutIds.map((id) => current.cuts.find((cut) => cut.id === id)!) };
+        });
+    }
+
+    /** カット列を上書きせずに、Vコンテ全体の設定 (fps・解像度・BPM・音声トラック) だけを更新する。
+     * 音声トラックは id で照合して指定した項目だけを上書きし、id がないか見つからなければ新しいトラックとして追加する。
+     * @param projectID 作品 ID
+     * @param input 変更する設定
+     * @returns 保存した Vコンテ
+     */
+    async updateSettings(projectID: string, input: z.input<typeof vconSettingsInputSchema>): Promise<VCon> {
+        const valid = vconSettingsInputSchema.parse(input);
+        const { project, directory } = await this.project(projectID);
+        const durationCacheDir = path.join(this.operations.dataDirectory, 'cache/durations');
+        // 新しいトラックで終了位置を省略したときは、素材の尺を読んでから VCon.json のロックに入る
+        const upserts = await Promise.all((valid.audioTracks?.upsert ?? []).map(async (track) => {
+            // 置き場全体からのパスが渡されたときも、VCon.json に書く作品内パスへ揃える
+            const normalized = track.filePath?.replaceAll('\\', '/');
+            const filePath = normalized?.startsWith(`${project.path}/`) ? normalized.slice(project.path.length + 1) : normalized;
+            const outSec = track.outSec ?? (filePath && track.id === undefined ? await referenceDuration(await resolveInside(directory, filePath), durationCacheDir) : undefined);
+            return { ...track, filePath, outSec };
+        }));
+        return this.change(projectID, (current) => {
+            const removed = new Set(valid.audioTracks?.remove ?? []);
+            const unknown = [...removed].filter((id) => !current.audioTracks.some((track) => track.id === id));
+            if (unknown.length) throw new Error(`音声トラック ${unknown.join('・')} が見つかりません。Vコンテを読み直してください。`);
+            const audioTracks = current.audioTracks.filter((track) => !removed.has(track.id));
+            for (const track of upserts) {
+                const defined = Object.fromEntries(Object.entries(track).filter(([, value]) => value !== undefined));
+                const position = track.id === undefined ? -1 : audioTracks.findIndex((item) => item.id === track.id);
+                // 既存のトラックは指定した項目だけを上書きし、新しいトラックは開始位置と使う範囲の既定値を補う
+                if (position >= 0) audioTracks[position] = { ...audioTracks[position], ...defined };
+                else {
+                    if (!track.filePath) throw new Error('新しい音声トラックには素材の作品内パス (filePath) を指定してください。');
+                    audioTracks.push({ startSec: 0, inSec: 0, label: '', volume: 100, fadeInSec: 0, fadeOutSec: 0, muted: false, ...defined, id: track.id ?? randomUUID() } as VCon['audioTracks'][number]);
+                }
+            }
+            const settings = Object.fromEntries(Object.entries({ fps: valid.fps, resolution: valid.resolution, bpm: valid.bpm, bpmOffsetSec: valid.bpmOffsetSec }).filter(([, value]) => value !== undefined));
+            return { ...current, ...settings, audioTracks };
         });
     }
 
@@ -416,19 +489,6 @@ export class VConStudio {
         });
     }
 
-    /** ワールドのフォルダ (World.json と Assets) をごみ箱へ送る。
-     * @param projectID 作品 ID
-     * @param worldId World.json の id
-     */
-    async deleteWorld(projectID: string, worldId: string): Promise<void> {
-        const { directory } = await this.project(projectID);
-        const worldsDirectory = await resolveInside(directory, worldsPath);
-        const world = await this.readWorld(projectID, worldId);
-        const target = await resolveInside(directory, `${worldsPath}/${world.folder}`);
-        await serialize(worldsDirectory, () => recycle([target]));
-        this.operations.sync.notify();
-    }
-
     /** 共有ライブラリのキャラクターを一覧する。Character.json がないキャラクターは既定値で返す。
      * @returns キャラクターの一覧
      */
@@ -513,24 +573,6 @@ export class VConStudio {
         return this.saveExport(directory, this.exportName(options.name, 'VCon', '.mp4'), () => exportRangeVideo({
             vcon, range, directory, includeAudio: options.includeAudio ?? true, resolveTake: this.takeResolver(views),
             renderedCutPieces: options.renderedCutPieces,
-            temporaryDirectory: path.join(this.operations.dataDirectory, 'cache/vcon-export'),
-        }));
-    }
-
-    /** 画面で描いたフレームの PNG 列から MP4 を作り、03_Previs/Exports へ書き出す。
-     * @param projectID 作品 ID
-     * @param frames フレームの PNG (再生順)
-     * @param options ファイル名・音声の範囲 (Vコンテ上の開始秒)・音声を含めるか
-     * @returns 保存先と尺
-     */
-    async exportFrames(projectID: string, frames: Uint8Array[], options: { name?: string; startSec?: number; includeAudio?: boolean } = {}): Promise<VConExport> {
-        if (frames.length === 0) throw new Error('書き出すフレームがありません。');
-        const { directory } = await this.project(projectID);
-        const { vcon } = await this.read(projectID);
-        const views = (await this.operations.openProject(projectID)).sessions;
-        return this.saveExport(directory, this.exportName(options.name, 'VCon', '.mp4'), () => exportFramesVideo({
-            vcon, frames, directory, startSec: options.startSec, includeAudio: options.includeAudio ?? options.startSec !== undefined,
-            resolveTake: this.takeResolver(views),
             temporaryDirectory: path.join(this.operations.dataDirectory, 'cache/vcon-export'),
         }));
     }
@@ -669,6 +711,9 @@ export class VConStudio {
      * @param isLinked true で紐づけ、false で解除
      */
     async setCutSessionLink(projectID: string, cutId: string, sessionId: string, isLinked: boolean): Promise<void> {
+        // 片側だけに紐づけが残らないよう、カットとセッションがあることを書き込みの前に確認する
+        if (!(await this.read(projectID)).vcon.cuts.some((cut) => cut.id === cutId)) throw new Error('カットが見つかりません。Vコンテを読み直してください。');
+        if (isLinked === true && !(await this.operations.openProject(projectID, { includeTileMetadata: false })).sessions.some((session) => session.id === sessionId)) throw new Error('セッションが見つかりません。セッションの一覧を読み直してください。');
         await this.change(projectID, (current) => ({
             ...current,
             cuts: current.cuts.map((cut) => {
@@ -716,7 +761,9 @@ export class VConStudio {
         const filePath = relative.split(path.sep).join('/');
         const takeDuration = await referenceDuration(takeFile, path.join(this.operations.dataDirectory, 'cache/durations'));
         const linkedCutIds = session.linkedCutIds;
-        const storedTimings = session.cutTimings;
+        const linkedSet = new Set(linkedCutIds);
+        // 作成時に記録した区間のうち、紐づけを外したカットの区間は当て込みの対象から除く
+        const storedTimings = session.cutTimings?.filter(({ cutId }) => linkedSet.has(cutId));
         const updatedCutIds: string[] = [];
         await this.change(projectID, (current) => {
             updatedCutIds.length = 0;

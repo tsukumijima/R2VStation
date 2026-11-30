@@ -2,14 +2,16 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { z } from 'zod';
 
-import { characterPatchSchema, compositionSchema, ratingChangeSchema, takeSchema, vconSchema, worldSchema } from '~/.server/schema';
+import { evaluateAutoPolicy } from '~/.server/auto-policy';
+import { expandPrompt, promptToText } from '~/.server/engines/prompt';
+import { characterPatchSchema, compositionSchema, ratingChangeSchema, takeSchema, vconSchema, worldSchema, type Composition } from '~/.server/schema';
 import { uploadDestinationSchema } from '~/.server/ui-state';
-import { vconCutInputSchema } from '~/.server/vcon';
+import { vconCutInputSchema, vconSettingsInputSchema } from '~/.server/vcon';
 import { cutTimings } from '~/.server/vcon-export';
 import { workerOptionsSchema } from '~/.server/worker';
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { Operations } from '~/.server/operations';
+import type { Operations, SessionView } from '~/.server/operations';
 
 const sessionInput = { projectID: z.string().uuid(), sessionID: z.string().uuid() };
 const takeIDsInput = z.array(z.string().uuid()).min(1);
@@ -18,6 +20,21 @@ const pageInput = {
     limit: z.number().int().min(1).max(50).default(20),
 };
 const readOnly = { readOnlyHint: true, openWorldHint: false };
+const pathNote = 'パスは作品フォルダからのパス (02_Reference/... ) と、作品ルートからのパス (作品フォルダ名/... や Library/...) のどちらでも指定できます。';
+
+/** 素材ツールの設定キーごとに、値の形と使えるツールをまとめた入力スキーマ。
+ * Worker のスキーマ (workerOptionsSchema) から作り、LLM がキー名を推測せずに済むようにする。
+ */
+const materialOptionKeys = new Map<string, { schema: z.ZodType; tools: string[] }>();
+for (const member of workerOptionsSchema.options) {
+    for (const [key, schema] of Object.entries(member.shape)) {
+        if (key === 'tool') continue;
+        const entry = materialOptionKeys.get(key) ?? { schema: schema instanceof z.ZodDefault ? schema.unwrap() as z.ZodType : schema, tools: [] as string[] };
+        entry.tools.push(member.shape.tool.value);
+        materialOptionKeys.set(key, entry);
+    }
+}
+const materialOptionsInput = z.object(Object.fromEntries([...materialOptionKeys].map(([key, { schema, tools }]) => [key, schema.optional().describe(`使うツール: ${tools.join('・')}`)])));
 
 /** 一覧を指定範囲で切り出し、総件数と続きの取得位置を返す。
  * @param items 絞り込み済みの一覧
@@ -38,14 +55,39 @@ function textResult(value: unknown): CallToolResult {
     return { content: [{ type: 'text', text: JSON.stringify(value) }] };
 }
 
+/** 参照の並びに、種類ごとの番号 (@Image 1 など) と現在の場所・見つからない理由を添える。
+ * @param session セッション
+ * @returns 番号付きの参照の並び
+ */
+function numberedReferences(session: SessionView) {
+    const numbers = { image: 0, video: 0, audio: 0 };
+    return session.draft.references.map((reference) => {
+        const number = ++numbers[reference.kind];
+        const label = `@${{ image: 'Image', video: 'Video', audio: 'Audio' }[reference.kind]} ${number}`;
+        return { ...reference, number, label, ...session.referenceAvailability.find((item) => item.refId === reference.refId) };
+    });
+}
+
 /** 画面と共有する操作だけを、作業単位のツールとして登録する。
  * @param operations サーバーが所有する操作層
  * @returns リクエスト専用の MCP サーバー
  */
 export function createMcpServer(operations: Operations): McpServer {
     const server = new McpServer({ name: 'R2VStation', version: '1.0.0' }, {
-        instructions: '作品とセッションを選び、参照の並びを確認してプロンプトを保存してください。生成は、人がセッション画面で設定した自律生成ポリシーの枠内なら submit_generation で即座に投入できます。自律生成ポリシー自体は安全のため画面から人だけが変更でき、MCP からは変更できません。枠がない・超えるときは人にセッション画面で枠を開けてもらうか、reserve_generation で予約して対象セッション画面から確認・投入してもらってください。映像は get_take_tiles の画像で確認できます。Vコンテ (get_vcon・upsert_vcon_cut など) は作品の主画面で、カットの範囲から生成セッションを作れます (create_session_from_vcon_range)。',
+        instructions: '作品とセッションを選び (get_current_context で人が直前に開いていた場所を確認できます)、参照の並びを確認してプロンプトを保存してください。生成の前に estimate_generation で見積もりと自律生成ポリシーの判定を確認できます。生成は、人がセッション画面で設定した自律生成ポリシーの枠内なら submit_generation で即座に投入できます。自律生成ポリシー自体は安全のため画面から人だけが変更でき、MCP からは変更できません。枠がない・超えるときは人にセッション画面で枠を開けてもらうか、reserve_generation で予約して対象セッション画面から確認・投入してもらってください。テイク・参照画像・素材ツールの結果は view_media の画像で確認できます。Vコンテ (get_vcon・upsert_vcon_cut など) は作品の主画面で、カットの範囲から生成セッションを作れます (create_session_from_vcon_range)。',
     });
+
+    /** 作品ルートからのパスに、作品フォルダからのパスを添える。
+     * @param projectID 作品 ID
+     * @param rootPath 作品ルートからの相対パス
+     * @returns path (作品フォルダ内なら作品フォルダからのパス、外なら作品ルートからのパス) と rootPath
+     */
+    const pathsOf = async (projectID: string, rootPath: string) => {
+        const { projectPath } = await operations.resolveProjectPath(projectID, rootPath);
+        return { path: projectPath ?? rootPath, rootPath };
+    };
+
+    // ---- 作品とセッション ----
 
     server.registerTool('list_projects', {
         description: '作品を一覧します。名前の部分一致とページ指定が使えます。total と nextOffset で続きを確認してください。',
@@ -56,14 +98,24 @@ export function createMcpServer(operations: Operations): McpServer {
             .map(({ id, name, path }) => ({ id, name, path })), offset, limit));
     });
 
+    server.registerTool('get_current_context', {
+        description: '人が画面で直前に開いていた作品とセッション (lastLocation) と、全作品の承認待ちの件数を返します。作業対象が指定されていないときの手掛かりにしてください。',
+        inputSchema: {}, annotations: readOnly,
+    }, async () => {
+        const [location, navigation] = await Promise.all([operations.lastLocation(), operations.navigation()]);
+        const project = location ? navigation.projects.find((item) => item.id === location.projectID) : undefined;
+        return textResult({ lastLocation: location ? { ...location, projectName: project?.name } : null, pendingApprovalCount: navigation.pendingApprovalCount });
+    });
+
     server.registerTool('list_sessions', {
-        description: '作品内のセッション名とテイク数、承認待ちの件数を一覧します。中身は get_session で取得してください。',
+        description: '作品内のセッション名とテイク数 (削除済みを除き、画像の同時生成は1件と数える)、承認待ちの件数を一覧します。中身は get_session で取得してください。',
         inputSchema: { projectID: sessionInput.projectID, query: z.string().default(''), ...pageInput }, annotations: readOnly,
     }, async ({ projectID, query, offset, limit }) => {
-        const { sessions } = await operations.openProject(projectID);
+        const { sessions } = await operations.openProject(projectID, { includeTileMetadata: false });
         return textResult(page(sessions.filter((item) => item.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map((session) => ({
-            id: session.id, name: session.name, kind: session.kind, takeCount: session.takes.length,
-            reservedCount: session.takes.filter((take) => take.status === 'reserved').length,
+            id: session.id, name: session.name, kind: session.kind, createdAt: session.createdAt,
+            takeCount: new Set(session.takes.filter((take) => take.status !== 'deleted').map((take) => take.groupID ?? take.id)).size,
+            reservedCount: new Set(session.takes.filter((take) => take.status === 'reserved').map((take) => take.groupID ?? take.id)).size,
         })), offset, limit));
     });
 
@@ -75,40 +127,131 @@ export function createMcpServer(operations: Operations): McpServer {
         return textResult({ message: 'セッションを作りました。', sessionID: session.id, name: session.name, kind: session.kind });
     });
 
+    server.registerTool('rename_session', {
+        description: 'セッションの表示名とフォルダ名を変更します。',
+        inputSchema: { ...sessionInput, name: z.string().min(1) },
+    }, async ({ projectID, sessionID, name }) => {
+        const session = await operations.renameSession(projectID, sessionID, name);
+        return textResult({ message: 'セッションの名前を変更しました。', sessionID: session.id, name: session.name, path: session.path });
+    });
+
+    server.registerTool('duplicate_session', {
+        description: 'セッションのフォルダ (下書き・版・テイクのファイル) を複製します。複製先は新しい ID になり、生成待ちのテイクは承認待ちに戻り、自律生成ポリシーは引き継ぎません (枠を増やさないため)。',
+        inputSchema: { ...sessionInput, name: z.string().min(1) },
+    }, async ({ projectID, sessionID, name }) => {
+        const session = await operations.duplicateSession(projectID, sessionID, name);
+        return textResult({ message: 'セッションを複製しました。', sessionID: session.id, name: session.name, path: session.path, hasAutoPolicy: session.autoPolicy !== undefined });
+    });
+
     server.registerTool('get_session', {
-        description: '設定、PromptDoc、参照の並びと種類ごとの番号、展開した全文、テイクの状態と評価を返します。takeID で絞ると、そのテイクの送信全文と参照も返します。全文の @Image 1 / @Video 1 / @Audio 1 は種類ごとの番号です。',
-        inputSchema: { ...sessionInput, takeID: z.string().uuid().optional(), status: takeSchema.in.shape.status.optional(), isRejected: z.boolean().optional(), ...pageInput },
+        description: 'セッションの設定、PromptDoc (prompt)、定型文ブロックを {{block:名前}} の行で残した全文 (promptText)、参照の並びと種類ごとの番号、展開した全文 (expandedPrompt)、紐づく Vコンテのカット (linkedCutIds・cutTimings)、版の一覧、テイクを返します。テイクは既定で削除済みを除き古い順です。version を指定するとその版の composition・blocks・展開した全文を返します。takeID で絞ると、そのテイクの送信全文と参照も返します。全文の @Image 1 / @Video 1 / @Audio 1 は種類ごとの番号です。',
+        inputSchema: {
+            ...sessionInput, takeID: z.string().uuid().optional(), status: takeSchema.in.shape.status.optional(), isRejected: z.boolean().optional(),
+            includeDeleted: z.boolean().default(false), order: z.enum(['oldest', 'newest']).default('oldest'), version: z.number().int().positive().optional(), ...pageInput,
+        },
         annotations: readOnly,
-    }, async ({ projectID, sessionID, takeID, status, isRejected, offset, limit }) => {
-        const { session, expandedPrompt, promptError } = await operations.readSession(projectID, sessionID);
-        const numbers = { image: 0, video: 0, audio: 0 };
-        const takes = session.takes.filter((take) => (!takeID || take.id === takeID) && (!status || take.status === status) && (isRejected === undefined || take.isRejected === isRejected));
+    }, async ({ projectID, sessionID, takeID, status, isRejected, includeDeleted, order, version, offset, limit }) => {
+        const { session, blocks, expandedPrompt, promptError } = await operations.readSession(projectID, sessionID);
+        /** 版の内容を展開する。記録された定型文がなければ現在の定型文で展開し、展開できなければ理由を返す。
+         * @param composition 版の入力
+         * @param versionBlocks 版に記録された定型文
+         * @returns 展開した全文か理由
+         */
+        const expandVersion = (composition: Composition, versionBlocks = blocks) => {
+            try { return { expandedPrompt: expandPrompt(composition, versionBlocks) }; }
+            catch (error) { return { promptError: error instanceof Error ? error.message : String(error) }; }
+        };
+        const selected = version === undefined ? undefined : session.versions.find((item) => item.version === version);
+        if (version !== undefined && !selected) throw new Error(`版 ${version} はありません。versions で版の番号を確認してください。`);
+        // 取得するテイクを絞り込み、指定した順に並べる (takeID を指定したときは削除済みでも返す)
+        const takes = session.takes.filter((take) => (takeID ? take.id === takeID : includeDeleted || take.status !== 'deleted')
+            && (!status || take.status === status) && (isRejected === undefined || take.isRejected === isRejected))
+            .sort((left, right) => (left.number - right.number || (left.groupIndex ?? 0) - (right.groupIndex ?? 0)) * (order === 'newest' ? -1 : 1));
         return textResult({
-            takeCount: session.takes.length, takes: page(takes.map((take) => ({
-                id: take.id, number: take.number, version: take.version, status: take.status, isRejected: take.isRejected,
-                groupID: take.groupID, groupIndex: take.groupIndex, groupSize: take.groupSize,
-                ratings: take.ratings, memo: take.memo, hasTile: !!take.tile, engine: take.engine, cost: take.cost,
-                error: take.job?.error?.message,
+            id: session.id, name: session.name, kind: session.kind, path: session.path, createdAt: session.createdAt,
+            engine: session.draft.engine, prompt: session.draft.prompt, promptText: promptToText(session.draft, blocks),
+            references: numberedReferences(session), expandedPrompt, promptError,
+            linkedCutIds: session.linkedCutIds ?? [], cutTimings: session.cutTimings ?? [],
+            versions: session.versions.map((item) => {
+                const expanded = expandVersion(item.composition, item.blocks ?? blocks);
+                return {
+                    version: item.version, createdAt: item.createdAt, engineId: item.composition.engine.engineId, model: item.composition.engine.model,
+                    resolution: item.composition.engine.resolution, ratio: item.composition.engine.ratio, duration: item.composition.engine.duration,
+                    referenceCount: item.composition.references.length, preview: expanded.expandedPrompt?.slice(0, 80),
+                };
+            }),
+            ...(selected ? { selectedVersion: { version: selected.version, createdAt: selected.createdAt, composition: selected.composition, blocks: selected.blocks ?? [], promptText: promptToText(selected.composition, selected.blocks ?? blocks), ...expandVersion(selected.composition, selected.blocks ?? blocks) } } : {}),
+            takes: page(takes.map((take) => ({
+                id: take.id, number: take.number, version: take.version, status: take.status, isRejected: take.isRejected, origin: take.origin, createdAt: take.createdAt,
+                groupID: take.groupID, groupIndex: take.groupIndex, groupSize: take.groupSize, path: take.path, hasTile: !!take.tile,
+                durationSec: take.engine && take.engine.duration > 0 ? take.engine.duration : take.runwaySource?.duration,
+                ratings: take.ratings, memo: take.memo, engine: take.engine, runwaySource: take.runwaySource, cost: take.cost, draftOf: take.draftOf,
+                approval: take.approval ? { via: take.approval.via, isAutoPolicy: take.approval.isAutoPolicy === true, approvedAt: take.approval.approvedAt } : undefined,
+                job: take.job ? { progress: take.job.progress, queuePosition: take.job.queuePosition, engineStatus: take.job.engineStatus, error: take.job.error?.message, submittedAt: take.job.submittedAt, completedAt: take.job.completedAt } : undefined,
                 ...(takeID ? { sentPrompt: take.sentPrompt, sentReferences: take.sentReferences } : {}),
             })), offset, limit),
-            id: session.id, name: session.name, kind: session.kind, engine: session.draft.engine, prompt: session.draft.prompt,
-            references: session.draft.references.map((reference) => ({
-                ...reference, number: ++numbers[reference.kind], ...session.referenceAvailability.find((item) => item.refId === reference.refId),
-            })), expandedPrompt, promptError,
         });
     });
 
+    // ---- 参照とプロンプト ----
+
     server.registerTool('search_references', {
-        description: '名前と説明文で参照を検索します。projectID を指定すると作品の参照と共有ライブラリ、省略すると共有ライブラリを検索します。',
+        description: '名前と説明文で参照を検索します。projectID を指定すると作品の参照と共有ライブラリ、省略すると共有ライブラリを検索します。path は作品ルートからのパスです。',
         inputSchema: { projectID: sessionInput.projectID.optional(), query: z.string().default(''), ...pageInput }, annotations: readOnly,
     }, async ({ projectID, query, offset, limit }) => textResult(page(await operations.searchReferences(query, projectID), offset, limit)));
 
+    server.registerTool('save_reference_description', {
+        description: `参照ファイルに説明文を付けます (search_references の検索対象になります)。projectID を省略したときは作品ルートからのパスで指定してください。${pathNote}`,
+        inputSchema: { projectID: sessionInput.projectID.optional(), path: z.string().min(1), description: z.string() },
+    }, async ({ projectID, path, description }) => {
+        const rootPath = projectID ? (await operations.resolveProjectPath(projectID, path)).rootPath : path;
+        await operations.saveReferenceDescription(rootPath, description);
+        return textResult({ message: '参照の説明を保存しました。', rootPath });
+    });
+
+    server.registerTool('list_prompt_blocks', {
+        description: '共有ライブラリの定型文ブロックを一覧します。save_prompt_draft の全文に {{block:名前}} の行を書くと、そのブロックをプロンプトに配置できます。',
+        inputSchema: {}, annotations: readOnly,
+    }, async () => textResult((await operations.listBlocks()).map((block) => ({
+        id: block.id, name: block.name, usageCount: block.usageCount, updatedAt: block.updatedAt,
+        // ブロックの中の参照はファイルの身元で指すので、読めるようにファイル名で示す
+        text: block.content.paragraphs.map((paragraph) => paragraph.map((inline) => inline.type === 'text' ? inline.text : `@(${'path' in inline ? inline.path.split('/').at(-1) : '参照'})`).join('')).join('\n'),
+    }))));
+
     server.registerTool('save_prompt_draft', {
-        description: 'セッションへプロンプトの下書きを保存します。prompt は PromptDoc (segments) または @Image 1 / @Video 1 / @Audio 1 を含む全文です。番号を参照の種類ごとの並びから refId に変換します。references を省略すると現在の並びを、engine (エンジン・モデル・解像度・縦横比・尺など) を省略すると現在の設定を使います。保存した下書きは人が開いている画面にそのまま反映されるので、予約の前に設定もここで揃えてください。生成や課金は行いません。',
-        inputSchema: { ...sessionInput, prompt: z.union([z.string(), compositionSchema.shape.prompt]), references: compositionSchema.shape.references.optional(), engine: compositionSchema.shape.engine.optional() },
+        description: 'セッションの下書きに、プロンプト・参照の並び・生成の設定のうち指定したものだけを保存します。prompt は PromptDoc (segments) か全文で、全文の @Image 1 / @Video 1 / @Audio 1 は参照の種類ごとの番号として refId に変換し、{{block:名前}} の行は定型文ブロックとして配置します (get_session の promptText をそのまま編集して戻すと、人が配置したブロックとその書き換えを保てます)。prompt・references・engine (エンジン・モデル・解像度・縦横比・尺など) は省略すると現在の値を使い、engine は能力表で選べる組み合わせか検証します。保存した下書きは人が開いている画面にそのまま反映されます。生成や課金は行いません。',
+        inputSchema: { ...sessionInput, prompt: z.union([z.string(), compositionSchema.shape.prompt]).optional(), references: compositionSchema.shape.references.optional(), engine: compositionSchema.shape.engine.optional() },
     }, async ({ projectID, sessionID, prompt, references, engine }) => {
         const session = await operations.savePromptDraft(projectID, sessionID, prompt, references, engine);
-        return textResult({ message: 'プロンプトの下書きを保存しました。', sessionID: session.id });
+        return textResult({ message: 'プロンプトの下書きを保存しました。', sessionID: session.id, engine: session.draft.engine });
+    });
+
+    server.registerTool('edit_session_references', {
+        description: `下書きの参照の並びを、ファイルの身元や refId を組み立てずに編集します。removeRefIds で外す → order (外した後に残るすべての refId) で並べ替える → appendPaths のファイルを末尾へ追加する、の順に1回で適用します。includeAudio は refId か参照のパスをキーにして、参照動画の音声をエンジンへ渡すか (false で映像だけ) を設定します。プロンプトで使っている参照は外せません。${pathNote} 返す references の label がプロンプトで使う番号です。`,
+        inputSchema: { ...sessionInput, appendPaths: z.array(z.string().min(1)).optional(), removeRefIds: z.array(z.string().uuid()).optional(), order: z.array(z.string().uuid()).optional(), includeAudio: z.record(z.string(), z.boolean()).optional() },
+    }, async ({ projectID, sessionID, appendPaths, removeRefIds, order, includeAudio }) => {
+        const session = await operations.editReferences(projectID, sessionID, { appendPaths, removeRefIds, order, includeAudio });
+        return textResult({ message: '参照の並びを更新しました。', references: numberedReferences(session) });
+    });
+
+    // ---- 生成 ----
+
+    server.registerTool('estimate_generation', {
+        description: '生成を投入せずに、日本円の見積もり (estimatedJpy)・クレジット・課金の有無・接続状態、送信する全文と文字数、固定される入力 (composition)、自律生成ポリシーの判定 (autoPolicy: 投入できるか・理由・残りの枠)、今月の利用額、このセッションの種類で選べる全モデルの能力表 (capabilities) を返します。composition 省略時は保存済みの下書き、draftTakeID 指定時はその下書きテイクの本生成を見積もります。入力が能力表や参照の上限に合わないときは理由を返します。',
+        inputSchema: { ...sessionInput, composition: compositionSchema.optional(), draftTakeID: z.string().uuid().optional() }, annotations: readOnly,
+    }, async ({ projectID, sessionID, composition, draftTakeID }) => {
+        const session = (await operations.openProject(projectID, { includeTileMetadata: false })).sessions.find((item) => item.id === sessionID);
+        if (!session) throw new Error('セッションが見つかりません。');
+        const quote = await operations.estimateGeneration(projectID, sessionID, composition, draftTakeID, session);
+        const size = session.kind === 'image' ? quote.composition.engine.imageCount ?? 1 : 1;
+        const decision = evaluateAutoPolicy(session, quote.composition.engine.engineId, { takes: size, credits: quote.cost.credits ?? 0, jpy: quote.cost.estimatedJpy }, quote.capabilities.engineLabel);
+        return textResult({
+            estimatedJpy: quote.cost.estimatedJpy, credits: quote.cost.credits, usd: quote.cost.usd, isBillable: quote.capabilities.isBillable,
+            isConnected: quote.capabilities.isConnected, unavailableReason: quote.capabilities.unavailableReason,
+            sentPrompt: quote.sentPrompt, characterCount: quote.characterCount, promptMaxChars: quote.capabilities.promptMaxChars, composition: quote.composition,
+            autoPolicy: { isAllowed: decision.isAllowed, reason: decision.isAllowed ? undefined : decision.reason, remaining: decision.remaining },
+            monthlyUsage: await operations.monthlyUsage(), capabilities: operations.generationCapabilities(session.kind),
+        });
     });
 
     server.registerTool('reserve_generation', {
@@ -119,38 +262,31 @@ export function createMcpServer(operations: Operations): McpServer {
         return textResult({ message: '承認待ちに予約しました。人が画面で確認して投入してください。', takeID: take.id, groupID: take.groupID, groupSize: take.groupSize, status: take.status, cost: take.cost });
     });
 
-    server.registerTool('rate_takes', {
-        description: '複数テイクの映像・音声を1〜3で評価します。null は評価の解除です。全件を1回の undo_take_operation で取り消せます。返る operationId はその操作だけの取り消しに使います。',
-        inputSchema: { ...sessionInput, takeIDs: takeIDsInput, ratings: ratingChangeSchema },
-    }, async ({ projectID, sessionID, takeIDs, ratings }) => {
-        const session = await operations.rateTakes(projectID, sessionID, takeIDs, ratings);
-        return textResult({ message: 'テイクの評価を変更しました。', count: new Set(takeIDs).size, operationId: session.operationId });
+    server.registerTool('submit_generation', {
+        description: 'セッションの自律生成ポリシーの枠内で、承認待ちに止めずに生成を待ち行列へ入れます。ポリシーが無効・提供元が許可されていない・本数やクレジットや金額の上限か今月の上限を超えるときは、理由 (error) と残りの枠 (remaining) を返して投入しません。先に estimate_generation で判定を確認できます。composition 省略時は保存済みの下書き、draftTakeID 指定時はその下書きテイクの本生成です。完了は get_session の status で確認し、view_media で検品してください。',
+        inputSchema: { ...sessionInput, composition: compositionSchema.optional(), draftTakeID: z.string().uuid().optional() },
+    }, async ({ projectID, sessionID, composition, draftTakeID }) => {
+        try {
+            const take = await operations.submitAutonomousGeneration(projectID, sessionID, { composition, draftTakeID, via: 'mcp' });
+            return textResult({ message: '自律生成ポリシーの枠内で、生成を待ち行列に追加しました。', takeID: take.id, groupID: take.groupID, groupSize: take.groupSize, status: take.status, cost: take.cost });
+        } catch (error) {
+            // ポリシーの枠を超えたときは、残りの枠を読める形で返す
+            const remaining = (error as { remaining?: unknown }).remaining;
+            if (remaining === undefined) throw error;
+            return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: error instanceof Error ? error.message : String(error), remaining }) }] };
+        }
     });
 
-    server.registerTool('set_rejected', {
-        description: '複数テイクをまとめて不採用 (isRejected: true)、または採用に戻します (false)。ファイルとタイルを一緒に移し、1回の undo_take_operation で全件を取り消せます。',
-        inputSchema: { ...sessionInput, takeIDs: takeIDsInput, isRejected: z.boolean() },
-    }, async ({ projectID, sessionID, takeIDs, isRejected }) => {
-        const session = await operations.setRejected(projectID, sessionID, takeIDs, isRejected);
-        return textResult({ message: isRejected ? 'テイクを不採用にしました。' : 'テイクを採用に戻しました。', count: new Set(takeIDs).size, operationId: session.operationId });
-    });
-
-    server.registerTool('undo_take_operation', {
-        description: 'セッションで行った直前の評価・採否の変更を取り消します。operationId を指定すると直近10操作からその操作だけを取り消します。複数件への一括操作も1回で戻ります。',
-        inputSchema: { ...sessionInput, operationId: z.string().uuid().optional() },
-    }, async ({ projectID, sessionID, operationId }) => {
-        await operations.undoTakeOperation(projectID, sessionID, operationId);
-        return textResult({ message: 'テイクの操作を元に戻しました。' });
-    });
-
-    server.registerTool('get_take_tiles', {
-        description: 'テイクの構成を確認するタイルを MCP の画像として返します。1回4枚まで、各画像は縦横1600ピクセル以内の JPEG に縮小します。先に get_session の hasTile を確認してください。',
-        inputSchema: { ...sessionInput, takeIDs: z.array(z.string().uuid()).min(1).max(4) }, annotations: readOnly,
-    }, async ({ projectID, sessionID, takeIDs }) => {
-        const images = await operations.readTakeTiles(projectID, sessionID, takeIDs);
-        return { content: images.flatMap<CallToolResult['content'][number]>(({ takeID, data }) => [
-            { type: 'text', text: JSON.stringify({ takeID }) }, { type: 'image', mimeType: 'image/jpeg', data: data.toString('base64') },
-        ]) };
+    server.registerTool('cancel_generation', {
+        description: 'まだ投入していない生成を取り消します。取り消せるのは承認待ちの予約と、自律生成ポリシーで待ち行列に入れたテイクだけで、人が承認した投入は取り消せません。画像の同時生成は組ごと取り消します。',
+        inputSchema: { ...sessionInput, takeID: z.string().uuid() },
+    }, async ({ projectID, sessionID, takeID }) => {
+        await operations.cancelGeneration(projectID, sessionID, takeID, (take) => {
+            // 人が画面で承認した投入は、人の判断を MCP が覆さないよう取り消さない
+            if (take.status === 'reserved' || (take.status === 'queued' && take.approval?.isAutoPolicy === true)) return;
+            throw new Error('人が承認した投入は MCP から取り消せません。取り消すときは承認待ちの画面から人に操作してもらってください。');
+        });
+        return textResult({ message: '投入前の生成を取り消しました。' });
     });
 
     server.registerTool('get_session_auto_policy', {
@@ -158,33 +294,143 @@ export function createMcpServer(operations: Operations): McpServer {
         inputSchema: sessionInput, annotations: readOnly,
     }, async ({ projectID, sessionID }) => textResult(await operations.readSessionAutoPolicy(projectID, sessionID)));
 
-    server.registerTool('submit_generation', {
-        description: 'セッションの自律生成ポリシーの枠内で、承認待ちに止めずに生成を待ち行列へ入れます。ポリシーが無効・提供元が許可されていない・本数やクレジットや金額の上限か今月の上限を超えるときは、理由と残りの枠を返して投入しません。composition 省略時は保存済みの下書き、draftTakeID 指定時はその下書きテイクの本生成です。完了は get_session の status で確認し、get_take_tiles で検品してください。',
-        inputSchema: { ...sessionInput, composition: compositionSchema.optional(), draftTakeID: z.string().uuid().optional() },
-    }, async ({ projectID, sessionID, composition, draftTakeID }) => {
-        const take = await operations.submitAutonomousGeneration(projectID, sessionID, { composition, draftTakeID, via: 'mcp' });
-        return textResult({ message: '自律生成ポリシーの枠内で、生成を待ち行列に追加しました。', takeID: take.id, groupID: take.groupID, groupSize: take.groupSize, status: take.status, cost: take.cost });
+    // ---- テイクの選別と確認 ----
+
+    server.registerTool('rate_takes', {
+        description: '複数テイクの映像・音声を1〜3で評価します。null は評価の解除です。返る operationId を undo_take_operation に渡すと、この操作 (全件) だけを取り消せます。',
+        inputSchema: { ...sessionInput, takeIDs: takeIDsInput, ratings: ratingChangeSchema },
+    }, async ({ projectID, sessionID, takeIDs, ratings }) => {
+        const session = await operations.rateTakes(projectID, sessionID, takeIDs, ratings);
+        return textResult({ message: 'テイクの評価を変更しました。', count: new Set(takeIDs).size, operationId: session.operationId });
     });
 
+    server.registerTool('set_rejected', {
+        description: '複数テイクをまとめて不採用 (isRejected: true)、または採用に戻します (false)。ファイルとタイルを一緒に移します。返る operationId を undo_take_operation に渡すと全件を取り消せます。',
+        inputSchema: { ...sessionInput, takeIDs: takeIDsInput, isRejected: z.boolean() },
+    }, async ({ projectID, sessionID, takeIDs, isRejected }) => {
+        const session = await operations.setRejected(projectID, sessionID, takeIDs, isRejected);
+        return textResult({ message: isRejected ? 'テイクを不採用にしました。' : 'テイクを採用に戻しました。', count: new Set(takeIDs).size, operationId: session.operationId });
+    });
+
+    server.registerTool('save_take_memo', {
+        description: 'テイクのメモを保存します (空文字で消去)。',
+        inputSchema: { ...sessionInput, takeID: z.string().uuid(), memo: z.string() },
+    }, async ({ projectID, sessionID, takeID, memo }) => {
+        await operations.saveTakeMemo(projectID, sessionID, takeID, memo);
+        return textResult({ message: 'テイクのメモを保存しました。' });
+    });
+
+    server.registerTool('undo_take_operation', {
+        description: 'rate_takes・set_rejected が返した operationId の操作だけを取り消します (直近10操作まで)。人が並行して行った操作を戻さないよう、operationId は必須です。',
+        inputSchema: { ...sessionInput, operationId: z.string().uuid() },
+    }, async ({ projectID, sessionID, operationId }) => {
+        await operations.undoTakeOperation(projectID, sessionID, operationId);
+        return textResult({ message: 'テイクの操作を元に戻しました。' });
+    });
+
+    server.registerTool('view_media', {
+        description: `画像を MCP の画像として返します (1回4件まで、縦横1600ピクセル以内の JPEG)。take は動画テイクならタイル画像 (コマを左上から右へ、行ごとに並べたもの) と各コマの動画内の秒 (frameTimes)、画像テイクなら画像そのもの。file は作品か Library の画像 (${pathNote})。material-job は素材ツールの保存前の結果画像 (file 省略時は確認用の画像か主な結果)。透過部分は灰色で表示します。1件の失敗は error として返し、ほかの件は表示します。`,
+        inputSchema: {
+            projectID: sessionInput.projectID,
+            items: z.array(z.discriminatedUnion('kind', [
+                z.object({ kind: z.literal('take'), sessionID: z.string().uuid(), takeID: z.string().uuid() }),
+                z.object({ kind: z.literal('file'), path: z.string().min(1) }),
+                z.object({ kind: z.literal('material-job'), jobID: z.string().uuid(), file: z.string().optional() }),
+            ])).min(1).max(4),
+        },
+        annotations: readOnly,
+    }, async ({ projectID, items }) => {
+        let sessions: SessionView[] | undefined;
+        const content: CallToolResult['content'] = [];
+        let failureCount = 0;
+        // 画像を1件ずつ縮小し、同時に展開する画像を1枚にする
+        for (const item of items) {
+            try {
+                if (item.kind === 'take') {
+                    sessions ??= (await operations.openProject(projectID)).sessions;
+                    const session = sessions.find((entry) => entry.id === item.sessionID);
+                    if (!session) throw new Error('セッションが見つかりません。');
+                    const preview = await operations.readTakePreview(session, item.takeID);
+                    const take = session.takes.find((entry) => entry.id === item.takeID)!;
+                    content.push({ type: 'text', text: JSON.stringify({ ...item, number: take.number, source: preview.source, frameTimes: preview.frameTimes }) }, { type: 'image', mimeType: 'image/jpeg', data: preview.data.toString('base64') });
+                } else if (item.kind === 'file') {
+                    const { rootPath, projectPath } = await operations.resolveProjectPath(projectID, item.path);
+                    const data = await operations.readImagePreview(rootPath);
+                    content.push({ type: 'text', text: JSON.stringify({ kind: item.kind, path: projectPath ?? rootPath, rootPath }) }, { type: 'image', mimeType: 'image/jpeg', data: data.toString('base64') });
+                } else {
+                    const preview = await operations.materials.resultPreview(projectID, item.jobID, item.file);
+                    content.push({ type: 'text', text: JSON.stringify({ ...item, file: preview.name }) }, { type: 'image', mimeType: 'image/jpeg', data: preview.data.toString('base64') });
+                }
+            } catch (error) {
+                failureCount++;
+                content.push({ type: 'text', text: JSON.stringify({ ...item, error: error instanceof Error ? error.message : String(error) }) });
+            }
+        }
+        return { content, ...(failureCount === items.length ? { isError: true } : {}) };
+    });
+
+    server.registerTool('extract_frame', {
+        description: `動画の指定時刻のコマを元の解像度の PNG で切り出して保存します。source は生成テイク (kind: take) か作品内の動画ファイル (kind: video、${pathNote})。destination は作品の 02_Reference/<種類> ({ projectID, kind: Location・Look・Motion・Other }) か、ライブラリのキャラクター ({ character, kind: Capture・Face・Outfit・Sheet・Look }、テイクのときだけ) です。`,
+        inputSchema: {
+            projectID: sessionInput.projectID,
+            source: z.discriminatedUnion('kind', [
+                z.object({ kind: z.literal('take'), sessionID: z.string().uuid(), takeID: z.string().uuid() }),
+                z.object({ kind: z.literal('video'), path: z.string().min(1) }),
+            ]),
+            seconds: z.number().nonnegative(), destination: uploadDestinationSchema,
+        },
+    }, async ({ projectID, source, seconds, destination }) => {
+        let rootPath: string;
+        // 生成テイクは身元を照合して切り出し、作品内の動画は Vコンテと同じ切り出しで作品の参照フォルダへ保存する
+        if (source.kind === 'take') rootPath = (await operations.captureFrame(projectID, source.sessionID, source.takeID, seconds, destination)).path;
+        else {
+            if (!('projectID' in destination) || destination.projectID !== projectID) throw new Error('作品内の動画のコマは、同じ作品の 02_Reference にだけ保存できます。destination に { projectID, kind } を指定してください。');
+            const { projectPath } = await operations.resolveProjectPath(projectID, source.path);
+            if (!projectPath) throw new Error('作品フォルダ内の動画を指定してください。');
+            rootPath = (await operations.vcon.captureVideoFrame(projectID, projectPath, seconds, destination.kind)).path;
+        }
+        return textResult({ message: 'このコマを画像として保存しました。', ...await pathsOf(projectID, rootPath), name: rootPath.split('/').at(-1) });
+    });
+
+    // ---- Vコンテ ----
+
     server.registerTool('get_vcon', {
-        description: 'Vコンテ (03_Previs/VCon.json) を返します。BGM などの音声トラック、カット列 (尺・字コンテ・仮セリフ・モード・キーフレーム・動画ソース・紐づくセッション・採用テイク)、キャラクターの上書きを含みます。cutTimings は各カットの Vコンテ上の開始・終了秒、missingFiles は見つからない素材の作品内パスです。',
-        inputSchema: { projectID: sessionInput.projectID }, annotations: readOnly,
-    }, async ({ projectID }) => {
+        description: 'Vコンテ (03_Previs/VCon.json) を返します。BGM などの音声トラック、カット列 (尺・字コンテ・仮セリフ・モード・動画ソース・紐づくセッション・採用テイク)、キャラクターの上書きを含みます。cutIds でカットを絞れます。キーフレーム (frames) は includeFrames: true のとき (cutIds 指定時の既定) だけ返し、それ以外は frameCount だけ返します。cutTimings は各カットの Vコンテ上の開始・終了秒、missingFiles は見つからない素材の作品内パスです。save_vcon に渡す vcon は、cutIds なし・includeFrames: true で取得してください。',
+        inputSchema: { projectID: sessionInput.projectID, cutIds: z.array(z.string().min(1)).min(1).optional(), includeFrames: z.boolean().optional() }, annotations: readOnly,
+    }, async ({ projectID, cutIds, includeFrames }) => {
         const view = await operations.vcon.read(projectID);
+        const unknown = (cutIds ?? []).filter((id) => !view.vcon.cuts.some((cut) => cut.id === id));
+        if (unknown.length) throw new Error(`カット ${unknown.join('・')} が見つかりません。get_vcon で全カットを確認してください。`);
         const timings = view.vcon.cuts.length ? cutTimings(view.vcon).map(({ cut, startSec, endSec }) => ({ cutId: cut.id, title: cut.title, startSec, endSec })) : [];
-        return textResult({ ...view, cutTimings: timings, totalDurationSec: timings.at(-1)?.endSec ?? 0 });
+        const shouldIncludeFrames = includeFrames ?? cutIds !== undefined;
+        const cuts = view.vcon.cuts.filter((cut) => !cutIds || cutIds.includes(cut.id));
+        return textResult({
+            ...view, vcon: { ...view.vcon, cuts: shouldIncludeFrames ? cuts : cuts.map(({ frames, ...cut }) => ({ ...cut, frameCount: frames.length })) },
+            cutTimings: timings.filter((timing) => !cutIds || cutIds.includes(timing.cutId)), totalDurationSec: timings.at(-1)?.endSec ?? 0,
+        });
     });
 
     server.registerTool('save_vcon', {
-        description: 'Vコンテ全体を保存します。get_vcon で取得した vcon を編集して渡してください。素材のパス (filePath) は作品フォルダからの相対パスです。カット1つの編集は upsert_vcon_cut の方が安全です。',
+        description: 'Vコンテ全体を保存します。get_vcon (cutIds なし・includeFrames: true) で取得した vcon を編集して渡してください。素材のパス (filePath) は作品フォルダからの相対パスです。カット1つの編集は upsert_vcon_cut、fps・解像度・BPM・音声トラック・キャラクターの上書きは update_vcon_settings の方が安全です。',
         inputSchema: { projectID: sessionInput.projectID, vcon: vconSchema },
     }, async ({ projectID, vcon }) => {
         const saved = await operations.vcon.save(projectID, vcon);
         return textResult({ message: 'Vコンテを保存しました。', cutCount: saved.cuts.length });
     });
 
+    server.registerTool('update_vcon_settings', {
+        description: 'カット列を上書きせずに Vコンテの設定を更新します。fps・resolution・bpm (null で解除)・bpmOffsetSec は指定したものだけ変えます。audioTracks.upsert は id が一致するトラックの指定項目だけを上書きし、id がないか見つからなければ追加します (新規は filePath が必須、outSec 省略時は素材の尺)。audioTracks.remove は id で削除します。characterOverrides はキャラクター名ごとに、この作品だけの身長・頭身・識別色・説明を上書きします。素材のパスは作品フォルダからのパスです。',
+        inputSchema: { projectID: sessionInput.projectID, ...vconSettingsInputSchema.shape, characterOverrides: z.record(z.string().min(1), characterPatchSchema).optional() },
+    }, async ({ projectID, characterOverrides, ...settings }) => {
+        const hasSettings = Object.values(settings).some((value) => value !== undefined);
+        let vcon = hasSettings ? await operations.vcon.updateSettings(projectID, settings) : undefined;
+        for (const [name, patch] of Object.entries(characterOverrides ?? {})) vcon = await operations.vcon.setCharacterOverride(projectID, name, patch);
+        if (!vcon) throw new Error('変更する設定を指定してください。');
+        return textResult({ message: 'Vコンテの設定を保存しました。', fps: vcon.fps, resolution: vcon.resolution, bpm: vcon.bpm, bpmOffsetSec: vcon.bpmOffsetSec, audioTracks: vcon.audioTracks, characterOverrides: vcon.characterOverrides });
+    });
+
     server.registerTool('upsert_vcon_cut', {
-        description: 'カットを追加するか、同じ id のカットへ指定した項目だけを上書きします。id を省略すると新しいカットを作ります (durationSec が必須)。index で挿入・移動の位置を指定できます。mode は blank・text (字コンテ)・2d・3d (worldId でワールドを指定)・video (videoSource で作品内の動画の inSec〜outSec を当てる) です。',
+        description: 'カットを追加するか、同じ id のカットへ指定した項目だけを上書きします。id を省略すると新しいカットを作ります (durationSec が必須)。index で挿入・移動の位置を指定できます。mode は blank・text (字コンテ)・2d・3d (worldId でワールドを指定)・video (videoSource で作品内の動画の inSec〜outSec を当てる) です。linkedSessionIds を変えると、セッション側の紐づけも揃えます。',
         inputSchema: { projectID: sessionInput.projectID, cut: vconCutInputSchema, index: z.number().int().nonnegative().optional() },
     }, async ({ projectID, cut, index }) => {
         const result = await operations.vcon.upsertCut(projectID, cut, index);
@@ -192,7 +438,7 @@ export function createMcpServer(operations: Operations): McpServer {
     });
 
     server.registerTool('delete_vcon_cut', {
-        description: 'Vコンテからカットを削除します。紐づいたセッションとテイクのファイルは削除しません。',
+        description: 'Vコンテからカットを削除し、紐づいていたセッションの紐づけからも外します。セッションとテイクのファイルは削除しません。',
         inputSchema: { projectID: sessionInput.projectID, cutId: z.string().min(1) },
     }, async ({ projectID, cutId }) => {
         const vcon = await operations.vcon.deleteCut(projectID, cutId);
@@ -207,8 +453,24 @@ export function createMcpServer(operations: Operations): McpServer {
         return textResult({ message: 'カットを並べ替えました。' });
     });
 
+    server.registerTool('link_cut_session', {
+        description: 'カットとセッションを紐づけ (isLinked: true)、または解除します (false)。VCon.json と Session.json の両方を揃えます。紐づけたセッションのテイクは assign_take_to_cuts でカットへ当て込めます。',
+        inputSchema: { projectID: sessionInput.projectID, cutId: z.string().min(1), sessionID: z.string().uuid(), isLinked: z.boolean() },
+    }, async ({ projectID, cutId, sessionID, isLinked }) => {
+        await operations.vcon.setCutSessionLink(projectID, cutId, sessionID, isLinked);
+        return textResult({ message: isLinked ? 'セッションをカットへ紐づけました。' : 'セッションの紐づけを解除しました。' });
+    });
+
+    server.registerTool('assign_take_to_cuts', {
+        description: '完了した動画テイクを、そのセッションに紐づくカットの動画ソースとして当て込み、採用テイクにします。カットの範囲から作ったセッションは作成時の区間でテイクを切り分けて各カットへ、それ以外は各カットへテイクの先頭からカットの尺の分を当てます。',
+        inputSchema: { ...sessionInput, takeID: z.string().uuid() },
+    }, async ({ projectID, sessionID, takeID }) => {
+        const result = await operations.vcon.assignTakeToCuts(projectID, sessionID, takeID);
+        return textResult({ message: `このテイクを Vコンテの${result.updatedCutIds.length}カットに当て込みました。`, ...result });
+    });
+
     server.registerTool('export_vcon_video', {
-        description: '連続するカットの範囲 (cutIds 省略時は全カット) をサーバーで1本のプリビズ MP4 (Vコンテの fps と解像度) にして 03_Previs/Exports へ書き出します。動画のカットは素材、採用テイクのあるカットはそのテイク、それ以外は字コンテの文字・2D の構成の静止画になり、3D のカットは画面からの書き出しでだけ描画されます。端数は黒で埋めて整数秒にします。',
+        description: '連続するカットの範囲 (cutIds 省略時は全カット) をサーバーで1本のプリビズ MP4 (Vコンテの fps と解像度) にして 03_Previs/Exports へ書き出します。動画のカットは素材、採用テイクのあるカットはそのテイク、それ以外は字コンテの文字・2D の構成の静止画になり、3D のカットは画面からの書き出しでだけ描画されます (サーバーではタイトルと説明の文字カード)。端数は黒で埋めて整数秒にします。',
         inputSchema: { projectID: sessionInput.projectID, cutIds: z.array(z.string().min(1)).min(1).optional(), name: z.string().optional(), includeAudio: z.boolean().default(true) },
     }, async ({ projectID, cutIds, name, includeAudio }) => {
         const exported = await operations.vcon.exportRange(projectID, { cutIds, name, includeAudio });
@@ -216,7 +478,7 @@ export function createMcpServer(operations: Operations): McpServer {
     });
 
     server.registerTool('create_session_from_vcon_range', {
-        description: '連続するカットの範囲 (合計15秒まで) を参照動画にした動画の生成セッションを作り、カットと紐づけます。exportPath (作品内の書き出し済み MP4) を省略すると、サーバーで範囲を書き出します。下書きには、参照動画 (音声は渡さない設定) と、各カットの切り替わり秒数・字コンテ・仮セリフのメモが入ります。生成や課金は行いません。',
+        description: '連続するカットの範囲 (合計2〜15秒の範囲) を参照動画にした動画の生成セッションを作り、カットと紐づけます。exportPath (作品内の書き出し済み MP4) を省略するとサーバーで範囲を書き出しますが、サーバーの書き出しでは 3D のカットはタイトルと説明の文字カードになります。3D の構図を参照にしたいときは、画面で書き出した MP4 を exportPath に渡してください。下書きには、参照動画 (音声は渡さない設定) と、各カットの切り替わり秒数・字コンテ・仮セリフのメモが入ります。生成や課金は行いません。',
         inputSchema: { projectID: sessionInput.projectID, cutIds: z.array(z.string().min(1)).min(1), name: z.string().optional(), exportPath: z.string().optional() },
     }, async ({ projectID, cutIds, name, exportPath }) => {
         const result = await operations.vcon.createSessionFromRange(projectID, { cutIds, name, exportPath });
@@ -232,12 +494,14 @@ export function createMcpServer(operations: Operations): McpServer {
     });
 
     server.registerTool('list_project_assets', {
-        description: '作品内の動画・音声・画像の素材を一覧します (02_Reference・03_Previs/Exports・04_Media の生成テイク・Camera・Music・Voice・SoundEffect)。path は VCon.json に書く作品内パスです。',
+        description: '作品内の動画・音声・画像の素材を一覧します (02_Reference・03_Previs/Exports・04_Media の生成テイク・Camera・Music・Voice・SoundEffect)。path は VCon.json に書く作品フォルダからのパス、rootPath は作品ルートからのパスで、素材ツール・参照の追加・view_media にはどちらも渡せます。',
         inputSchema: { projectID: sessionInput.projectID, kind: z.enum(['image', 'video', 'audio']).optional(), query: z.string().default(''), ...pageInput }, annotations: readOnly,
     }, async ({ projectID, kind, query, offset, limit }) => {
         const assets = await operations.vcon.listAssets(projectID);
         return textResult(page(assets.filter((asset) => (!kind || asset.kind === kind) && asset.path.toLocaleLowerCase().includes(query.toLocaleLowerCase())), offset, limit));
     });
+
+    // ---- 3D ワールドとキャラクター ----
 
     server.registerTool('list_worlds', {
         description: '作品の 3D ワールド (03_Previs/Worlds/<ワールド>/World.json) を一覧します。',
@@ -258,43 +522,71 @@ export function createMcpServer(operations: Operations): McpServer {
     });
 
     server.registerTool('list_characters', {
-        description: '共有ライブラリのキャラクターと、その Character.json (身長 cm・頭身・識別色・基本説明) を一覧します。isSaved が false のキャラクターは既定値です。',
+        description: '共有ライブラリのキャラクターと、その Character.json (身長 cm・頭身・識別色・基本説明) を一覧します。isSaved が false のキャラクターは既定値です。作品だけの上書きは get_vcon の characterOverrides にあります。',
         inputSchema: {}, annotations: readOnly,
     }, async () => textResult(await operations.vcon.listCharacters()));
 
     server.registerTool('save_character', {
-        description: 'キャラクターの Character.json を保存します。指定した項目だけを変更し、フォルダがなければ作ります。作品だけの上書きは Vコンテの characterOverrides で行ってください。',
-        inputSchema: { name: z.string().min(1), character: characterPatchSchema },
-    }, async ({ name, character }) => textResult({ message: 'キャラクターを保存しました。', character: await operations.vcon.saveCharacter(name, character) }));
+        description: 'キャラクターの設定のうち指定した項目だけを変更します。projectID を省略すると共有ライブラリの Character.json (フォルダがなければ作る) を、指定するとその作品だけの上書き (Vコンテの characterOverrides) を保存します。',
+        inputSchema: { name: z.string().min(1), character: characterPatchSchema, projectID: sessionInput.projectID.optional() },
+    }, async ({ name, character, projectID }) => {
+        if (projectID) return textResult({ message: '作品専用のキャラクター設定を保存しました。', characterOverride: (await operations.vcon.setCharacterOverride(projectID, name, character)).characterOverrides[name] });
+        return textResult({ message: 'キャラクターを保存しました。', character: await operations.vcon.saveCharacter(name, character) });
+    });
 
-    server.registerTool('extract_take_frame', {
-        description: 'テイクの指定時刻のコマを元の解像度の PNG で切り出し、参照の置き場 (作品の 02_Reference/<種類> か、ライブラリのキャラクターの種類) へ保存します。',
-        inputSchema: { ...sessionInput, takeID: z.string().uuid(), seconds: z.number().nonnegative(), destination: uploadDestinationSchema },
-    }, async ({ projectID, sessionID, takeID, seconds, destination }) => textResult({ message: 'このコマを画像として保存しました。', ...await operations.captureFrame(projectID, sessionID, takeID, seconds, destination) }));
+    // ---- 素材ツール ----
 
     server.registerTool('run_material_tool', {
-        description: '素材ツールを実行します。tool が grid のときは paths (2枚以上の画像、作品ルートからの相対パス) を並べて1枚にしてすぐ保存します。それ以外 (image-rmbg・video-rmbg・matanyone2・sam3・sam3-preview) は path の素材を Worker で処理する一時ジョブを作り、list_material_jobs で完了を確認して save_material_result で保存します。options にはツールごとの設定を渡せます (省略時は既定値)。',
-        inputSchema: { projectID: sessionInput.projectID, tool: z.enum(['grid', 'image-rmbg', 'video-rmbg', 'matanyone2', 'sam3', 'sam3-preview']), path: z.string().optional(), paths: z.array(z.string()).optional(), options: z.record(z.string(), z.unknown()).optional(), initialCutoutPath: z.string().optional() },
+        description: `素材ツールを実行します。tool が grid のときは paths (2枚以上の画像) を並べて1枚にし、1枚目の隣へすぐ保存します。それ以外 (image-rmbg は画像の背景除去、video-rmbg・matanyone2・sam3・sam3-preview は動画) は path の素材を Worker で処理する一時ジョブを作ります。list_material_jobs で完了を確認し、view_media で結果を見て、manage_material_job で保存か破棄をしてください。options は各キーの説明にある使えるツールのものだけを指定でき、省略したキーは既定値です。initialCutoutPath は matanyone2 の初期マスク画像です。${pathNote}`,
+        inputSchema: {
+            projectID: sessionInput.projectID, tool: z.enum(['grid', ...workerOptionsSchema.options.map((member) => member.shape.tool.value)] as [string, ...string[]]),
+            path: z.string().optional(), paths: z.array(z.string()).optional(), options: materialOptionsInput.optional(), initialCutoutPath: z.string().optional(),
+        },
     }, async ({ projectID, tool, path, paths, options, initialCutoutPath }) => {
         // 並べて1枚は Worker を使わずにその場で保存し、ほかのツールは一時ジョブを作る
         if (tool === 'grid') {
             if (!paths || paths.length < 2) throw new Error('並べて1枚にする画像を2枚以上 paths に指定してください。');
-            return textResult({ message: '画像を並べて1枚に保存しました。', result: await operations.materials.composeGrid(projectID, paths) });
+            const result = await operations.materials.composeGrid(projectID, paths);
+            return textResult({ message: '画像を並べて1枚に保存しました。', ...await pathsOf(projectID, result.path), name: result.name });
         }
         if (!path) throw new Error('処理する素材を path に指定してください。');
+        // ほかのツールの設定キーは、Worker の厳密な検証より先に分かる理由で断る
+        const invalidKeys = Object.entries(options ?? {}).filter(([key, value]) => value !== undefined && !materialOptionKeys.get(key)?.tools.includes(tool)).map(([key]) => key);
+        if (invalidKeys.length) throw new Error(`${tool} では ${invalidKeys.join('・')} を指定できません。使えるキーは ${[...materialOptionKeys].filter(([, entry]) => entry.tools.includes(tool)).map(([key]) => key).join('・') || 'ありません'} です。`);
         const job = await operations.materials.execute(projectID, path, workerOptionsSchema.parse({ ...options, tool }), initialCutoutPath);
-        return textResult({ message: '素材の処理を開始しました。list_material_jobs で完了を確認してください。', jobID: job.id, status: job.worker.status });
+        return textResult({ message: '素材の処理を開始しました。list_material_jobs で完了を確認してください。', jobID: job.id, status: job.worker.status, input: await pathsOf(projectID, job.input.path), options: job.options });
     });
 
     server.registerTool('list_material_jobs', {
-        description: '作品の素材ツールの一時ジョブ (処理中・完了・失敗) を一覧します。完了したジョブは save_material_result で入力の隣に保存できます。',
+        description: 'Worker の稼働状態 (worker) と、作品の素材ツールの一時ジョブ (処理中・完了・失敗) を新しい順に一覧します。各ジョブは進捗 (progress 0〜1)・Worker のメッセージ・失敗の理由・結果ファイル名を含みます。完了したジョブは view_media で結果を確認し、manage_material_job で保存してください。',
         inputSchema: { projectID: sessionInput.projectID }, annotations: readOnly,
-    }, async ({ projectID }) => textResult((await operations.materials.list(projectID)).map((job) => ({ id: job.id, input: job.input.path, tool: job.options.tool, status: job.worker.status, files: job.files.map((file) => file.name) }))));
+    }, async ({ projectID }) => {
+        const [worker, jobs] = await Promise.all([operations.materials.health(), operations.materials.list(projectID)]);
+        return textResult({
+            worker,
+            jobs: await Promise.all(jobs.map(async (job) => ({
+                id: job.id, tool: job.options.tool, status: job.worker.status, progress: job.worker.progress, message: job.worker.message, error: job.worker.error,
+                input: await pathsOf(projectID, job.input.path), files: job.files.map((file) => file.name), options: job.options, createdAt: job.createdAt, updatedAt: job.updatedAt,
+            }))),
+        });
+    });
 
-    server.registerTool('save_material_result', {
-        description: '完了した素材ツールの結果を、入力の隣に suffix 付き (_rmbg・_matte・_cutout) で保存し、来歴を記録します。',
-        inputSchema: { projectID: sessionInput.projectID, jobID: z.string().uuid(), name: z.string().optional() },
-    }, async ({ projectID, jobID, name }) => textResult({ message: '処理した素材を入力の隣に保存しました。', result: await operations.materials.save(projectID, jobID, name) }));
+    server.registerTool('manage_material_job', {
+        description: '素材ツールの一時ジョブを操作します。save は完了した結果を入力の隣に suffix 付き (_rmbg・_matte・_cutout) で保存して来歴を記録し (結果が複数あるときは name でファイル名を指定)、cancel は処理中のジョブを取り消し、discard は完了・失敗・取消済みの一時結果を破棄します。',
+        inputSchema: { projectID: sessionInput.projectID, jobID: z.string().uuid(), action: z.enum(['save', 'cancel', 'discard']), name: z.string().optional() },
+    }, async ({ projectID, jobID, action, name }) => {
+        // 保存・取り消し・破棄を、画面の素材ツールと同じ操作関数で行う
+        if (action === 'save') {
+            const result = await operations.materials.save(projectID, jobID, name);
+            return textResult({ message: '処理した素材を入力の隣に保存しました。', ...await pathsOf(projectID, result.path) });
+        }
+        if (action === 'cancel') {
+            const job = await operations.materials.cancel(projectID, jobID);
+            return textResult({ message: '素材の処理の取り消しを要求しました。', status: job.worker.status });
+        }
+        await operations.materials.discard(projectID, jobID);
+        return textResult({ message: '処理した素材の一時結果を破棄しました。' });
+    });
     return server;
 }
 

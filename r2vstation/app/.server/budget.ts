@@ -1,10 +1,9 @@
-import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { z } from 'zod';
 
 import { capabilities } from '~/.server/engines/capabilities';
-import { readJSON, recycle, serialize, writeJSON } from '~/.server/fs';
+import { readJSON, serialize, writeJSON } from '~/.server/fs';
 import { generationBillingID } from '~/.server/schema';
 
 import type { Take } from '~/.server/schema';
@@ -68,30 +67,4 @@ export async function recordBudgetEntries(dataDirectory: string, entries: Budget
         }
         if (JSON.stringify(ledger) !== before) await writeJSON(filePath, budgetLedgerSchema, { schemaVersion: 1, entries: ledger });
     });
-}
-
-/** 既存の履歴を台帳へ移し、移行が済んだ旧削除記録をごみ箱へ送る。
- * @param dataDirectory サーバーのデータ保存先
- * @param entries 既存テイクの計上記録
- */
-export async function initializeBudgetLedger(dataDirectory: string, entries: BudgetEntry[]): Promise<void> {
-    const filePath = path.join(dataDirectory, 'budget/deleted.json');
-    let source: string;
-    try { source = await readFile(filePath, 'utf8'); }
-    catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        await recordBudgetEntries(dataDirectory, entries, true);
-        return;
-    }
-    // 旧形式の記録を台帳の形式へ変換し、保存前にスキーマで検証する
-    const legacy = JSON.parse(source) as { entries: { id: string; chargedAt: string; estimatedJpy: number; actualJpy?: number; isPending: boolean; isUnsettled: boolean }[] };
-    const legacyEntries = legacy.entries.map((entry) => {
-        const [provider, engineJobId] = JSON.parse(entry.id) as [string, string];
-        const isCompleted = entry.actualJpy !== undefined || entry.isUnsettled;
-        return { id: entry.id, submissionID: engineJobId, provider, engineJobId, approvedAt: entry.chargedAt, submittedAt: entry.chargedAt,
-            completedAt: isCompleted ? entry.chargedAt : undefined, estimatedJpy: entry.estimatedJpy, actualJpy: entry.actualJpy,
-            phase: isCompleted ? 'completed' : entry.isPending ? 'pending' : 'released' };
-    });
-    await recordBudgetEntries(dataDirectory, budgetLedgerSchema.parse({ schemaVersion: 1, entries: [...legacyEntries, ...entries] }).entries, true);
-    await recycle([filePath]);
 }

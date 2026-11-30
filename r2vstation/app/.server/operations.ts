@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, rename, writeFile } from 'node:fs/promises';
+import { cp, mkdir, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import dayjs from 'dayjs';
@@ -7,18 +7,18 @@ import sharp from 'sharp';
 import { z } from 'zod';
 
 import { evaluateAutoPolicy } from '~/.server/auto-policy';
-import { generationBudgetEntry, initializeBudgetLedger, readBudgetLedger, recordBudgetEntries } from '~/.server/budget';
+import { generationBudgetEntry, readBudgetLedger, recordBudgetEntries } from '~/.server/budget';
 import { listProjects, listSessions, projectFolders, projectSubfolders, type ProjectEntry, type SessionEntry } from '~/.server/catalog';
 import { capabilities, engineCapabilities, isImageEngine } from '~/.server/engines/capabilities';
 import { FalAdapter } from '~/.server/engines/fal';
 import { ImageAPIAdapter } from '~/.server/engines/image-api';
 import { ModelArkAdapter } from '~/.server/engines/modelark';
 import { estimateCost, falVideoReferenceTokens, readExchangeRate } from '~/.server/engines/pricing';
-import { countPromptCharacters, expandPrompt } from '~/.server/engines/prompt';
+import { countPromptCharacters, expandPrompt, parsePromptText } from '~/.server/engines/prompt';
 import { locateReference, referenceDuration, referenceMediaInfo, type ReferenceSearch } from '~/.server/engines/references';
 import { audioExtensions, fileConcurrency, identify, imageExtensions, mapConcurrent, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
 import { Materials } from '~/.server/materials';
-import { captureFrame, MediaAccess } from '~/.server/media';
+import { captureFrame, MediaAccess, previewJpeg } from '~/.server/media';
 import { autoPolicySchema, blockContentSchema, blockSchema, compositionSchema, folderSchema, generationGroup, projectSchema, ratingChangeSchema, sessionSchema, type AutoPolicy, type Composition, type FileIdentity, type PromptBlock, type Session, type Take } from '~/.server/schema';
 import { assertAbsent, type FileSync } from '~/.server/sync';
 import { readTileMetadata, tileMetadataPath, type TileMetadata } from '~/.server/tiles/metadata';
@@ -168,7 +168,7 @@ export class Operations {
             const entry = generationBudgetEntry(take);
             return entry ? [entry] : [];
         });
-        await initializeBudgetLedger(this.dataDirectory, entries);
+        await recordBudgetEntries(this.dataDirectory, entries, true);
     }
 
     /** 入力と参照を検証し、画面が承認前に表示する見積もりを作る。
@@ -196,21 +196,14 @@ export class Operations {
             input.engine = { ...sourceDraft.engine, draft: false, resolution: '1080p' };
             input.references = sourceDraft.sentReferences ?? input.references;
         }
-        capabilities(input.engine);
-        const ability = this.generationCapabilities().find((item) => item.engineId === input.engine.engineId && item.model === input.engine.model)!;
-        if (!ability.resolutions.includes(input.engine.resolution) || !ability.ratios.includes(input.engine.ratio) || !Number.isInteger(input.engine.duration) || input.engine.duration < ability.durations.min || input.engine.duration > ability.durations.max) throw new Error('解像度・縦横比・尺を選び直してください。');
+        const ability = this.engineAbility(input.engine);
         if (ability.kind === 'image') {
-            if (!ability.imageCounts.includes(input.engine.imageCount ?? 1)) throw new Error('この提供元で選べる画像の枚数を指定してください。');
-            if (ability.qualities.length && !ability.qualities.includes(input.engine.quality ?? 'medium')) throw new Error('画像の品質を選び直してください。');
             if (input.references.some((reference) => reference.kind !== 'image') || input.engine.generateAudio) throw new Error('画像のセッションで使える参照は画像だけです。');
             // テイクには実際に使う枚数と品質を固定し、品質指定のないモデルはその項目を外す
             input.engine.imageCount ??= 1;
             if (ability.qualities.length) input.engine.quality ??= 'medium';
             else delete input.engine.quality;
         }
-        if (input.engine.draft && !ability.supportsDraft) throw new Error('このモデルは下書きの生成に対応していません。');
-        // H3 系には音声を無効にする設定がないため、音声ありの設定を承認前に確認する
-        if (ability.isAudioAlwaysOn && !input.engine.generateAudio) throw new Error(`${ability.modelLabel} は音声付きで生成します。音声の設定をオンにしてください。`);
         // 下書きは API の固定解像度を記録し、指定値と実際の結果を揃える
         if (input.engine.draft) input.engine.resolution = '480p';
         const counts = { image: 0, video: 0, audio: 0 };
@@ -266,6 +259,24 @@ export class Operations {
         if (ability.promptMaxChars !== null && characterCount > ability.promptMaxChars) throw new Error(`プロンプトは展開後${ability.promptMaxChars}文字以内にしてください。現在は${characterCount}文字です。`);
         const fx = await readExchangeRate(this.dataDirectory, this.config.budget.defaultUsdJpy);
         return { composition: input, blocks, sentPrompt, characterCount, capabilities: ability, cost: estimateCost(input.engine, videoSeconds, counts.image, fx, ability.kind === 'image' ? Math.ceil(characterCount / 3) : falReferenceTokens) };
+    }
+
+    /** エンジン・モデル・解像度・縦横比・尺・枚数・品質・下書き・音声の組み合わせが能力表で選べるか検証する。
+     * @param engine 生成の設定
+     * @returns 接続状態を含む能力
+     */
+    private engineAbility(engine: Composition['engine']) {
+        capabilities(engine);
+        const ability = this.generationCapabilities().find((item) => item.engineId === engine.engineId && item.model === engine.model)!;
+        if (!ability.resolutions.includes(engine.resolution) || !ability.ratios.includes(engine.ratio) || !Number.isInteger(engine.duration) || engine.duration < ability.durations.min || engine.duration > ability.durations.max) throw new Error('解像度・縦横比・尺を選び直してください。');
+        if (ability.kind === 'image') {
+            if (!ability.imageCounts.includes(engine.imageCount ?? 1)) throw new Error('この提供元で選べる画像の枚数を指定してください。');
+            if (ability.qualities.length && !ability.qualities.includes(engine.quality ?? 'medium')) throw new Error('画像の品質を選び直してください。');
+        }
+        if (engine.draft && !ability.supportsDraft) throw new Error('このモデルは下書きの生成に対応していません。');
+        // H3 系には音声を無効にする設定がないため、音声ありの設定を承認前に確認する
+        if (ability.isAudioAlwaysOn && !engine.generateAudio) throw new Error(`${ability.modelLabel} は音声付きで生成します。音声の設定をオンにしてください。`);
+        return ability;
     }
 
     /** 人が画面で金額を確認した生成を待ち行列へ登録する。
@@ -447,12 +458,14 @@ export class Operations {
      * @param projectID 作品 ID
      * @param sessionID セッション ID
      * @param takeID 対象の ID
+     * @param assertCancelable 呼び出し元が取り消してよいテイクを絞る検査 (MCP が人の承認した投入を取り消さないため、セッションのロック内で呼ぶ)
      * @returns 更新したセッション
      */
-    async cancelGeneration(projectID: string, sessionID: string, takeID: string): Promise<SessionView> {
+    async cancelGeneration(projectID: string, sessionID: string, takeID: string, assertCancelable?: (take: Take) => void): Promise<SessionView> {
         return this.changeSession(projectID, sessionID, (session) => {
             const take = this.selectTakes(session, [takeID])[0];
             if (!['reserved', 'queued'].includes(take.status)) throw new Error('取り消せるのは承認待ちか投入前のテイクです。');
+            assertCancelable?.(take);
             for (const member of generationGroup(session, take)) { member.status = 'deleted'; delete member.queueKey; }
         });
     }
@@ -554,33 +567,60 @@ export class Operations {
     async readSession(projectID: string, sessionID: string) {
         const session = (await this.openProject(projectID)).sessions.find((entry) => entry.id === sessionID);
         if (!session) throw new Error('セッションが見つかりません。');
+        const blocks = await this.readBlocks();
         // 編集途中でも内容を取得できるよう、展開の失敗は理由を添えて返す
-        try { return { session, expandedPrompt: expandPrompt(session.draft, await this.listBlocks()), promptError: undefined }; }
-        catch (error) { return { session, expandedPrompt: undefined, promptError: error instanceof Error ? error.message : String(error) }; }
+        try { return { session, blocks, expandedPrompt: expandPrompt(session.draft, blocks), promptError: undefined }; }
+        catch (error) { return { session, blocks, expandedPrompt: undefined, promptError: error instanceof Error ? error.message : String(error) }; }
     }
 
-    /** テイクのタイル画像を、縦横1600ピクセル以内に縮小して読み込む。
-     * @param projectID 作品 ID
-     * @param sessionID セッション ID
-     * @param takeIDs テイク ID (最大4件)
-     * @returns テイク ID と JPEG のバイト列
+    /** テイクを確認する画像を、縦横1600ピクセル以内の JPEG に縮小して読み込む。
+     * 動画のテイクはタイル画像とそのコマの時刻を、画像のテイクは画像そのものを返す。
+     * @param session 読み込み済みのセッション (タイルのコマ情報を含む)
+     * @param takeID テイク ID
+     * @returns 画像の種類、JPEG のバイト列、タイルの各コマの時刻 (秒)
      */
-    async readTakeTiles(projectID: string, sessionID: string, takeIDs: string[]) {
-        z.array(z.string().uuid()).min(1).max(4).parse(takeIDs);
-        const { session } = await this.readSession(projectID, sessionID);
-        const takes = this.selectTakes(session, takeIDs);
-        const images: { takeID: string; data: Buffer }[] = [];
-        // 画像を順に縮小し、展開する画像を1枚ずつにする
-        for (const take of takes) {
-            if (!take.tile) throw new Error(`テイク ${take.number} のタイル画像がありません。画面でタイルの生成完了を確認してください。`);
-            const filePath = await resolveInside(this.config.projectsRoot, path.join(session.path, take.tile.name));
-            const data = await this.media.read(filePath, async () => {
-                if (!sameFile(await identify(filePath), take.tile!.identity)) throw new Error('タイル画像が変わりました。セッションを読み直してください。');
-                return sharp(filePath).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
-            });
-            images.push({ takeID: take.id, data });
+    async readTakePreview(session: SessionView, takeID: string): Promise<{ source: 'tile' | 'image'; data: Buffer; frameTimes?: number[] }> {
+        const take = session.takes.find((entry) => entry.id === z.string().uuid().parse(takeID));
+        if (!take || take.status === 'deleted') throw new Error('テイクが見つかりません。一覧を読み直してください。');
+        const isImage = take.file !== undefined && imageExtensions.has(path.extname(take.file.name).toLowerCase());
+        const target = isImage ? take.file : take.tile;
+        if (!target) throw new Error(take.file ? `テイク ${take.number} のタイル画像がありません。画面でタイルの生成完了を確認してください。` : `テイク ${take.number} にはまだファイルがありません。生成の完了を待ってください。`);
+        const filePath = await resolveInside(this.config.projectsRoot, path.join(session.path, target.name));
+        const data = await this.media.read(filePath, async () => {
+            if (!sameFile(await identify(filePath), target.identity)) throw new Error('テイクのファイルが変わりました。セッションを読み直してください。');
+            return previewJpeg(filePath);
+        });
+        return { source: isImage ? 'image' : 'tile', data, frameTimes: isImage ? undefined : take.tileMetadata?.frames.map((frame) => frame.time) };
+    }
+
+    /** 作品か Library の画像を、縦横1600ピクセル以内の JPEG に縮小して読み込む。
+     * @param rootPath 作品ルートからの相対パス
+     * @returns JPEG のバイト列
+     */
+    async readImagePreview(rootPath: string): Promise<Buffer> {
+        const filePath = await resolveInside(this.config.projectsRoot, rootPath);
+        if (this.mediaKind(filePath) !== 'image') throw new Error('画像のファイルを指定してください。動画は extract_frame でコマを画像にしてから確認してください。');
+        return this.media.read(filePath, () => previewJpeg(filePath));
+    }
+
+    /** MCP から渡されたパスを、作品ルートからの相対パスにそろえる。
+     * 作品ルートからのパス (作品フォルダ名か Library/ から始まる) と、作品フォルダからのパス (02_Reference/... など) の両方を受け付ける。
+     * @param projectID 作品 ID
+     * @param inputPath 指定されたパス
+     * @returns 作品ルートからの相対パスと、作品フォルダ内なら作品フォルダからの相対パス
+     */
+    async resolveProjectPath(projectID: string, inputPath: string): Promise<{ rootPath: string; projectPath?: string }> {
+        const project = await this.findProject(projectID);
+        const normalized = inputPath.replaceAll('\\', '/').replace(/^\.\//, '');
+        let rootPath = normalized;
+        // 作品フォルダ名か Library で始まらないパスは、作品フォルダ内に実在すれば作品フォルダからのパスとして読む
+        if (!normalized.startsWith(`${project.path}/`) && !normalized.startsWith('Library/')) {
+            const candidate = `${project.path}/${normalized}`;
+            try { await stat(await resolveInside(this.config.projectsRoot, candidate)); rootPath = candidate; }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
         }
-        return images;
+        await resolveInside(this.config.projectsRoot, rootPath);
+        return { rootPath, projectPath: rootPath.startsWith(`${project.path}/`) ? rootPath.slice(project.path.length + 1) : undefined };
     }
 
     /** 利用者の操作で足りない標準フォルダを追加する。
@@ -724,41 +764,28 @@ export class Operations {
         return this.changeSession(projectID, sessionID, (session) => { session.draft = validDraft; });
     }
 
-    /** プロンプトだけを保存し、番号表記は現在の参照の並びへ結び付ける。
+    /** プロンプト・参照の並び・生成の設定のうち、指定したものだけを下書きへ保存する。番号表記は参照の並びへ結び付ける。
      * @param projectID 作品 ID
      * @param sessionID セッション ID
-     * @param prompt PromptDoc または @Image 1 / @Video 1 / @Audio 1 を含む全文
+     * @param prompt PromptDoc、または @Image 1 / @Video 1 / @Audio 1 と {{block:名前}} を含む全文。省略時は現在のプロンプト
      * @param references 省略時は現在の参照の並び
      * @param engine 省略時は現在の生成の設定
      * @returns 更新したセッション
      */
-    async savePromptDraft(projectID: string, sessionID: string, prompt: Composition['prompt'] | string, references?: Composition['references'], engine?: Composition['engine']): Promise<SessionView> {
+    async savePromptDraft(projectID: string, sessionID: string, prompt?: Composition['prompt'] | string, references?: Composition['references'], engine?: Composition['engine']): Promise<SessionView> {
+        // 全文の {{block:名前}} を定型文ブロックへ戻すため、ブロックの一覧はロックの外で読む
+        const blocks = typeof prompt === 'string' ? await this.readBlocks() : [];
         return this.changeSession(projectID, sessionID, (session) => {
             const draft = structuredClone(session.draft);
             if (references) draft.references = compositionSchema.shape.references.parse(references);
             if (engine) draft.engine = compositionSchema.shape.engine.parse(engine);
             // 種類に合わないエンジンを保存すると、その下書きから生成できなくなる
             if ((session.kind === 'image') !== isImageEngine(draft.engine)) throw new Error('セッションの種類に合うモデルを選んでください。');
+            // 新しく指定した設定は、能力表で選べない組み合わせを保存前に断る
+            if (engine) this.engineAbility(draft.engine);
             // 番号は種類ごとに数え、保存後の並べ替えにも追随する refId に変換する
-            if (typeof prompt === 'string') {
-                const kinds = { Image: 'image', Video: 'video', Audio: 'audio' } as const;
-                const paragraphs = prompt.split('\n').map((line) => {
-                    const inlines: Extract<Composition['prompt']['segments'][number], { type: 'text' }>['paragraphs'][number] = [];
-                    let offset = 0;
-                    // AI や人が書く @Image1 のような空白なしの表記も同じ参照として読む
-                    for (const match of line.matchAll(/@(Image|Video|Audio)\s*(\d+)\b/g)) {
-                        if (match.index! > offset) inlines.push({ type: 'text', text: line.slice(offset, match.index) });
-                        const kind = kinds[match[1] as keyof typeof kinds];
-                        const reference = draft.references.filter((item) => item.kind === kind)[Number(match[2]) - 1];
-                        if (!reference) throw new Error(`参照 ${match[0]} がありません。セッションの参照の並びを確認してください。`);
-                        inlines.push({ type: 'ref', refId: reference.refId });
-                        offset = match.index! + match[0].length;
-                    }
-                    if (offset < line.length) inlines.push({ type: 'text', text: line.slice(offset) });
-                    return inlines;
-                });
-                draft.prompt = { segments: [{ type: 'text', paragraphs }] };
-            } else draft.prompt = compositionSchema.shape.prompt.parse(prompt);
+            if (typeof prompt === 'string') draft.prompt = { segments: parsePromptText(prompt, draft.references, blocks, session.draft.prompt.segments) };
+            else if (prompt) draft.prompt = compositionSchema.shape.prompt.parse(prompt);
             session.draft = compositionSchema.parse(draft);
         });
     }
@@ -771,11 +798,42 @@ export class Operations {
      */
     async appendReferences(projectID: string, sessionID: string, paths: string[]): Promise<SessionView> {
         z.array(z.string()).min(1).parse(paths);
+        return this.editReferences(projectID, sessionID, { appendPaths: paths });
+    }
+
+    /** 下書きの参照の並びを、1回の書き込みで外す・並べ替える・追加する・音声の扱いを変える。
+     * 外す → 並べ替える → 末尾へ追加する → 音声の扱いを変える、の順に適用し、件数と合計尺の上限を検証する。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param change appendPaths は作品ルートか作品フォルダからのパス、order は外した後に残る全参照の refId、includeAudio のキーは refId かパス
+     * @returns 更新したセッション
+     */
+    async editReferences(projectID: string, sessionID: string, change: { appendPaths?: string[]; removeRefIds?: string[]; order?: string[]; includeAudio?: Record<string, boolean> }): Promise<SessionView> {
+        const valid = z.object({
+            appendPaths: z.array(z.string().min(1)).optional(), removeRefIds: z.array(z.string().uuid()).optional(),
+            order: z.array(z.string().uuid()).optional(), includeAudio: z.record(z.string(), z.boolean()).optional(),
+        }).parse(change);
+        const project = await this.findProject(projectID);
+        const appendPaths = await Promise.all((valid.appendPaths ?? []).map(async (inputPath) => (await this.resolveProjectPath(projectID, inputPath)).rootPath));
+        const blocks = valid.removeRefIds?.length ? await this.readBlocks() : [];
         return this.changeSession(projectID, sessionID, async (session) => {
-            const references = structuredClone(session.draft.references);
-            const limits = capabilities(session.draft.engine).referenceLimits;
+            let references = structuredClone(session.draft.references);
+            const removed = references.filter((reference) => valid.removeRefIds?.includes(reference.refId));
+            const unknown = (valid.removeRefIds ?? []).filter((refId) => !references.some((reference) => reference.refId === refId));
+            if (unknown.length) throw new Error('外す参照が参照欄にありません。get_session で参照の並びを読み直してください。');
+            // プロンプトの本文・定型文ブロック・ブロックの書き換えから使われている参照を外すと、送信全文を作れなくなる
+            const inlines = session.draft.prompt.segments.flatMap((segment) => segment.type === 'text' ? segment.paragraphs.flat()
+                : [...(blocks.find((block) => block.id === segment.blockId)?.content.paragraphs.flat() ?? []), ...(segment.overrides ?? []).flatMap((override) => override.paragraph)]);
+            const used = removed.filter((reference) => inlines.some((inline) => inline.type === 'ref' && ('refId' in inline ? inline.refId === reference.refId : sameFile(inline.identity, reference.identity))));
+            if (used.length) throw new Error(`プロンプトで使っている参照 (${used.map((reference) => path.posix.basename(reference.path)).join('・')}) は外せません。先にプロンプトからその参照を消してください。`);
+            references = references.filter((reference) => !removed.includes(reference));
+            // 並べ替えは外した後に残るすべての参照を、重複なく並べたものだけを受け付ける
+            if (valid.order) {
+                if (valid.order.length !== references.length || new Set(valid.order).size !== references.length || references.some((reference) => !valid.order!.includes(reference.refId))) throw new Error('order には、外した後に残るすべての参照の refId を1回ずつ並べてください。');
+                references = valid.order.map((refId) => references.find((reference) => reference.refId === refId)!);
+            }
             // ファイル名や内容が同じでも、実体が違う複製は別の参照として扱う
-            for (const relativePath of paths) {
+            for (const relativePath of appendPaths) {
                 const filePath = await resolveInside(this.config.projectsRoot, relativePath);
                 const kind = this.mediaKind(filePath);
                 if (!kind || (session.kind === 'image' && kind !== 'image')) throw new Error('このセッションで使える参照素材を選んでください。');
@@ -783,6 +841,20 @@ export class Operations {
                 if (references.some((reference) => sameFile(reference.identity, identity))) continue;
                 references.push({ refId: randomUUID(), path: this.relative(filePath), identity, kind });
             }
+            // 音声の扱いは、refId か参照のパス (作品ルートか作品フォルダから) で指定した参照動画に設定する
+            for (const [key, includeAudio] of Object.entries(valid.includeAudio ?? {})) {
+                const normalized = key.replaceAll('\\', '/');
+                const target = references.find((reference) => reference.refId === key || reference.path === normalized || reference.path === `${project.path}/${normalized}`);
+                if (!target) throw new Error(`音声の扱いを変える参照 ${key} が参照欄にありません。`);
+                if (target.kind !== 'video') throw new Error('参照の音声を渡すかどうかは、参照動画にだけ設定できます。');
+                target.includeAudio = includeAudio;
+            }
+            // 件数と合計尺が増えるのは追加のときだけなので、見つからない参照を外す・並べ替える操作は上限の検証で止めない
+            if (appendPaths.length === 0) {
+                session.draft.references = compositionSchema.shape.references.parse(references);
+                return;
+            }
+            const limits = capabilities(session.draft.engine).referenceLimits;
             const counts = { image: 0, video: 0, audio: 0 };
             let videoSeconds = 0;
             let audioSeconds = 0;
@@ -1176,14 +1248,22 @@ export class Operations {
         return rootResults.flat();
     }
 
-    /** 定型文ブロックと、現在それを使うセッション数を返す。
+    /** 定型文ブロックの正本だけを読む。使用数を数えないので、展開や名前の解決に使う。
      * @returns ブロック一覧
      */
-    async listBlocks(): Promise<BlockView[]> {
+    async readBlocks(): Promise<PromptBlock[]> {
         const blocks: PromptBlock[] = [];
         for (const filePath of await walk(path.join(this.config.projectsRoot, 'Library/PromptBlocks'))) {
             if (filePath.endsWith('.json')) blocks.push(await readJSON(filePath, blockSchema));
         }
+        return blocks;
+    }
+
+    /** 定型文ブロックと、現在それを使うセッション数を返す。
+     * @returns ブロック一覧
+     */
+    async listBlocks(): Promise<BlockView[]> {
+        const blocks = await this.readBlocks();
         const sessions: Session[] = [];
         for (const project of (await this.listProjects()).projects) {
             sessions.push(...(await listSessions(await resolveInside(this.config.projectsRoot, project.path))).map((entry) => entry.data));

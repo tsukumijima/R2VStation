@@ -1,16 +1,13 @@
 import { z } from 'zod';
 
-import { locateReference } from '~/.server/engines/references';
-import { autoPolicySchema, blockContentSchema, characterPatchSchema, compositionSchema, ratingChangeSchema, vconSchema, worldSchema } from '~/.server/schema';
+import { autoPolicySchema, blockContentSchema, characterPatchSchema, compositionSchema, ratingChangeSchema, vconSchema } from '~/.server/schema';
 import { uiStateChangeSchema, uploadDestinationSchema } from '~/.server/ui-state';
-import { vconCutInputSchema } from '~/.server/vcon';
 import { workerOptionsSchema } from '~/.server/worker';
 import { backgroundServicesContext } from '~/context';
+import { isSubmissionUnknown } from '~/utils/takeStatus';
 
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
-import type { ReferenceSearch } from '~/.server/engines/references';
 import type { SessionView } from '~/.server/operations';
-import type { Composition } from '~/.server/schema';
 
 /** loader・action の失敗を画面から読める応答へ変える。
  * @param operation リクエストの処理
@@ -51,22 +48,25 @@ export async function projectsLoader({ context }: LoaderFunctionArgs) {
 export type ProjectsLoaderData = Awaited<ReturnType<typeof projectsLoader>>;
 
 /** セッション一覧の1行。
- * 取り消しの記録・Runway の連携情報・身元の修復記録は型からも外す。
- * versions と referenceAvailability は画面の型との互換のために空配列で残し、テイクの任意項目 (送信全文・参照の記録・費用・承認・ファイルの身元・タイルのコマ情報) は値を持たない。
- * これらの項目は一覧の行から読まず、開いているセッション (sessionLoader の session) から読む。
+ * 一覧は名前・種類・作成日時とテイクの件数・生成中かどうかだけを出すので、それ以外の項目 (下書き・版の履歴・テイクの中身) は持たない。
+ * 開いているセッションの全項目は sessionLoader の session から読む。
  */
-export type SessionListEntry = Omit<SessionView, 'undo' | 'runway' | 'identityRepair'>;
+export type SessionListEntry = Pick<SessionView, 'id' | 'name' | 'kind' | 'createdAt'> & {
+    /** 削除済みを除いたテイクの件数 (画像のセッションは1回の生成の組を1件と数える) */
+    takeCount: number;
+    /** 承認待ち・待ち行列・投入中・生成中のテイクがあるか (投入できたか分からずに止まったテイクは数えない) */
+    hasActiveTakes: boolean;
+};
 
-/** セッション一覧の1行に要らない重い項目 (版の履歴・取り消しの記録・テイクの送信全文と参照の記録・費用・タイルのコマ情報など) を外す。
- * 一覧の行は名前・種類・作成日時とテイクの件数・状態だけを使う。開いているセッションは loader の session で全項目を返す。
+/** セッションを一覧の1行にする。
  * @param session 全項目のセッション
- * @returns 一覧の行に使う項目だけを残したセッション
+ * @returns 一覧の1行
  */
 function toSessionListEntry(session: SessionView): SessionListEntry {
-    const { undo: _undo, runway: _runway, identityRepair: _identityRepair, takes, ...rest } = session;
     return {
-        ...rest, versions: [], referenceAvailability: [],
-        takes: takes.map(({ sentPrompt: _sentPrompt, sentReferences: _sentReferences, runwaySource: _runwaySource, cost: _cost, approval: _approval, file: _file, tile: _tile, tileMetadata: _tileMetadata, sentReferencePaths: _sentReferencePaths, ...take }) => take),
+        id: session.id, name: session.name, kind: session.kind, createdAt: session.createdAt,
+        takeCount: new Set(session.takes.filter((take) => take.status !== 'deleted').map((take) => take.groupID ?? take.id)).size,
+        hasActiveTakes: session.takes.some((take) => ['reserved', 'queued', 'submitting', 'generating'].includes(take.status) && !isSubmissionUnknown(take)),
     };
 }
 
@@ -130,7 +130,6 @@ export async function sessionLoader(args: LoaderFunctionArgs) {
     return { ...data, sessions: data.sessions.map(toSessionListEntry), uiState, session, take, generation: { capabilities: operations.generationCapabilities(session.kind), estimate, estimateError, monthlyUsage, autoPolicy: operations.autoPolicyStatus(session) } };
 }
 export type SessionLoaderData = Awaited<ReturnType<typeof sessionLoader>>;
-export type TakeLoaderData = SessionLoaderData;
 
 /** 素材ツールの入力候補、Worker の起動状態、一時ジョブを返す。
  * @param args loader の引数
@@ -151,9 +150,9 @@ export async function materialsLoader({ context, params }: LoaderFunctionArgs) {
     const uiState = await operations.saveUIState({ lastProjectID: projectID, ...(currentState.lastProjectID !== projectID ? { lastSessionID: null } : {}) });
     return {
         project,
-        // 画面は直前に開いていたセッションが今もあるかだけを見るので、セッションは ID と名前だけ返す
-        sessions: sessions.map((session) => ({ id: session.id, name: session.name })),
-        references: [] as Awaited<ReturnType<typeof operations.searchReferences>>, blocks: [] as Awaited<ReturnType<typeof operations.listBlocks>>, uiState,
+        // 画面は直前に開いていたセッションが今もあるかだけを見るので、セッションは ID だけ返す
+        sessions: sessions.map((session) => ({ id: session.id })),
+        uiState,
         // 素材の身元は保存や実行のときにサーバーで照合し直すので、画面には送らない
         materials: inputs.map(({ identity: _identity, ...material }) => material),
         worker, jobs,
@@ -190,25 +189,12 @@ export async function approvalsLoader({ context }: LoaderFunctionArgs) {
             for (const take of session.takes) entries.push({ projectID: project.id, projectName: project.name, sessionID: session.id, sessionName: session.name, sessionKind: session.kind, take });
         }
     }
-    // 承認する人が見る参照の画像は、投入のときと同じ身元の判定で今の場所から出す (記録したパスに別のファイルが置かれても取り違えない)
-    const referenceSearch: ReferenceSearch = { paths: new Map() };
-    const withReferencePaths = async <T extends { take: { sentReferences?: Composition['references']; engine?: { engineId: string } } }>(entry: T) => {
-        const referencePaths: (string | null)[] = [];
-        for (const reference of entry.take.sentReferences ?? []) {
-            try {
-                const located = await locateReference(operations.config.projectsRoot, reference, { ...referenceSearch, canRefreshContent: entry.take.engine?.engineId.startsWith('runway-') ?? false });
-                referencePaths.push(located.reference.path);
-            } catch {
-                referencePaths.push(null);
-            }
-        }
-        return { ...entry, referencePaths };
-    };
-    const pending = entries.filter(({ take }) => (take.status === 'reserved' || take.status === 'queued') && (!take.groupIndex || take.groupIndex === 1));
-    const resolved = await Promise.all(pending.map(withReferencePaths));
+    // 画像の組は見積もりと承認を組の先頭のテイクに持つので、2枚目以降は並べない
+    // 承認する人が見る参照の画像は、openProject が投入のときと同じ身元の判定で求めた今の場所 (テイクの sentReferencePaths) で出す
+    const pending = entries.filter(({ take }) => (take.status === 'reserved' || take.status === 'queued') && (take.groupIndex ?? 1) === 1);
     return {
-        reserved: resolved.filter(({ take }) => take.status === 'reserved'),
-        queued: resolved.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? '')),
+        reserved: pending.filter(({ take }) => take.status === 'reserved'),
+        queued: pending.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? '')),
         capabilities: operations.generationCapabilities(),
         monthlyUsage: await operations.monthlyUsage(),
         ...await operations.navigation(), uiState: await operations.readUIState(),
@@ -249,8 +235,6 @@ export async function operationsAction({ context, params, request }: ActionFunct
                 result = await operations.materials.composeGrid(projectID, z.array(z.string()).min(2).parse(body.paths)); message = '画像を並べて1枚に保存しました。'; break;
             case 'saveUIState':
                 result = await operations.saveUIState(uiStateChangeSchema.parse(body.state)); message = '表示の設定を保存しました。'; break;
-            case 'readUIState':
-                result = await operations.readUIState(); message = '表示の設定を読み込みました。'; break;
             case 'executeMaterial':
                 result = await operations.materials.execute(z.string().uuid().parse(body.projectID ?? projectID), z.string().parse(body.path), workerOptionsSchema.parse(body.options), z.string().optional().parse(body.initialCutoutPath)); message = '素材の処理を開始しました。'; break;
             case 'cancelMaterial':
@@ -274,14 +258,8 @@ export async function operationsAction({ context, params, request }: ActionFunct
                 }
                 break;
             }
-            case 'submitAutonomousGeneration': {
-                const options = z.object({ composition: compositionSchema.optional(), draftTakeID: z.string().uuid().optional() }).parse(body);
-                result = await operations.submitAutonomousGeneration(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), { ...options, via: 'ui' }); message = '自律生成の枠内で、生成を待ち行列に追加しました。'; break;
-            }
             case 'updateSessionAutoPolicy':
                 result = await operations.updateSessionAutoPolicy(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), autoPolicySchema.nullable().parse(body.policy)); message = body.policy ? '自律生成の設定を保存しました。' : '自律生成の設定を外しました。'; break;
-            case 'readSessionAutoPolicy':
-                result = await operations.readSessionAutoPolicy(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID)); message = '自律生成の設定を読み込みました。'; break;
             case 'approveReservation':
                 result = await operations.approveReservation(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.sessionID ?? sessionID), z.string().uuid().parse(body.takeID), z.number().nonnegative().parse(body.approvedEstimateJpy)); message = '予約を承認し、待ち行列に追加しました。'; break;
             case 'cancelGeneration':
@@ -304,8 +282,6 @@ export async function operationsAction({ context, params, request }: ActionFunct
                 result = await operations.deleteSession(projectID, sessionID); message = 'セッションをごみ箱に移しました。'; break;
             case 'saveDraft':
                 result = await operations.saveDraft(projectID, sessionID, compositionSchema.parse(body.draft)); message = '編集内容を保存しました。'; break;
-            case 'savePromptDraft':
-                result = await operations.savePromptDraft(projectID, sessionID, z.union([z.string(), compositionSchema.shape.prompt]).parse(body.prompt), compositionSchema.shape.references.optional().parse(body.references)); message = 'プロンプトの下書きを保存しました。'; break;
             case 'recordVersion':
                 result = await operations.recordVersion(projectID, sessionID, compositionSchema.parse(body.composition)); message = '版を記録しました。'; break;
             case 'rateTakes':
@@ -354,19 +330,19 @@ export async function vconLoader({ context, params }: LoaderFunctionArgs) {
         operations.vcon.listCharacters(),
     ]);
     const assets = await operations.vcon.listAssets(projectID, sessions);
-    // 右のドロワーはセッションとテイクの一覧だけを出すので、版の履歴やテイクの送信全文は送らない
+    // 右のドロワーはセッションと、ファイルのある完了済みテイクだけを出すので、版の履歴やテイクの送信全文は送らない
     const sessionSummaries = sessions.map((session) => ({
-        id: session.id, name: session.name, kind: session.kind, createdAt: session.createdAt, linkedCutIds: session.linkedCutIds, autoPolicy: session.autoPolicy,
-        takes: session.takes.map((take) => ({
-            id: take.id, number: take.number, status: take.status, path: take.path, isRejected: take.isRejected, ratings: take.ratings,
-            engine: take.engine ? { duration: take.engine.duration } : undefined,
-        })),
+        id: session.id, name: session.name, kind: session.kind, createdAt: session.createdAt, linkedCutIds: session.linkedCutIds ?? [],
+        isAutoPolicyEnabled: session.autoPolicy?.enabled === true,
+        takes: session.takes.flatMap((take) => take.status === 'completed' && take.path !== undefined ? [{
+            id: take.id, number: take.number, path: take.path, isRejected: take.isRejected, videoRating: take.ratings.video, engineDuration: take.engine?.duration,
+        }] : []),
     }));
     return { project, sessions: sessionSummaries, vcon, missingFiles, worlds, characters, assets, uiState };
 }
 export type VConLoaderData = Awaited<ReturnType<typeof vconLoader>>;
 
-/** Vコンテ画面の action。Vコンテ・ワールド・キャラクター・書き出しの intent を処理し、それ以外 (コマの切り出し・素材ツール・セッションの操作) は共通の action へ渡す。
+/** Vコンテ画面の action。Vコンテの保存・カットとセッションの紐づけ・動画のコマの保存・範囲からのセッション作成・YMM4 への書き出しを処理し、それ以外 (コマの切り出し・素材ツール・キャラクターの保存・アップロード) は共通の action へ渡す。
  * @param args action の引数
  * @returns 操作結果と成功通知に使える文言
  */
@@ -375,11 +351,7 @@ export async function vconAction(args: ActionFunctionArgs) {
     // アップロードは共通の action が受け持つ
     if (!request.headers.get('content-type')?.startsWith('application/json')) return operationsAction(args);
     const body = z.record(z.string(), z.unknown()).parse(await request.clone().json());
-    const vconIntents = [
-        'readVCon', 'saveVCon', 'upsertVConCut', 'deleteVConCut', 'reorderVConCuts',
-        'linkCutSession', 'unlinkCutSession', 'captureVideoFrame', 'saveProjectCharacterOverride',
-        'saveWorld', 'deleteWorld', 'saveCharacter', 'createSessionFromVConRange', 'exportVConVideo', 'exportVConYmmp',
-    ];
+    const vconIntents = ['saveVCon', 'linkCutSession', 'unlinkCutSession', 'captureVideoFrame', 'createSessionFromVConRange', 'exportVConYmmp'];
     // Vコンテ以外の intent は、本文を読み直せる複製を残したまま共通の action へ渡す
     if (!vconIntents.includes(String(body.intent))) return operationsAction(args);
     return respond(async () => {
@@ -388,16 +360,8 @@ export async function vconAction(args: ActionFunctionArgs) {
         let result: unknown;
         let message: string;
         switch (body.intent) {
-            case 'readVCon':
-                result = await operations.vcon.read(projectID); message = 'Vコンテを読み込みました。'; break;
             case 'saveVCon':
                 result = await operations.vcon.save(projectID, vconSchema.parse(body.vcon)); message = 'Vコンテを保存しました。'; break;
-            case 'upsertVConCut':
-                result = await operations.vcon.upsertCut(projectID, vconCutInputSchema.parse(body.cut), z.number().int().nonnegative().optional().parse(body.index)); message = 'カットを保存しました。'; break;
-            case 'deleteVConCut':
-                result = await operations.vcon.deleteCut(projectID, z.string().parse(body.cutId)); message = 'カットを削除しました。'; break;
-            case 'reorderVConCuts':
-                result = await operations.vcon.reorderCuts(projectID, z.array(z.string()).parse(body.cutIds)); message = 'カットを並べ替えました。'; break;
             case 'linkCutSession':
                 await operations.vcon.setCutSessionLink(projectID, z.string().min(1).parse(body.cutId), z.string().uuid().parse(body.sessionId), true);
                 result = { linked: true }; message = 'セッションをカットへ紐づけました。'; break;
@@ -414,18 +378,8 @@ export async function vconAction(args: ActionFunctionArgs) {
                 message = '動画のコマを静止画として保存しました。';
                 break;
             }
-            case 'saveWorld':
-                result = await operations.vcon.saveWorld(projectID, worldSchema.omit({ schemaVersion: true, id: true }).extend({ id: z.string().optional() }).parse(body.world)); message = 'ワールドを保存しました。'; break;
-            case 'deleteWorld':
-                result = await operations.vcon.deleteWorld(projectID, z.string().parse(body.worldId)); message = 'ワールドをごみ箱に移しました。'; break;
-            case 'saveCharacter':
-                result = await operations.vcon.saveCharacter(z.string().parse(body.name), characterPatchSchema.parse(body.character)); message = 'キャラクターの設定を保存しました。'; break;
-            case 'saveProjectCharacterOverride':
-                result = await operations.vcon.setCharacterOverride(projectID, z.string().min(1).parse(body.name), characterPatchSchema.parse(body.character)); message = '作品専用のキャラクター設定を保存しました。'; break;
             case 'createSessionFromVConRange':
                 result = await operations.vcon.createSessionFromRange(projectID, z.object({ cutIds: z.array(z.string()).min(1), name: z.string().optional(), exportPath: z.string().optional() }).parse(body)); message = '選んだカットから生成セッションを作りました。'; break;
-            case 'exportVConVideo':
-                result = await operations.vcon.exportRange(projectID, z.object({ cutIds: z.array(z.string()).min(1).optional(), name: z.string().optional(), includeAudio: z.boolean().optional() }).parse(body)); message = 'プリビズ動画を書き出しました。'; break;
             default:
                 result = await operations.vcon.exportYmmp(projectID, z.object({ previsVideoPath: z.string().optional() }).parse(body)); message = 'YMM4 のプロジェクトを 01_Project に書き出しました。'; break;
         }

@@ -548,24 +548,6 @@ export class RunwayBrowser {
         return job;
     }
 
-    /** 投入直前の画面を用意し、検証用に保存する。
-     * @param take 入力を固定したテイク
-     * @param signal 終了通知
-     * @param project 投入元の作品
-     * @returns セッションの URL とスクリーンショット
-     */
-    async prepare(take: Take, signal: AbortSignal, project?: GenerationProject): Promise<{ sessionUrl: string; screenshot: string }> {
-        return this.operate(signal, async (page, setStep) => {
-            const existing = await this.readJob(take.id);
-            if (existing && existing.state !== 'prepared') throw new Error('既に投入を試みたテイクです。Runway の履歴を確認してください。');
-            const job = await this.prepareOnPage(page, take, signal, setStep, project);
-            const screenshot = path.join(this.directory, 'prepared', `${take.id}.png`);
-            await mkdir(path.dirname(screenshot), { recursive: true });
-            await page.screenshot({ path: screenshot });
-            return { sessionUrl: job.sessionUrl, screenshot };
-        });
-    }
-
     /** 承認済みのテイクを一度だけ投入する。受付不明時も再クリックしない。
      * @param take 入力を固定したテイク
      * @param signal 終了通知
