@@ -37,6 +37,7 @@
 
     &__header {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         flex-shrink: 0;
         gap: 6px;
@@ -51,8 +52,8 @@
 
     // 見出しが混んだときは、素材の名前を先に省略する
     &__name {
-        flex: 1 1 auto;
-        min-width: 0;
+        flex: 1 1 80px;
+        min-width: 80px;
         overflow: hidden;
         color: rgb(var(--text-placeholder));
         font-weight: 400;

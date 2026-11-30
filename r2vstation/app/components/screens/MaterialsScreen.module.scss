@@ -344,6 +344,11 @@
             border-color: rgb(var(--color-primary-light));
         }
 
+        // タッチ端末ではホバーできないため、複数選択のチェック枠を薄く常時表示してタップしやすくする
+        @media (hover: none) {
+            opacity: 0.78;
+        }
+
         &--checked {
             opacity: 1;
             border-color: rgb(var(--color-primary));

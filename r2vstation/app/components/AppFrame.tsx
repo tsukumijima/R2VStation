@@ -208,6 +208,35 @@ export function AppFrame({ children }: { children: ReactNode }) {
         ? [...PROJECT_SECTIONS, ...GLOBAL_SECTIONS]
         : GLOBAL_SECTIONS;
 
+    /**
+     * 承認待ちが1件以上あるときだけ出す件数バッジ付きリンク (PC 左縦バー・スマホ下端タブで共通)
+     *
+     * @returns 承認待ちリンク (0件なら null)
+     */
+    const renderApprovalItem = () => {
+        if (pendingApprovalCount <= 0) {
+            return null;
+        }
+        return (
+            <Link
+                to="/approvals"
+                viewTransition
+                className={[styles['app-frame__item'], current === 'approvals' ? styles['app-frame__item--active'] : ''].join(' ')}
+                aria-current={current === 'approvals' ? 'page' : undefined}
+                aria-label={`承認待ち (${pendingApprovalCount} 件)`}
+                onClick={rememberCurrentSession}
+            >
+                <span className="relative inline-flex">
+                    <Icon icon="solar:checklist-minimalistic-linear" width="22" />
+                    <span className="absolute -right-2 -top-1.5 min-w-[16px] rounded-full bg-warning px-1 text-center text-[10px] font-bold leading-4 text-black tabular-nums">
+                        {pendingApprovalCount}
+                    </span>
+                </span>
+                <span className={styles['app-frame__label']}>承認待ち</span>
+            </Link>
+        );
+    };
+
     const isTabsShown = isDesktop === false && isInSession(location.pathname) === false;
     const brandSection: FrameSection = activeProjectId !== null ? 'vcon' : 'projects';
 
@@ -242,24 +271,7 @@ export function AppFrame({ children }: { children: ReactNode }) {
                     )}
                     <div className={styles['app-frame__group']}>
                         {GLOBAL_SECTIONS.map(renderItem)}
-                        {pendingApprovalCount > 0 && (
-                            <Link
-                                to="/approvals"
-                                viewTransition
-                                className={[styles['app-frame__item'], current === 'approvals' ? styles['app-frame__item--active'] : ''].join(' ')}
-                                aria-current={current === 'approvals' ? 'page' : undefined}
-                                aria-label={`承認待ち (${pendingApprovalCount} 件)`}
-                                onClick={rememberCurrentSession}
-                            >
-                                <span className="relative inline-flex">
-                                    <Icon icon="solar:checklist-minimalistic-linear" width="22" />
-                                    <span className="absolute -right-2 -top-1.5 min-w-[16px] rounded-full bg-warning px-1 text-center text-[10px] font-bold leading-4 text-black tabular-nums">
-                                        {pendingApprovalCount}
-                                    </span>
-                                </span>
-                                <span className={styles['app-frame__label']}>承認待ち</span>
-                            </Link>
-                        )}
+                        {renderApprovalItem()}
                     </div>
                 </nav>
             )}
@@ -267,6 +279,7 @@ export function AppFrame({ children }: { children: ReactNode }) {
             {isTabsShown === true && (
                 <nav className={styles['app-frame-mobile__tabs']} aria-label="R2VStation のナビゲーション" data-snackbar-anchor="">
                     {mobileSections.map(renderItem)}
+                    {renderApprovalItem()}
                 </nav>
             )}
         </div>

@@ -826,7 +826,7 @@ export function TakePanel(props: TakePanelProps) {
                         </DropdownSection>
                     </DropdownMenu>
                 </Dropdown>
-                {kind === 'video' && view === 'flow' && (
+                {kind === 'video' && (
                     <ButtonGroup size="sm" variant="flat" className="shrink-0">
                         {([
                             ['tile', 'タイルビュー (全件をタイル画像で俯瞰。押すと全件タイルに戻ります)', 'solar:gallery-wide-linear', 'タイル'],
@@ -839,13 +839,14 @@ export function TakePanel(props: TakePanelProps) {
                                     color={displayMode === key ? 'primary' : 'default'}
                                     startContent={<Icon icon={icon} width="16" />}
                                     onPress={() => {
-                                        // グローバルモード切替時は個別展開していたカードも一斉にリセットする
+                                        // グローバルモード切替時は個別展開やグリッド再生も一斉にリセットする
                                         cardModes.value = new Map();
                                         seekTargets.value = new Map();
+                                        gridPlayingId.value = null;
                                         updateFilter({ displayMode: key });
                                     }}
                                 >
-                                    {layout === 'desktop' ? label : null}
+                                    {label}
                                 </Button>
                             </Tooltip>
                         ))}
@@ -961,6 +962,7 @@ export function TakePanel(props: TakePanelProps) {
                         key={take.takeId}
                         take={take}
                         kind={kind}
+                        displayMode={displayMode}
                         isPlaying={isGridPlaying}
                         isOnScreen={nearCardIds.value.has(take.takeId)}
                         now={now.value}
@@ -1089,6 +1091,7 @@ export function TakePanel(props: TakePanelProps) {
 interface GridItemProps {
     take: TakeItem;
     kind: SessionKind;
+    displayMode: TakeDisplayMode;
     isPlaying: boolean;
     isOnScreen: boolean;
     now: number;
@@ -1103,13 +1106,15 @@ interface GridItemProps {
 }
 
 /**
- * 格子の表示の1件 (代表サムネイルで俯瞰し、再生ボタンまたは Space キーで同時に1本だけ消音再生できる)
+ * 格子の表示の1件 (タイルモード時はタイル画像、プレイヤーモード時は代表サムネイルを出し、再生ボタンまたは Space キーで同時に1本だけ消音再生できる)
  */
-function GridItem({ take, kind, isPlaying, isOnScreen, now, isSelected, isCurrent, onClick, onTogglePlay, onOpen, onRate, onToggleRejected, onOpenMenu }: GridItemProps) {
+function GridItem({ take, kind, displayMode, isPlaying, isOnScreen, now, isSelected, isCurrent, onClick, onTogglePlay, onOpen, onRate, onToggleRejected, onOpenMenu }: GridItemProps) {
     const longPressHandlers = useLongPress(onOpenMenu);
     const statusBadge = takeStatusBadge(take, now);
     const isShowingVideo = kind === 'video' && isPlaying === true && isOnScreen === true && take.fileUrl !== null;
-    const imageSrc = take.thumbnailUrl;
+    const imageSrc = kind === 'video' && displayMode === 'tile' && isOnScreen === true && take.tile !== null
+        ? take.tile.url
+        : take.thumbnailUrl;
     return (
         <div
             data-grid-take-id={take.takeId}

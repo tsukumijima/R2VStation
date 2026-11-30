@@ -1547,8 +1547,17 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                     <p className="truncate text-xs leading-tight text-app-light">{project.name}</p>
                     <h1 className="truncate font-bold leading-snug">{session.name}</h1>
                 </div>
-                <Button size="sm" variant="flat" className="shrink-0" startContent={<Icon icon="solar:clapperboard-edit-linear" width="16" />} onPress={() => navigate(`${projectPath}/vcon`)}>
-                    Vコンテ
+                <Button
+                    size="sm"
+                    variant="flat"
+                    color={hasLinkedCuts === true ? 'primary' : 'default'}
+                    className="shrink-0"
+                    startContent={<Icon icon="solar:clapperboard-edit-linear" width="16" />}
+                    onPress={() => navigate(hasLinkedCuts === true
+                        ? `${projectPath}/vcon?cut=${encodeURIComponent(session.linkedCutIds?.[0] ?? '')}`
+                        : `${projectPath}/vcon`)}
+                >
+                    {hasLinkedCuts === true ? `Vコンテ (${session.linkedCutIds!.length})` : 'Vコンテ'}
                 </Button>
             </header>
             <div className={styles['mobile-feed']}>{takePanel}</div>

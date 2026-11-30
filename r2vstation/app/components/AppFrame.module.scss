@@ -109,13 +109,19 @@
         background: rgb(var(--background-dark));
 
         .app-frame__item {
-            padding: 7px 0 8px;
+            min-width: 0;
+            padding: 7px 2px 8px;
             border-radius: 0;
 
             &--active,
             &--active:hover {
                 background: transparent;
             }
+        }
+
+        .app-frame__label {
+            font-size: 10px;
+            white-space: nowrap;
         }
     }
 }

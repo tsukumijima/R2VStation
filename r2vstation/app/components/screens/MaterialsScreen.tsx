@@ -634,25 +634,23 @@ export function MaterialsScreen() {
                                     galleryMenu.value = { entry, position: { x: event.clientX, y: event.clientY } };
                                 }}
                             >
-                                {isDesktop === true && (
-                                    <Tooltip content={isCardSelected === true ? '選択を外す' : '複数選択して並べて1枚にする'}>
-                                        <button
-                                            type="button"
-                                            className={[
-                                                styles['material-gallery__check'],
-                                                isCardSelected === true ? styles['material-gallery__check--checked'] : '',
-                                            ].join(' ')}
-                                            aria-label={`${entry.name} を${isCardSelected === true ? '選択解除' : '選択'}`}
-                                            aria-pressed={isCardSelected}
-                                            onClick={(event) => {
-                                                event.stopPropagation();
-                                                toggleGallerySelect(entry.path);
-                                            }}
-                                        >
-                                            {isCardSelected === true && <Icon icon="material-symbols:check" width="15" />}
-                                        </button>
-                                    </Tooltip>
-                                )}
+                                <Tooltip content={isCardSelected === true ? '選択を外す' : '複数選択して並べて1枚にする'}>
+                                    <button
+                                        type="button"
+                                        className={[
+                                            styles['material-gallery__check'],
+                                            isCardSelected === true ? styles['material-gallery__check--checked'] : '',
+                                        ].join(' ')}
+                                        aria-label={`${entry.name} を${isCardSelected === true ? '選択解除' : '選択'}`}
+                                        aria-pressed={isCardSelected}
+                                        onClick={(event) => {
+                                            event.stopPropagation();
+                                            toggleGallerySelect(entry.path);
+                                        }}
+                                    >
+                                        {isCardSelected === true && <Icon icon="material-symbols:check" width="15" />}
+                                    </button>
+                                </Tooltip>
                                 <button
                                     type="button"
                                     className="flex flex-1 flex-col gap-1.5 text-left"
@@ -687,7 +685,7 @@ export function MaterialsScreen() {
                             if (galleryMenu.value !== null) selectOnly(galleryMenu.value.entry.path);
                         },
                     },
-                    ...(isDesktop === true && galleryMenu.value.entry.kind === 'image' ? [{
+                    ...(galleryMenu.value.entry.kind === 'image' ? [{
                         key: 'multi-select',
                         label: selectedPaths.value.has(galleryMenu.value.entry.path) === true
                             ? '複数選択から外す'
