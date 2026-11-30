@@ -35,7 +35,7 @@ const tools = {
 
 /** 素材ツールの実行・一時結果・保存操作を受け持つ。進捗の確認は、生成ジョブの常駐処理から呼び出す。 */
 export class Materials {
-    private readonly client: WorkerClient;
+    private worker?: { url: string; client: WorkerClient };
     private readonly cacheDirectory: string;
     private readonly abort = new AbortController();
 
@@ -46,8 +46,17 @@ export class Materials {
      * @param dataDirectory アプリのデータ保存先
      */
     constructor(private readonly config: Config, private readonly sync: FileSync, private readonly media: MediaAccess, dataDirectory: string) {
-        this.client = new WorkerClient(config.worker.url);
         this.cacheDirectory = path.join(dataDirectory, 'cache/materials');
+    }
+
+    /** 保存直後から新しい接続先を使い、同じ接続先では疎通確認のキャッシュを共有する。
+     * @returns 現在の接続先のクライアント
+     */
+    private get client(): WorkerClient {
+        const url = this.config.worker.url;
+        // URL が変わったときは、疎通確認の結果も新しい接続先で取り直す
+        if (this.worker?.url !== url) this.worker = { url, client: new WorkerClient(url) };
+        return this.worker.client;
     }
 
     /** 作品と Library の画像・動画を、フォルダの相対パスとともに列挙する。
@@ -234,12 +243,13 @@ export class Materials {
                 const previous = JSON.stringify(job);
                 // Worker の成功だけでは保存可能とせず、結果ファイルをすべて受け取る
                 try {
-                    job.worker = await this.client.progress(job.worker.id, this.abort.signal);
+                    const client = this.client;
+                    job.worker = await client.progress(job.worker.id, this.abort.signal);
                     if (job.worker.status === 'succeeded') {
                         for (const file of job.worker.files) {
                             const name = validateName(file.name);
                             const destination = path.join(this.jobDirectory(job.id), name);
-                            await this.client.download(job.worker.id, name, destination, this.abort.signal);
+                            await client.download(job.worker.id, name, destination, this.abort.signal);
                             job.files.push({ name, url: `/api/files/_?materialJobID=${job.id}&file=${encodeURIComponent(name)}` });
                         }
                         if (job.files.length === 0) throw new Error('Worker から結果が返りませんでした。もう一度実行してください。');

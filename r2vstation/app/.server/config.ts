@@ -36,7 +36,7 @@ export const configSchema = z.object({
 export type Config = z.infer<typeof configSchema>;
 
 /** 再起動が必要な設定項目の識別子 */
-export type RestartRequiredField = 'projectsRoot' | 'workerUrl';
+export type RestartRequiredField = 'projectsRoot';
 
 const providerPatchSchema = z.object({
     apiKey: z.string().optional(),
@@ -164,12 +164,11 @@ export async function saveConfigPatch(appRoot: string, dataDirectory: string, pa
 export function listPendingRestartFields(live: Config, savedResolved: Config): RestartRequiredField[] {
     const pending: RestartRequiredField[] = [];
     if (live.projectsRoot !== savedResolved.projectsRoot) pending.push('projectsRoot');
-    if (live.worker.url !== savedResolved.worker.url) pending.push('workerUrl');
     return pending;
 }
 
 /** 実行中の設定オブジェクトのうち、再起動不要な項目だけをインプレース更新する。
- * 起動時に固定される監視パス・GPU Worker URL は稼働中クライアントとの整合のため保持する。
+ * 起動時に固定される監視パスは稼働中のファイル監視と対応させるため保持する。
  * @param current 現在プロセスが保持している設定
  * @param next 新しい展開済み設定
  * @returns 再起動が必要な項目の一覧
@@ -181,6 +180,7 @@ export function applyConfigInPlace(current: Config, next: Config): { pendingRest
     Object.assign(current.higgsfield, next.higgsfield);
     Object.assign(current.openai, next.openai);
     Object.assign(current.google, next.google);
+    current.worker.url = next.worker.url;
     Object.assign(current.budget, next.budget);
     current.cloudflaredPath = next.cloudflaredPath;
     return { pendingRestartFields: listPendingRestartFields(current, next) };

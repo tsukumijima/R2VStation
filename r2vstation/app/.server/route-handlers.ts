@@ -324,11 +324,17 @@ export async function operationsAction({ context, params, request }: ActionFunct
                 const assigned = await operations.vcon.assignTakeToCuts(projectID, sessionID, z.string().uuid().parse(body.takeID));
                 result = assigned; message = `このテイクを Vコンテの${assigned.updatedCutIds.length}カットに当て込みました。`; break;
             }
+            case 'checkWorkerHealth': {
+                const health = await operations.checkWorkerHealth(z.string().optional().parse(body.url));
+                result = health;
+                message = health.ok ? 'GPU Worker に接続できました。' : 'GPU Worker に接続できませんでした。';
+                break;
+            }
             case 'updateSettings': {
                 const updated = await operations.updateSettings(body.patch);
                 result = updated;
                 message = updated.pendingRestartFields.length > 0
-                    ? '設定を保存しました。フォルダ設定や GPU Worker URL の変更はサーバー再起動後に反映されます。'
+                    ? '設定を保存しました。作品フォルダの変更はサーバー再起動後に反映されます。'
                     : '設定を保存し、すぐに反映しました。';
                 break;
             }
@@ -360,6 +366,9 @@ export async function vconLoader({ context, params }: LoaderFunctionArgs) {
         isAutoPolicyEnabled: session.autoPolicy?.enabled === true,
         takes: session.takes.flatMap((take) => take.status === 'completed' && take.path !== undefined ? [{
             id: take.id, number: take.number, path: take.path, isRejected: take.isRejected, videoRating: take.ratings.video, engineDuration: take.engine?.duration,
+            createdAt: take.runwaySource?.createdAt ?? take.job?.submittedAt ?? take.createdAt,
+            submittedAt: take.job?.submittedAt ?? null,
+            completedAt: take.job?.providerCompletedAt ?? take.job?.completedAt ?? null,
         }] : []),
     }));
     return { project, sessions: sessionSummaries, vcon, missingFiles, worlds, characters, assets, uiState };

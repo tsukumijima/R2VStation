@@ -22,6 +22,7 @@ import { assertAbsent, type FileSync } from '~/.server/sync';
 import { readTileMetadata, tileMetadataPath, type TileMetadata } from '~/.server/tiles/metadata';
 import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSchema } from '~/.server/ui-state';
 import { VConStudio } from '~/.server/vcon';
+import { WorkerClient } from '~/.server/worker';
 import { isRetrievalFailure, isSubmissionUnknown, supportsManualReceipt } from '~/utils/takeStatus';
 
 import type { EngineAdapter } from '~/.server/engines/adapter';
@@ -35,6 +36,16 @@ export type SessionView = Omit<Session, 'takes'> & {
 };
 export type ReferenceView = { path: string; name: string; identity: Awaited<ReturnType<typeof identify>>; kind: 'image' | 'video' | 'audio'; description: string; duration?: number };
 export type BlockView = PromptBlock & { usageCount: number };
+export interface WorkerHealthCheckResult {
+    ok: boolean;
+    url: string;
+    latencyMs: number;
+    version: string | null;
+    hasGpu: boolean | null;
+    loadedModels: string[];
+    uptimeSeconds: number | null;
+    error: string | null;
+}
 type GenerationOptions = { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string; via?: 'ui' | 'mcp'; clientRequestId?: string };
 const defaultComposition: Composition = {
     engine: { engineId: 'modelark', model: 'seedance-2.5', resolution: '720p', ratio: '16:9', duration: 5, generateAudio: true, draft: true },
@@ -80,6 +91,35 @@ export class Operations {
             pendingRestartFields: listPendingRestartFields(this.config, savedResolved),
             isGenerationLeader: this.isGenerationLeader,
         };
+    }
+
+    /** 設定画面で指定した接続先の稼働状況と応答時間を取得する。
+     * @param url 確認する URL (空欄なら稼働中の設定を使用)
+     * @returns GPU Worker の稼働状況と接続に失敗した理由
+     */
+    async checkWorkerHealth(url?: string): Promise<WorkerHealthCheckResult> {
+        const targetURL = url?.trim() || this.config.worker.url;
+        const validation = z.url({ protocol: /^https?$/ }).safeParse(targetURL);
+        // 入力を直せるように、接続を試みる前に HTTP(S) の URL かを検証する
+        if (!validation.success) {
+            return {
+                ok: false, url: targetURL, latencyMs: 0, version: null, hasGpu: null, loadedModels: [], uptimeSeconds: null,
+                error: 'GPU Worker の URL には http:// または https:// から始まるアドレスを入力してください。',
+            };
+        }
+
+        // ボタンを押すたびに通信し、そのリクエストの応答時間を測る
+        const startedAt = performance.now();
+        const health = await new WorkerClient(targetURL).health();
+        const latencyMs = Math.round(performance.now() - startedAt);
+        // 接続できた場合だけ、Worker から返った情報を表示用の形式に変換する
+        if (health.isOnline) {
+            return {
+                ok: true, url: targetURL, latencyMs, version: health.version, hasGpu: health.has_gpu,
+                loadedModels: health.loaded_models, uptimeSeconds: health.uptime_seconds, error: null,
+            };
+        }
+        return { ok: false, url: targetURL, latencyMs, version: null, hasGpu: null, loadedModels: [], uptimeSeconds: null, error: health.error };
     }
 
     /** 設定画面から受け取った部分変更を保存し、再起動なしで反映できる項目を即時適用する。
