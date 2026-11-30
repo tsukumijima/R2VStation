@@ -2,12 +2,10 @@
 
 .setting-chips {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 4px;
     min-width: 0;
-    overflow: hidden;
-    // 入りきらないチップは右端でぼかして隠す (語の途中で折り返して行を増やさない)
-    mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
 }
 
 .setting-chip {

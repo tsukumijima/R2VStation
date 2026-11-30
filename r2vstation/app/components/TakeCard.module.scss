@@ -153,18 +153,22 @@
     }
 }
 
-// 見出しの下の1行の帯 (生成設定のチップと、生成した時刻・かかった時間)
+// 見出しの下の帯 (生成設定のチップと、生成した時刻・かかった時間)
+// 広い幅では1行に収め、入りきらない幅では時刻を次の行へ送り、それでも入らなければチップ単位で折り返す
 .card-meta {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 4px 10px;
     min-width: 0;
-    height: 22px;
+    min-height: 22px;
     margin-top: -2px;
 
+    // 基準の幅はチップを1行に並べた幅なので、時刻と並ばない幅になると時刻のほうが先に次の行へ移る
     &__settings {
         display: flex;
         flex: 1 1 auto;
+        max-width: 100%;
         min-width: 0;
         border-radius: 999px;
         outline: none;
