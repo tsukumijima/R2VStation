@@ -341,17 +341,9 @@ export class RunwayBrowser {
             if (!known) throw new Error('Runway の参照の対応が記録されていません。');
             const attach = panel.getByRole('button', { name: `Attach ${known.name}`, exact: true });
             const candidate = known.assetID ? rows.and(panel.locator(`[data-key="${known.assetID}"]`)) : rows.filter({ has: attach });
-            // 素材の一覧はスクロールすると続きを読み込むため、目的の ID が現れるまで末尾を表示する
             await rows.first().waitFor();
-            while (await candidate.count() === 0) {
-                signal.throwIfAborted();
-                const count = await rows.count();
-                await rows.last().scrollIntoViewIfNeeded();
-                try { await rows.nth(count).waitFor({ state: 'attached', timeout: 3000 }); }
-                catch (error) {
-                    if (!(error instanceof errors.TimeoutError)) throw error;
-                    throw new Error(`参照「${path.basename(filePath)}」が Runway のアップロード一覧に見つかりません。`);
-                }
+            if (!await this.findUpload(page, rows, candidate, signal)) {
+                throw new Error(`参照「${path.basename(filePath)}」が Runway のアップロード一覧に見つかりません。`);
             }
             const assetID = z.string().uuid().parse(await candidate.getAttribute('data-key'));
             // アセット ID のない旧キャッシュでは、指紋を含む旧名から ID を補う
@@ -369,6 +361,54 @@ export class RunwayBrowser {
         await page.keyboard.press('Escape');
         await panel.waitFor({ state: 'hidden' });
         return references;
+    }
+
+    /** Uploads の表示範囲を順に送り、目的の行が表示された位置で止める。
+     * @param page Runway の生成画面
+     * @param rows アップロード一覧に表示されている行
+     * @param candidate 探しているアセットの行
+     * @param signal 終了通知
+     * @returns 目的の行を表示できたか
+     */
+    private async findUpload(page: Page, rows: Locator, candidate: Locator, signal: AbortSignal): Promise<boolean> {
+        if (await candidate.count() > 0) return true;
+        const scrollArea = await rows.first().evaluateHandle((row) => {
+            // Runway の一覧は画面外の行を DOM から外すため、行数の増加ではスクロールの進行を判定できない
+            for (let element = row.parentElement; element && element !== document.body; element = element.parentElement) {
+                if (['auto', 'scroll'].includes(getComputedStyle(element).overflowY)) return element;
+            }
+            return null;
+        });
+        try {
+            if (!scrollArea.asElement()) return false;
+            // 直前の素材を探した位置より上にも目的の行があり得るため、先頭から調べる
+            let shouldReset = true;
+            for (;;) {
+                signal.throwIfAborted();
+                const bottomHeight = await scrollArea.evaluate(async (element, reset) => {
+                    if (!element) return 0;
+                    const previous = element.scrollTop;
+                    element.scrollTop = reset ? 0 : previous + Math.max(1, Math.floor(element.clientHeight * 0.75));
+                    // スクロールイベントを受けて行が再描画されてから、新しい表示範囲を調べる
+                    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+                    return !reset && element.scrollTop === previous ? element.scrollHeight : 0;
+                }, shouldReset);
+                shouldReset = false;
+                if (await candidate.count() > 0) return true;
+                if (bottomHeight === 0) continue;
+                // 末尾に着いたときは、後続ページの読み込みで一覧の高さが伸びるのを待つ
+                try {
+                    const expanded = await page.waitForFunction(({ element, height }) => element !== null && element.scrollHeight > height,
+                        { element: scrollArea, height: bottomHeight }, { timeout: 3000 });
+                    await expanded.dispose();
+                } catch (error) {
+                    if (!(error instanceof errors.TimeoutError)) throw error;
+                    return await candidate.count() > 0;
+                }
+            }
+        } finally {
+            await scrollArea.dispose();
+        }
     }
 
     /** 対応する Runway セッションの入力を入れ替える。生成ボタンを押す処理は含めない。
