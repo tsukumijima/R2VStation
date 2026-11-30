@@ -25,7 +25,7 @@ export const meta: MetaFunction = () => {
         { title: 'R2VStation' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1.0' },
         { name: 'color-scheme', content: 'dark' },
-        { name: 'theme-color', content: '#202327' },
+        { name: 'theme-color', content: '#171413' },
         // ホーム画面に追加したときに、ブラウザの枠のない単独のアプリとして開く
         { name: 'mobile-web-app-capable', content: 'yes' },
         { name: 'apple-mobile-web-app-capable', content: 'yes' },

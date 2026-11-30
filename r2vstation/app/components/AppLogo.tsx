@@ -10,8 +10,8 @@ export function AppLogo({ size }: { size: number }) {
         <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true" className="shrink-0">
             <defs>
                 <linearGradient id="app-logo-gradient" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0" stopColor="#5BB4F2" />
-                    <stop offset="1" stopColor="#1F6FC4" />
+                    <stop offset="0" stopColor="#C9526C" />
+                    <stop offset="1" stopColor="#7A2236" />
                 </linearGradient>
             </defs>
             <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#app-logo-gradient)" />

@@ -13,7 +13,9 @@ export default {
         extend: {
             colors: {
                 // addUtilities の単色指定では / 不透明度が効かないため、theme 側で <alpha-value> を噛ませる
+                'app-deep': 'rgb(var(--background-deep) / <alpha-value>)',
                 'app-dark': 'rgb(var(--background-dark) / <alpha-value>)',
+                'app-surface': 'rgb(var(--background-surface) / <alpha-value>)',
                 'app-normal': 'rgb(var(--background-normal) / <alpha-value>)',
                 'app-light': 'rgb(var(--background-light) / <alpha-value>)',
                 'app-light-hover': 'rgb(var(--background-light-hover) / <alpha-value>)',
@@ -22,7 +24,14 @@ export default {
                 'app-primary-dark': 'rgb(var(--color-primary-dark) / <alpha-value>)',
                 'app-primary': 'rgb(var(--color-primary) / <alpha-value>)',
                 'app-primary-light': 'rgb(var(--color-primary-light) / <alpha-value>)',
+                'app-primary-surface': 'rgb(var(--color-primary-surface) / <alpha-value>)',
                 'app-highlight': 'rgb(var(--color-highlight) / <alpha-value>)',
+                'app-success': 'rgb(var(--color-success) / <alpha-value>)',
+                'app-success-light': 'rgb(var(--color-success-light) / <alpha-value>)',
+                'app-warning': 'rgb(var(--color-warning) / <alpha-value>)',
+                'app-warning-light': 'rgb(var(--color-warning-light) / <alpha-value>)',
+                'app-danger': 'rgb(var(--color-danger) / <alpha-value>)',
+                'app-danger-light': 'rgb(var(--color-danger-light) / <alpha-value>)',
             },
             fontFamily: {
                 sans: ['LINE Seed JP', 'Twemoji', 'sans-serif'],
@@ -71,15 +80,60 @@ export default {
                 dark: {
                     colors: {
                         primary: {
-                            DEFAULT: '#41A2EC',
-                            foreground: '#FBEEEA',
+                            50: '#240B12',
+                            100: '#3D131E',
+                            200: '#5C1C2E',
+                            300: '#80263C',
+                            400: '#A8364E',
+                            500: '#C44D65',
+                            600: '#DA7488',
+                            700: '#E89CAB',
+                            800: '#F3C5CE',
+                            900: '#FAE4E8',
+                            DEFAULT: '#A8364E',
+                            foreground: '#F8F0EB',
                         },
                         default: {
-                            DEFAULT: '#2A2E33',
-                            foreground: '#FBEEEA',
+                            50: '#171413',
+                            100: '#211D1B',
+                            200: '#2E2825',
+                            300: '#3C3430',
+                            400: '#524742',
+                            500: '#70625B',
+                            600: '#9A8C85',
+                            700: '#CEC4BE',
+                            800: '#E6DDD7',
+                            900: '#F8F0EB',
+                            DEFAULT: '#2E2825',
+                            foreground: '#F8F0EB',
                         },
                         background: {
-                            DEFAULT: '#2A2E33',
+                            DEFAULT: '#171413',
+                        },
+                        foreground: {
+                            DEFAULT: '#F8F0EB',
+                        },
+                        content1: {
+                            DEFAULT: '#211D1B',
+                            foreground: '#F8F0EB',
+                        },
+                        content2: {
+                            DEFAULT: '#2E2825',
+                            foreground: '#F8F0EB',
+                        },
+                        content3: {
+                            DEFAULT: '#3C3430',
+                            foreground: '#F8F0EB',
+                        },
+                        content4: {
+                            DEFAULT: '#4A403B',
+                            foreground: '#F8F0EB',
+                        },
+                        divider: {
+                            DEFAULT: '#3E3632',
+                        },
+                        focus: {
+                            DEFAULT: '#A8364E',
                         },
                     },
                 },

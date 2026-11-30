@@ -35,9 +35,9 @@
         cursor: pointer;
 
         &--on {
-            border-color: #52c48c;
-            background: rgb(82 196 140 / 0.2);
-            color: #7ee2b0;
+            border-color: rgb(var(--color-success));
+            background: rgb(var(--color-success) / 0.2);
+            color: rgb(var(--color-success-light));
         }
     }
 

@@ -163,12 +163,12 @@ export class PrevisEngine {
         this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
         this.scene = new THREE.Scene();
-        this.scene.background = new THREE.Color('#272b31');
+        this.scene.background = new THREE.Color('#211d1b');
 
         this.ambientLight = new THREE.AmbientLight('#ffffff', 0.65);
         this.scene.add(this.ambientLight);
 
-        this.fillLight = new THREE.HemisphereLight('#e8eef7', '#555b63', 0.45);
+        this.fillLight = new THREE.HemisphereLight('#f5ece7', '#59504c', 0.45);
         this.scene.add(this.fillLight);
 
         this.sunLight = new THREE.DirectionalLight('#fff8ed', 1.15);
@@ -185,13 +185,13 @@ export class PrevisEngine {
         this.scene.add(this.sunLight);
 
         // 基準グリッドと薄い床面 (アイレベル測定と影の受け皿)
-        this.gridHelper = new THREE.GridHelper(30, 30, '#5a6270', '#3a4049');
+        this.gridHelper = new THREE.GridHelper(30, 30, '#625650', '#3d3531');
         this.gridHelper.position.y = 0.001;
         this.scene.add(this.gridHelper);
 
         this.floorMesh = new THREE.Mesh(
             new THREE.PlaneGeometry(80, 80),
-            new THREE.MeshStandardMaterial({ color: '#404650', roughness: 0.95, metalness: 0 }),
+            new THREE.MeshStandardMaterial({ color: '#433a36', roughness: 0.95, metalness: 0 }),
         );
         this.floorMesh.rotation.x = -Math.PI / 2;
         this.floorMesh.receiveShadow = true;

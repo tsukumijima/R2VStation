@@ -112,7 +112,7 @@
         aspect-ratio: 16 / 9;
         border: 1px solid rgb(var(--color-border));
         border-radius: 6px;
-        background: #14171c;
+        background: rgb(var(--background-dark));
         overflow: hidden;
 
         img,
@@ -135,7 +135,7 @@
         font-size: 10px;
 
         &--black {
-            background: #0a0c0e;
+            background: rgb(var(--background-deep));
         }
     }
 
@@ -148,7 +148,7 @@
         gap: 2px;
         padding: 1px 4px;
         border-radius: 4px;
-        background: rgb(12 16 22 / 0.82);
+        background: rgb(var(--background-dark) / 0.86);
         color: rgb(var(--text-light));
         font-size: 9.5px;
         font-weight: 700;
@@ -161,7 +161,7 @@
         bottom: 3px;
         padding: 1px 4px;
         border-radius: 4px;
-        background: rgb(12 16 22 / 0.82);
+        background: rgb(var(--background-dark) / 0.86);
         color: rgb(var(--background-white));
         font-size: 9.5px;
         font-weight: 700;
@@ -178,7 +178,7 @@
         gap: 2px;
         padding: 1px 5px;
         border-radius: 999px;
-        background: rgb(16 24 34 / 0.88);
+        background: rgb(var(--color-primary-surface) / 0.92);
         color: rgb(var(--color-primary-light));
         font-size: 9.5px;
         font-weight: 700;

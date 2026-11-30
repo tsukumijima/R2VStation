@@ -49,32 +49,47 @@
 
 // 選択時の色
 *::selection {
-    background-color: #41a2ec80;
+    background-color: rgb(var(--color-primary) / 0.55);
 }
 
 // ***** SPA 全体に適用されるスタイル *****
 
-// 配色
+// 配色 (深みのあるワインレッド × 黒レベルを深めた茶色寄りのウォームチャコール)
 :root {
     color-scheme: dark;
+    accent-color: rgb(var(--color-primary));
     /* Tailwind の bg-{色}/{不透明度} と両立させるため、チャンネルはスペース区切り（rgb(R G B / A) 形式向け） */
-    --color-primary-dark: 23 142 232;
-    --color-primary: 65 162 236;
-    --color-primary-light: 130 201 255;
+    --color-primary-dark: 128 38 60;
+    --color-primary: 168 54 78;
+    --color-primary-light: 218 116 136;
+    --color-primary-surface: 44 23 28;
     // 一覧の選択背景に使う専用色
-    --color-entry-current: 206 66% 32%;
-    --color-border: 59 62 67;
-    --color-border-light: 96 100 108;
-    --color-highlight: 250 239 141;
-    --background-dark: 32 35 39;
-    --background-normal: 42 46 51;
-    --background-light: 54 58 63;
-    --background-light-hover: 66 71 77;
+    --color-entry-current: 347 36% 24%;
+    --color-border: 62 54 50;
+    --color-border-light: 96 84 78;
+    --color-highlight: 244 208 118;
+    // セマンティック色 (成功・警告・危険・再生位置バー)
+    --color-success: 82 196 140;
+    --color-success-light: 126 226 176;
+    --color-success-tint: 37 51 43;
+    --color-warning: 240 152 60;
+    --color-warning-light: 255 198 134;
+    --color-warning-tint: 59 45 41;
+    --color-danger: 235 87 96;
+    --color-danger-light: 255 170 176;
+    --color-playhead: 255 93 108;
+    // 背景の階調 (ステージ暗部 → 最背面 → ポップオーバー → 標準 → 浮き上がり → ホバー)
+    --background-deep: 13 11 11;
+    --background-dark: 23 20 19;
+    --background-surface: 26 22 21;
+    --background-normal: 33 29 27;
+    --background-light: 46 40 37;
+    --background-light-hover: 60 52 48;
     --background-white: 255 255 255;
-    --background-white-blue: 242 251 255;
-    --text-normal: 251 238 234;
-    --text-light: 210 211 212;
-    --text-placeholder: 151 153 155;
+    --background-white-blue: 252 245 242;
+    --text-normal: 248 240 235;
+    --text-light: 206 196 190;
+    --text-placeholder: 146 135 129;
 }
 
 // ページ遷移アニメーション (View Transitions API)
@@ -116,7 +131,7 @@ html {
 body {
     color: rgb(var(--text-normal));
     background:
-        radial-gradient(circle at top right, rgba(65, 162, 236, 0.18), transparent 35%),
+        radial-gradient(circle at top right, rgb(var(--color-primary) / 0.18), transparent 36%),
         linear-gradient(180deg, rgb(var(--background-dark)) 0%, rgb(var(--background-normal)) 24%, rgb(var(--background-normal)) 100%);
     font-family: 'LINE Seed JP Tabular Digits', 'LINE Seed JP', 'Twemoji', sans-serif;
     font-size: 16px;

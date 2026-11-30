@@ -82,19 +82,21 @@
     }
 
     &--success {
-        background: #4caf50;
+        background: rgb(var(--color-success));
+        color: rgb(var(--background-deep));
     }
 
     &--warning {
-        background: #fb8c00;
+        background: rgb(var(--color-warning));
+        color: rgb(var(--background-deep));
     }
 
     &--error {
-        background: #ff5252;
+        background: rgb(var(--color-danger));
     }
 
     &--info {
-        background: #2196f3;
+        background: rgb(var(--color-primary));
     }
 
     &__content {

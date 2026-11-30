@@ -6,8 +6,8 @@
 
     &__frame {
         position: absolute;
-        box-shadow: 0 0 0 200vmax rgb(8 10 14 / 0.56);
-        outline: 1px solid rgb(255 255 255 / 0.35);
+        box-shadow: 0 0 0 200vmax rgb(var(--background-deep) / 0.58);
+        outline: 1px solid rgb(var(--background-white) / 0.35);
 
         &--blackout {
             box-shadow: 0 0 0 200vmax #000;
@@ -120,7 +120,7 @@
         left: calc(10% + 90px);
         padding: 2px 8px;
         border-radius: 999px;
-        background: rgb(16 32 46 / 0.82);
+        background: rgb(var(--color-primary-surface) / 0.88);
         color: rgb(var(--color-primary-light));
         font-size: 12px;
         font-weight: 700;
