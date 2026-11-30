@@ -241,7 +241,7 @@ tool は画面の action と同じ操作関数を呼ぶだけで、MCP からの
 | `rate_takes` | 複数のテイクをまとめて評価する |
 | `set_rejected` | 不採用にする・採用に戻す |
 | `undo_take_operation` | 評価と採否の操作を取り消す |
-| `get_take_tiles` | タイル画像を画像として返す |
+| `view_media` | 動画テイクのタイル画像・画像テイク・参照・素材加工の結果を画像として返す |
 
 Claude Desktop からは `mcp-remote` でつなぐ。
 
