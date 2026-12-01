@@ -126,7 +126,7 @@ export class RunwayBrowser {
     private async requireSignedIn(page: Page, ready: Locator): Promise<void> {
         const login = page.getByRole('link', { name: 'Login', exact: true })
             .or(page.getByRole('button', { name: /^(Log ?in|Sign in|Continue with Google)$/i })).filter({ visible: true });
-        const message = 'R2VStation が開いた Chrome ウィンドウで Runway にログインしてから、もう一度お試しください。';
+        const message = 'タスクバーから R2VStation が開いた Chrome ウィンドウを表示し、Runway にログインしてから、もう一度お試しください。';
         // ログイン専用ページに転送された場合は、生成画面の要素を待たずに案内する
         if (/\/(?:auth|login|sign[-_]?in)(?:\/|$)/i.test(new URL(page.url()).pathname)) throw new Error(message);
         await ready.or(login).first().waitFor({ timeout: 30000 });

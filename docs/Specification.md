@@ -204,7 +204,7 @@ Runway の動画は取得した形式に応じて `.mp4` または `.mov` で取
 
 Runway は API ではなく、利用者が普段使う Web アプリを Playwright で自動操作する。  
 API で投入した生成は Web のセッションに残らず、Unlimited の枠も使えないためである。  
-ブラウザは `r2vstation/data/headless-chrome-profile/` の専用プロファイルで、画面に見えるウィンドウ (ダークモード、画面に収まる大きさ) として開く。  
+ブラウザは `r2vstation/data/headless-chrome-profile/` の専用プロファイルを使い、ダークモードのウィンドウを最小化した状態で起動する。必要なときはタスクバーから開ける。  
 Chrome の起動・終了と操作の直列化は Web サービスに依存しない共通の部品 (`r2vstation/app/.server/headless-browser.ts`) が受け持ち、Runway 固有の画面操作はその上に載せる。同じプロファイルを開ける Chrome は1つだけなので、ほかの Web サービスを自動操作するときも同じ Chrome を共有する。  
 ログインは利用者が一度だけ手で行い、切れていたら投入を止めて理由を返す。
 
