@@ -7,7 +7,7 @@ import { chromium, errors, type BrowserContext, type Page } from 'patchright';
  *
  * プロファイルは `<dataDirectory>/headless-chrome-profile` に固定し、普段使いの Chrome には接続しない。
  * 同じプロファイルを開ける Chrome は1プロセスだけなので、自動操作する Web サービスが増えても、このインスタンスを共有して操作を1本ずつ直列に実行する。
- * ログインは利用者が開いたウィンドウで手で行うため、Chrome はヘッドレスにせず画面に表示する。
+ * Chrome は既定で最小化して起動し、手動ログインが必要になったらタスクバーから開ける。
  */
 export class HeadlessBrowser {
     /** Chrome のプロファイルの保存先 */
@@ -19,8 +19,9 @@ export class HeadlessBrowser {
 
     /**
      * @param dataDirectory 設定とキャッシュの保存先 (この中の headless-chrome-profile をプロファイルに使う)
+     * @param options 起動時のウィンドウ設定。isMinimized が false なら最大化して起動する
      */
-    constructor(dataDirectory: string) {
+    constructor(dataDirectory: string, private readonly options: { isMinimized?: boolean } = {}) {
         this.profileDirectory = path.join(dataDirectory, 'headless-chrome-profile');
     }
 
@@ -43,16 +44,49 @@ export class HeadlessBrowser {
             // 初めて使うときだけ専用プロファイルを開く
             if (!this.context) {
                 // シグナルは server.js の終了処理が受け持ち、Chrome は close() で順に閉じる
-                this.context = await chromium.launchPersistentContext(this.profileDirectory, {
+                const isMinimized = this.options.isMinimized ?? true;
+                const context = await chromium.launchPersistentContext(this.profileDirectory, {
                     channel: 'chrome', headless: false, chromiumSandbox: true, colorScheme: 'dark', viewport: null,
-                    args: ['--start-maximized'], acceptDownloads: true,
+                    // 最小化中もタイマー・描画・入力を処理できるよう、バックグラウンドの制限を無効化する
+                    args: [
+                        isMinimized ? '--start-minimized' : '--start-maximized',
+                        '--disable-background-timer-throttling',
+                        '--disable-backgrounding-occluded-windows',
+                        '--disable-renderer-backgrounding',
+                    ],
+                    acceptDownloads: true,
                     handleSIGINT: false, handleSIGTERM: false,
                 });
-                this.context.setDefaultTimeout(15000);
-                this.page = this.context.pages()[0] ?? await this.context.newPage();
-                this.context.on('close', () => { this.context = undefined; this.page = undefined; });
-                // 起動待ちの間に終了が要求された場合も、起動した Chrome を残さない
-                if (this.isClosing) { await this.context.close(); throw new Error('ブラウザの自動操作を終了しています。'); }
+                try {
+                    // 起動待ちの間に終了が要求された場合も、起動した Chrome を残さない
+                    if (this.isClosing) throw new Error('ブラウザの自動操作を終了しています。');
+                    context.setDefaultTimeout(15000);
+                    const page = context.pages()[0] ?? await context.newPage();
+
+                    // Chrome が起動引数を反映しなかった場合も、操作を始める前に最小化する
+                    if (isMinimized) {
+                        const session = await context.newCDPSession(page);
+                        try {
+                            const { windowId, bounds } = await session.send('Browser.getWindowForTarget');
+                            // すでに最小化されていればウィンドウの状態を変えずに使う
+                            if (bounds.windowState !== 'minimized') {
+                                await session.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
+                            }
+                        } finally {
+                            await session.detach();
+                        }
+                    }
+
+                    // 最小化を待つ間に終了が要求されていたら、操作を始めず Chrome を閉じる
+                    if (this.isClosing) throw new Error('ブラウザの自動操作を終了しています。');
+                    this.context = context;
+                    this.page = page;
+                    context.on('close', () => { this.context = undefined; this.page = undefined; });
+                } catch (error) {
+                    // 初期化できなかった Chrome を閉じ、次の操作で専用プロファイルを開き直せるようにする
+                    await context.close();
+                    throw error;
+                }
             }
             // 利用者がタブを閉じていたら、同じウィンドウに新しいタブを開いて続ける
             if (!this.page || this.page.isClosed()) this.page = await this.context.newPage();
