@@ -146,8 +146,9 @@ export class PrevisEngine {
 
     /**
      * @param canvas 描画対象の HTMLCanvasElement
+     * @param purpose 画面への表示、または画像の生成
      */
-    constructor(canvas: HTMLCanvasElement) {
+    constructor(canvas: HTMLCanvasElement, private readonly purpose: 'preview' | 'capture' = 'preview') {
         this.renderer = new THREE.WebGLRenderer({
             canvas,
             antialias: true,
@@ -221,7 +222,7 @@ export class PrevisEngine {
             depthWrite: false,
         });
 
-        this.rig = new CameraRig(canvas, () => [this.worldRoot, this.floorMesh]);
+        this.rig = new CameraRig(canvas, () => [this.worldRoot, this.floorMesh], purpose === 'preview');
         this.rig.isEnabled = false;
 
         this.transformControls = new TransformControls(this.rig.camera, canvas);
@@ -287,7 +288,8 @@ export class PrevisEngine {
      * 次のアニメーションフレームを予約する (予約済みなら何もしない)
      */
     private scheduleFrame(): void {
-        if (this.isDisposed === true || this.rafId !== 0) return;
+        // 画像は呼び出し元がレンダーターゲットへ直接描画する
+        if (this.purpose === 'capture' || this.isDisposed === true || this.rafId !== 0) return;
         this.rafId = requestAnimationFrame(this.step);
     }
 
@@ -346,15 +348,21 @@ export class PrevisEngine {
      * @param frame 撮影枠矩形 (CSS px)
      */
     resize(width: number, height: number, frame: FinderFrameRect): void {
+        const prevWidth = this.width;
+        const prevHeight = this.height;
         this.width = Math.max(Math.round(width), 2);
         this.height = Math.max(Math.round(height), 2);
         const pixelRatio = this.renderer.getPixelRatio();
         const renderW = Math.max(Math.round(this.width * pixelRatio), 2);
         const renderH = Math.max(Math.round(this.height * pixelRatio), 2);
-        this.renderer.setSize(this.width, this.height, false);
-        this.sceneTarget.setSize(renderW, renderH);
-        this.dofTarget.setSize(renderW, renderH);
-        this.dof.setSize(renderW, renderH);
+        // Three.js の setSize は同じ寸法でもキャンバスの描画バッファーを初期化する
+        if (this.width !== prevWidth || this.height !== prevHeight
+            || this.sceneTarget.width !== renderW || this.sceneTarget.height !== renderH) {
+            this.renderer.setSize(this.width, this.height, false);
+            this.sceneTarget.setSize(renderW, renderH);
+            this.dofTarget.setSize(renderW, renderH);
+            this.dof.setSize(renderW, renderH);
+        }
         this.rig.setView(this.width, this.height, frame);
         this.requestRender();
     }
@@ -496,7 +504,7 @@ export class PrevisEngine {
             this.objectMap.set(ch.id, mannequin);
         }
 
-        if (this.isFocusAuto === true && this.isFaceFocus === true) {
+        if (this.isEditMode === true && this.isFocusAuto === true && this.isFaceFocus === true) {
             this.updateFaceAutoFocus();
         }
         this.markShadowDirty();
@@ -696,7 +704,8 @@ export class PrevisEngine {
             }
             ctx.putImageData(imageData, 0, 0);
 
-            return await new Promise<Blob>((resolve, reject) => {
+            // JPEG のエンコードを待つ前に描画状態を復元する
+            return new Promise<Blob>((resolve, reject) => {
                 this.thumbCanvas!.toBlob((result) => {
                     if (result) resolve(result);
                     else reject(new Error('サムネイルのエンコードに失敗しました。'));
@@ -706,7 +715,6 @@ export class PrevisEngine {
             this.renderer.setRenderTarget(null);
             this.gridHelper.visible = prevGrid;
             helper.visible = prevHelper;
-            this.requestRender();
         }
     }
 
@@ -791,16 +799,15 @@ export class PrevisEngine {
             }
             ctx.putImageData(imageData, 0, 0);
 
-            const blob = await new Promise<Blob>((resolve, reject) => {
+            // PNG のエンコード中にもプレビューの DoF と編集補助を使えるようにする
+            return new Promise<Blob>((resolve, reject) => {
                 tempCanvas.toBlob((result) => {
                     if (result) resolve(result);
                     else reject(new Error('PNG のエンコードに失敗しました。'));
                 }, 'image/png');
             });
-            return blob;
         } finally {
             this.renderer.setRenderTarget(null);
-            shotTarget.dispose();
             shotTarget.depthTexture?.dispose();
             shotTarget.dispose();
             shotDofTarget.dispose();
@@ -841,6 +848,8 @@ export class PrevisEngine {
         this.floorMesh.geometry.dispose();
         (this.floorMesh.material as THREE.Material).dispose();
         this.renderer.dispose();
+        // 一時キャンバスの WebGL コンテキストをバッチの終了時に解放する
+        if (this.purpose === 'capture') this.renderer.forceContextLoss();
     }
 
     private startLoop(): void {

@@ -310,7 +310,6 @@ export function VConStudio({
     const isExportingVideo = useSignal(false);
     const isExportingYmmp = useSignal(false);
     const cutThumbnails = useSignal<Record<string, string>>(getCachedCutThumbnails(initialVCon.cuts.map((c) => c.id)));
-    const worldReadyTick = useSignal(0);
 
     // プロジェクト設定のアスペクト比 (出力解像度は書き出し時に決め、ここでは縦横比の基準のみ扱う)
     const projectAspectPresetId = resolveAspectPresetId(vcon.value.resolution);
@@ -354,8 +353,6 @@ export function VConStudio({
     const onSaveVConRef = useRef(onSaveVCon);
     onSaveVConRef.current = onSaveVCon;
     const audioElementsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
-    const lastWorldKeyRef = useRef<string>('');
-    const cutThumbJobIdRef = useRef(0);
 
     /**
      * 現在のローカル VCon をサーバーへ即時保存する (保存成功まで dirty 状態を維持し、失敗時も再試行できる)
@@ -501,8 +498,6 @@ export function VConStudio({
     }, [activeCut, activeLocalSec, worldDefaultPoses]);
     const evaluatedStateRef = useRef(evaluatedState);
     evaluatedStateRef.current = evaluatedState;
-    const activeWorldRef = useRef(activeWorld);
-    activeWorldRef.current = activeWorld;
 
     // Three.js PrevisEngine の初期化と破棄
     useEffect(() => {
@@ -541,27 +536,23 @@ export function VConStudio({
         const engine = engineRef.current;
         if (engine === null) return;
         engine.setCharacters(characters);
-        const worldKey = `${worldRevisionKey(activeWorld)}:${charSig}`;
-        if (lastWorldKeyRef.current === worldKey) return;
-        lastWorldKeyRef.current = worldKey;
+        let isCancelled = false;
         const baseUrl = resolveWorldBaseUrl(activeWorld);
         void engine.loadWorld(activeWorld, baseUrl).then(() => {
             // 読み込み完了時点で別のワールドへ切り替わっていれば古い結果を適用しない
-            if (lastWorldKeyRef.current !== worldKey) return;
+            if (isCancelled === true) return;
             if (editMode.peek() === '3d') {
                 engine.applyFrameState(draftCamera.peek(), draftObjects.peek());
             } else {
                 const latestState = evaluatedStateRef.current;
                 engine.applyFrameState(latestState.camera, latestState.objects);
             }
-            worldReadyTick.value = worldReadyTick.peek() + 1;
         });
-    }, [characters, charSig, activeWorld, resolveWorldBaseUrl, editMode, draftCamera, draftObjects, worldReadyTick]);
+        return () => { isCancelled = true; };
+    }, [characters, activeWorld, resolveWorldBaseUrl, editMode, draftCamera, draftObjects]);
 
     // 3D カットの先頭フレームを超軽量 JPEG キャプチャ (MSAA なし・フレーム分散) し、絵コンテペインのサムネイルへ反映する
     useEffect(() => {
-        const engine = engineRef.current;
-        if (engine === null || worldReadyTick.value === 0) return;
         if (editMode.value !== 'none' || isPlaying.value === true) return;
 
         const cuts3d = vcon.value.cuts.filter((c) => c.mode === '3d');
@@ -584,39 +575,39 @@ export function VConStudio({
         for (const cut of cuts3d) {
             const cutWorld = worlds.find((w) => w.id === cut.worldId) ?? worlds[0] ?? null;
             const firstFrame = cut.frames[0];
-            const camSig = firstFrame?.camera ? `${firstFrame.camera.position.join(',')}:${firstFrame.camera.target.join(',')}:${firstFrame.camera.fovMm}` : 'default';
-            const sig = `${worldRevisionKey(cutWorld)}:${charSig}:${firstFrame?.id ?? 'none'}:${camSig}`;
+            const sig = `${worldRevisionKey(cutWorld)}:${charSig}:${projectAspect}:${JSON.stringify(firstFrame)}`;
             if (getCachedCutThumbSignature(cut.id) !== sig) {
                 pending.push({ cut, world: cutWorld, sig });
             }
         }
         if (pending.length === 0) return;
 
-        const jobId = ++cutThumbJobIdRef.current;
-        let loadedWorldId: string | null = activeWorldRef.current?.id ?? null;
-        let didSwitchWorld = false;
+        let isCancelled = false;
+        const shouldStop = () => isCancelled || editMode.peek() !== 'none' || isPlaying.peek() === true;
 
         const runCapture = async () => {
+            // 絵コンテ用のカメラとワールドは、再生ヘッド位置を描くエンジンから独立させる
+            const engine = new PrevisEngine(document.createElement('canvas'), 'capture');
+            let loadedWorld: PrevisWorldData | null | undefined;
             try {
+                engine.setCharacters(characters);
+                const { width, height } = vcon.peek().resolution;
+                engine.rig.setView(width, height, { x: 0, y: 0, width, height });
                 for (const item of pending) {
                     // UI の操作・描画をブロックしないよう1枚ごとに次フレームへ譲る
                     await new Promise<void>((resolve) => { window.requestAnimationFrame(() => resolve()); });
-                    if (cutThumbJobIdRef.current !== jobId || editMode.peek() !== 'none' || isPlaying.peek() === true) {
-                        break;
-                    }
-                    const targetWorldId = item.world?.id ?? null;
-                    if (loadedWorldId !== targetWorldId) {
+                    if (shouldStop() === true) break;
+                    if (loadedWorld !== item.world) {
                         await engine.loadWorld(item.world, resolveWorldBaseUrl(item.world));
-                        loadedWorldId = targetWorldId;
-                        didSwitchWorld = true;
+                        loadedWorld = item.world;
                     }
-                    if (cutThumbJobIdRef.current !== jobId) break;
+                    if (shouldStop() === true) break;
                     const defaultPoses = buildWorldDefaultPoses(item.world);
                     const firstState = evaluateCutFramesAtTime(item.cut.frames, 0, defaultPoses);
                     engine.applyFrameState(firstState.camera, firstState.objects);
                     try {
                         const blob = await engine.captureThumbnailBlob(320, 180);
-                        if (cutThumbJobIdRef.current !== jobId) break;
+                        if (shouldStop() === true) break;
                         const url = URL.createObjectURL(blob);
                         setCachedCutThumbnail(item.cut.id, item.sig, url);
                         cutThumbnails.value = getCachedCutThumbnails(cuts3d.map((c) => c.id));
@@ -625,24 +616,13 @@ export function VConStudio({
                     }
                 }
             } finally {
-                // 撮影完了時はもちろん、再生・編集への割り込み中断時でも別ワールドや別フレームが残らないよう必ず復元する
-                const currentWorld = activeWorldRef.current;
-                if (didSwitchWorld === true && loadedWorldId !== (currentWorld?.id ?? null)) {
-                    await engine.loadWorld(currentWorld, resolveWorldBaseUrl(currentWorld));
-                }
-                if (editMode.peek() === '3d') {
-                    engine.applyFrameState(draftCamera.peek(), draftObjects.peek());
-                } else {
-                    engine.applyFrameState(evaluatedStateRef.current.camera, evaluatedStateRef.current.objects);
-                }
+                engine.dispose();
             }
         };
 
-        void runCapture();
-        return () => {
-            cutThumbJobIdRef.current += 1;
-        };
-    }, [vcon.value.cuts, worlds, charSig, editMode.value, isPlaying.value, worldReadyTick.value, resolveWorldBaseUrl, editMode, isPlaying, cutThumbnails, draftCamera, draftObjects]);
+        void runCapture().catch((error) => console.warn('Failed to render storyboard thumbnails', error));
+        return () => { isCancelled = true; };
+    }, [vcon, vcon.value.cuts, worlds, characters, charSig, projectAspect, editMode.value, isPlaying.value, resolveWorldBaseUrl, editMode, isPlaying, cutThumbnails]);
 
     // 確定モード中はタイムラインの評価結果を 3D エンジンへ反映する
     useEffect(() => {
@@ -755,6 +735,8 @@ export function VConStudio({
         let rafId = 0;
         let prev = performance.now();
         const step = (now: number) => {
+            // 一時停止から React の Effect が片付くまでに予約済みのフレームが実行されることがある
+            if (isPlaying.peek() === false) return;
             const dt = Math.min((now - prev) / 1000, 0.1);
             prev = now;
             const next = currentSec.peek() + dt;
@@ -833,7 +815,8 @@ export function VConStudio({
                 objects: frame.objects ? { ...frame.objects } : undefined,
             }));
             const cam = { ...serializedToPrevisCamera(targetFrame.camera), aspect: projectAspect };
-            const objs = { ...worldDefaultPoses, ...(targetFrame.objects ?? {}) };
+            const targetWorld = worlds.find((world) => world.id === targetCut.worldId) ?? worlds[0] ?? null;
+            const objs = { ...buildWorldDefaultPoses(targetWorld), ...(targetFrame.objects ?? {}) };
             draftCamera.value = cam;
             draftObjects.value = objs;
             editMode.value = '3d';
@@ -1106,30 +1089,30 @@ export function VConStudio({
     };
 
     /**
-     * 指定カット一覧に含まれる 3D カットの描画フレームを撮影して返す (完了後に必ず元のワールドと姿勢へ戻す)
+     * 指定された 3D カットをプレビューから独立したシーンでフレームごとに撮影する
      *
      * @param ids 書き出し対象のカット ID 一覧
      * @returns 3D カットごとの描画画像と表示秒数
      */
     const capture3DCutBlobs = async (ids: string[]): Promise<{ cutId: string; durationSec: number; blob: Blob }[]> => {
-        const engine = engineRef.current;
-        if (engine === null) return [];
-        const { width, height } = vcon.peek().resolution;
+        const doc = vcon.peek();
+        const cuts = ids.map((id) => doc.cuts.find((cut) => cut.id === id))
+            .filter((cut): cut is VConCutItem => cut?.mode === '3d');
+        if (cuts.length === 0) return [];
+        const { width, height } = doc.resolution;
         const outW = Math.max(width, 320);
         const outH = Math.max(height, 320);
-        let loadedWorldId: string | null = activeWorldRef.current?.id ?? null;
-        let didSwitchWorld = false;
+        const engine = new PrevisEngine(document.createElement('canvas'), 'capture');
+        let loadedWorld: PrevisWorldData | null | undefined;
         const blobs: { cutId: string; durationSec: number; blob: Blob }[] = [];
         try {
-            for (const id of ids) {
-                const cut = vcon.peek().cuts.find((c) => c.id === id);
-                if (!cut || cut.mode !== '3d') continue;
+            engine.setCharacters(characters);
+            engine.rig.setView(width, height, { x: 0, y: 0, width, height });
+            for (const cut of cuts) {
                 const cutWorld = worlds.find((w) => w.id === cut.worldId) ?? worlds[0] ?? null;
-                const targetWorldId = cutWorld?.id ?? null;
-                if (loadedWorldId !== targetWorldId) {
+                if (loadedWorld !== cutWorld) {
                     await engine.loadWorld(cutWorld, resolveWorldBaseUrl(cutWorld));
-                    loadedWorldId = targetWorldId;
-                    didSwitchWorld = true;
+                    loadedWorld = cutWorld;
                 }
                 const defaultPoses = buildWorldDefaultPoses(cutWorld);
                 const hasCameraOrObjectMotion = cut.frames.length > 1;
@@ -1153,11 +1136,7 @@ export function VConStudio({
             }
             return blobs;
         } finally {
-            const currentWorld = activeWorldRef.current;
-            if (didSwitchWorld === true && loadedWorldId !== (currentWorld?.id ?? null)) {
-                await engine.loadWorld(currentWorld, resolveWorldBaseUrl(currentWorld));
-            }
-            engine.applyFrameState(evaluatedStateRef.current.camera, evaluatedStateRef.current.objects);
+            engine.dispose();
         }
     };
 
