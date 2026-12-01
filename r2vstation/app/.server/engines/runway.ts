@@ -582,20 +582,33 @@ export class RunwayBrowser {
             await audio.and(settings.getByRole('radio', { checked: true })).waitFor();
         }
         const format = settings.getByRole('button', { name: 'Output format', exact: true });
+        const formatTimeoutMs = 1500;
+        // Seedance 2.5 系では、設定ダイアログより遅れて表示される出力形式欄も確認する
+        if (shouldRequireFormat) {
+            try {
+                await format.waitFor({ state: 'visible', timeout: formatTimeoutMs });
+            } catch (error) {
+                // 形式を確認できないまま投入すると MOV で生成される可能性がある
+                if (!(error instanceof errors.TimeoutError)) throw error;
+                throw new Error('Runway で出力形式を確認できません。生成設定を確認してください。', { cause: error });
+            }
+        }
         // 形式を選べるモデルでは、既定の MOV や前回の選択が残らないよう MP4 を確認する
-        if (await format.isVisible()) {
+        if (shouldRequireFormat || await format.isVisible()) {
             // すでに MP4 ならメニューを開く必要はない
             if ((await format.innerText()).trim() !== 'MP4') {
                 await format.click();
                 const options = page.getByRole('listbox', { name: 'Output format', exact: true });
                 await options.getByRole('option', { name: 'MP4', exact: true }).click();
-                await options.waitFor({ state: 'hidden' });
+                await options.waitFor({ state: 'hidden', timeout: formatTimeoutMs });
                 // メニューを閉じた後の表示で、選択が反映されたことを確認する
-                if ((await format.innerText()).trim() !== 'MP4') throw new Error('Runway の出力形式を MP4 に設定できませんでした。');
+                try {
+                    await format.filter({ hasText: /^\s*MP4\s*$/ }).waitFor({ state: 'visible', timeout: formatTimeoutMs });
+                } catch (error) {
+                    if (!(error instanceof errors.TimeoutError)) throw error;
+                    throw new Error('Runway の出力形式を MP4 に設定できませんでした。', { cause: error });
+                }
             }
-        } else if (shouldRequireFormat) {
-            // Seedance 2.5 系では形式を確認できないまま投入すると MOV で生成される可能性がある
-            throw new Error('Runway で出力形式を確認できません。生成設定を確認してください。');
         }
         await page.keyboard.press('Escape');
         await settings.waitFor({ state: 'hidden' });
