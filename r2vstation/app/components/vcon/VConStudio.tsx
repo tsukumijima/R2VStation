@@ -583,11 +583,20 @@ export function VConStudio({
         if (pending.length === 0) return;
 
         let isCancelled = false;
+        let captureEngine: PrevisEngine | null = null;
         const shouldStop = () => isCancelled || editMode.peek() !== 'none' || isPlaying.peek() === true;
+
+        /** 通常終了と中断のどちらでも、描画エンジンを一度だけ解放する。 */
+        const disposeCapture = () => {
+            const engine = captureEngine;
+            captureEngine = null;
+            engine?.dispose();
+        };
 
         const runCapture = async () => {
             // 絵コンテ用のカメラとワールドは、再生ヘッド位置を描くエンジンから独立させる
             const engine = new PrevisEngine(document.createElement('canvas'), 'capture');
+            captureEngine = engine;
             let loadedWorld: PrevisWorldData | null | undefined;
             try {
                 engine.setCharacters(characters);
@@ -616,12 +625,16 @@ export function VConStudio({
                     }
                 }
             } finally {
-                engine.dispose();
+                disposeCapture();
             }
         };
 
         void runCapture().catch((error) => console.warn('Failed to render storyboard thumbnails', error));
-        return () => { isCancelled = true; };
+        return () => {
+            // ワールドの読み込み完了を待たず、中断した時点で WebGL コンテキストを解放する
+            isCancelled = true;
+            disposeCapture();
+        };
     }, [vcon, vcon.value.cuts, worlds, characters, charSig, projectAspect, editMode.value, isPlaying.value, resolveWorldBaseUrl, editMode, isPlaying, cutThumbnails]);
 
     // 確定モード中はタイムラインの評価結果を 3D エンジンへ反映する
@@ -1152,6 +1165,10 @@ export function VConStudio({
             await flushPendingSave();
             const blobs = await capture3DCutBlobs(ids);
             await onExportMulticutToSession({ cutIds: ids, blobs });
+        } catch (error) {
+            // ブラウザでの 3D 描画に失敗した場合も、書き出せなかった理由を通知する
+            const reason = error instanceof Error ? error.message : String(error);
+            void showSnackbar('error', `プリビズ動画を書き出せませんでした。${reason}`);
         } finally {
             isExporting.value = false;
         }
@@ -1168,6 +1185,10 @@ export function VConStudio({
             await flushPendingSave();
             const blobs = await capture3DCutBlobs(allIds);
             await onExportAllVideo({ cutIds: allIds, blobs });
+        } catch (error) {
+            // ブラウザでの 3D 描画に失敗した場合も、書き出せなかった理由を通知する
+            const reason = error instanceof Error ? error.message : String(error);
+            void showSnackbar('error', `プリビズ動画を書き出せませんでした。${reason}`);
         } finally {
             isExportingVideo.value = false;
         }
