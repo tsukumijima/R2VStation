@@ -157,15 +157,18 @@ export class CameraRig {
     /**
      * @param dom イベントを受け取るキャンバス要素
      * @param pickTargets レイキャスト対象を返す関数
+     * @param isInteractive キャンバスでカメラの操作を受け付けるか
      */
     constructor(
         private readonly dom: HTMLElement,
         private readonly pickTargets: () => THREE.Object3D[],
+        isInteractive = true,
     ) {
         this.camera = new THREE.PerspectiveCamera(50, 16 / 9, MIN_NEAR, 2000);
         this.camera.filmGauge = 36;
         this.state = defaultPrevisCameraState();
-        this.bindEvents();
+        // 画像の生成だけに使うカメラは、画面全体のキー入力を購読する必要がない
+        if (isInteractive === true) this.bindEvents();
         this.apply();
     }
 
