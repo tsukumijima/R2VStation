@@ -540,16 +540,8 @@ export class RunwayBrowser {
         await aspectRatio.getByRole('radio', { name: engine.ratio, exact: true, checked: true }).waitFor();
         await page.keyboard.press('Escape');
         await size.waitFor({ state: 'hidden' });
-        // 音声を指定できるモデルでは、追加した参照を含む最終状態でオンとオフを照合する
-        if (ability.supportsAudio) {
-            await page.getByRole('button', { name: 'More settings', exact: true }).click();
-            const settings = page.getByRole('dialog', { name: 'Generation settings', exact: true });
-            const audio = settings.getByRole('radio', { name: engine.generateAudio ? 'Audio on' : 'Audio off', exact: true });
-            await audio.click();
-            await audio.and(settings.getByRole('radio', { checked: true })).waitFor();
-            await page.keyboard.press('Escape');
-            await settings.waitFor({ state: 'hidden' });
-        }
+        // 参照が揃った状態で、動画の音声と出力形式を確定する
+        if (!isImage) await this.applyVideoSettings(page, engine.model, ability.supportsAudio ? !!engine.generateAudio : undefined);
         setStep('prompt');
         await this.writePrompt(page, take.sentPrompt ?? '', inputReferences.map((reference) => reference.label));
         // 入力が保存されてセッションの URL が付くまで待ち、結果を別のセッションと取り違えない
@@ -568,6 +560,45 @@ export class RunwayBrowser {
         if ((await page.getByRole('button', { name: modelControl, exact: true }).innerText()).trim() !== model) throw new Error('Runway のモデルが指定値と一致しません。');
         await this.requireGenerationMode(page, mode, false);
         return job;
+    }
+
+    /** 動画の音声を設定し、出力形式を選べる場合は MP4 に揃える。
+     * @param page 生成画面
+     * @param model 選択済みのモデル ID
+     * @param hasAudio 音声のオン・オフ (音声を指定できないモデルでは undefined)
+     */
+    private async applyVideoSettings(page: Page, model: string, hasAudio: boolean | undefined): Promise<void> {
+        const moreSettings = page.getByRole('button', { name: 'More settings', exact: true });
+        const shouldRequireFormat = model === 'seedance-2.5' || model === 'seedance-2.5-flash';
+        // 詳細設定がないモデルでは表示を待たず、音声や形式を確認すべきモデルでは設定を開く
+        if (hasAudio === undefined && !shouldRequireFormat && !await moreSettings.isVisible()) return;
+        await moreSettings.click();
+        const settings = page.getByRole('dialog', { name: 'Generation settings', exact: true });
+        await settings.waitFor();
+        // 音声を指定できるモデルでは、選択状態を読み戻す
+        if (hasAudio !== undefined) {
+            const audio = settings.getByRole('radio', { name: hasAudio ? 'Audio on' : 'Audio off', exact: true });
+            await audio.click();
+            await audio.and(settings.getByRole('radio', { checked: true })).waitFor();
+        }
+        const format = settings.getByRole('button', { name: 'Output format', exact: true });
+        // 形式を選べるモデルでは、既定の MOV や前回の選択が残らないよう MP4 を確認する
+        if (await format.isVisible()) {
+            // すでに MP4 ならメニューを開く必要はない
+            if ((await format.innerText()).trim() !== 'MP4') {
+                await format.click();
+                const options = page.getByRole('listbox', { name: 'Output format', exact: true });
+                await options.getByRole('option', { name: 'MP4', exact: true }).click();
+                await options.waitFor({ state: 'hidden' });
+                // メニューを閉じた後の表示で、選択が反映されたことを確認する
+                if ((await format.innerText()).trim() !== 'MP4') throw new Error('Runway の出力形式を MP4 に設定できませんでした。');
+            }
+        } else if (shouldRequireFormat) {
+            // Seedance 2.5 系では形式を確認できないまま投入すると MOV で生成される可能性がある
+            throw new Error('Runway で出力形式を確認できません。生成設定を確認してください。');
+        }
+        await page.keyboard.press('Escape');
+        await settings.waitFor({ state: 'hidden' });
     }
 
     /** 承認済みのテイクを一度だけ投入する。受付不明時も再クリックしない。

@@ -40,6 +40,7 @@ export function headlessInternals(browser: HeadlessBrowser): HeadlessBrowserInte
  * 偽のページは使う操作だけを実装した部分的なオブジェクトなので、ページの型は any で受ける。
  */
 export interface RunwayBrowserInternals {
+    applyVideoSettings(page: Page, model: string, hasAudio: boolean | undefined): Promise<void>;
     readPrompt(page: any): Promise<string>;
     writePrompt(page: any, prompt: string, labels: string[]): Promise<void>;
     readReferenceAssetIDs(page: any): Promise<{ label: string; assetID: string }[]>;
