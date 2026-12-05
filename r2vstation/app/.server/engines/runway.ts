@@ -184,19 +184,23 @@ export class RunwayBrowser {
      * @returns 表の候補順に並ぶ ID
      */
     private async assetIDs(page: Page, name: string): Promise<string[]> {
-        const rows = page.getByRole('button').filter({ has: page.getByRole('cell').filter({ hasText: name }) });
+        // アップロード途中の仮行 (0% uploaded 等) を除外し、完了済みの行だけを対象にする
+        const rows = page.getByRole('button').filter({ has: page.getByRole('cell').filter({ hasText: name }), hasNotText: /\d+%\s*uploaded/i });
         const ids: string[] = [];
         for (let index = 0; index < await rows.count(); index++) {
             const folderURL = page.url();
-            await rows.nth(index).dblclick();
+            // 行全体の中央は狭い画面幅で Tag ボタンに当たるため、必ず NAME セルをダブルクリックする
+            await rows.nth(index).getByRole('cell').filter({ hasText: name }).first().dblclick();
             const viewer = page.getByRole('dialog', { name: 'Asset viewer', exact: true });
             try {
                 await viewer.waitFor({ timeout: 120000 });
                 await page.waitForURL((url) => url.href !== folderURL && /\/assets\/[^/]+$/.test(url.pathname));
                 ids.push(z.string().uuid().parse(new URL(page.url()).pathname.split('/').at(-1)));
             } finally {
-                await viewer.getByRole('button', { name: 'Close lightbox', exact: true }).click();
-                await viewer.waitFor({ state: 'hidden' });
+                if (await viewer.isVisible()) {
+                    await viewer.getByRole('button', { name: 'Close lightbox', exact: true }).click();
+                    await viewer.waitFor({ state: 'hidden' });
+                }
             }
         }
         return ids;
@@ -245,8 +249,8 @@ export class RunwayBrowser {
             const version = Math.max(versions.length, ...versions.map((item) => item.version ?? 1), 0) + 1;
             const source = path.parse(filePath);
             const name = asset?.name ?? (version === 1 ? source.base : `${source.name}_v${version}${source.ext}`);
-            // 名前は候補の検索に使い、詳細画面の ID の増分で新しいアセットを確定する
-            const rows = page.getByRole('button').filter({ has: page.getByRole('cell').filter({ hasText: name }) });
+            // 名前は候補の検索に使い、アップロード完了済みの行の詳細画面から ID の増分で新しいアセットを確定する
+            const rows = page.getByRole('button').filter({ has: page.getByRole('cell').filter({ hasText: name }), hasNotText: /\d+%\s*uploaded/i });
             const before = asset?.previousAssetIDs ?? await this.assetIDs(page, name);
             // 途中の記録があれば Assets の増分を先に調べ、まだファイルがなければ送信を再開する
             let ids = asset ? await this.assetIDs(page, name) : before;
@@ -274,9 +278,10 @@ export class RunwayBrowser {
             }
             ids = await this.assetIDs(page, name);
             const added = ids.filter((id) => !before.includes(id));
-            if (added.length !== 1) throw new Error(`参照「${source.base}」のアップロード結果を一意に確認できません。Runway の Assets を確認してください。`);
+            if (added.length === 0) throw new Error(`参照「${source.base}」のアップロード結果を確認できません。Runway の Assets を確認してください。`);
+            // 前回の失敗リトライで同名ファイルが複数上がっていても最新の先頭行を採用して復旧する
             const assetID = z.string().uuid().parse(added[0]);
-            await rows.nth(ids.indexOf(assetID)).dblclick();
+            await rows.nth(ids.indexOf(assetID)).getByRole('cell').filter({ hasText: name }).first().dblclick();
             // アセットの詳細 URL で ID を照合し、Runway が調整した実際の表示名を記録する
             await page.getByRole('dialog', { name: 'Asset viewer', exact: true }).waitFor();
             await page.waitForURL((url) => url.pathname.endsWith(`/assets/${assetID}`));
