@@ -23,6 +23,7 @@ R2VStation は、動画生成 AI (主に Seedance) で映像作品を作るた�
 
 - アプリ (画面・サーバー・MCP) の開発サーバーは `r2vstation/` 以下に移動した上で `yarn dev` 。ポートは `http://localhost:10600` で、`0.0.0.0` で待ち受ける
   - 本番サーバーは `yarn build` の後に `yarn start` で起動する。既定のポートは 10601 。作品の置き場とデータディレクトリを共有して同時起動すると、本番がリーダー、開発がフォロワーになる。開発だけで起動した場合は開発がリーダーになる
+  - バックグラウンドでサーバーを起動・再起動・停止するときは、`r2vstation/` で `yarn start:bg` / `yarn dev:bg` / `yarn restart:bg` / `yarn stop:bg` / `yarn status:bg` を使用する。コンソールウィンドウを出さず親シェル終了後も維持するため、生の `cmd.exe` や `Win32_Process.Create` を直接呼ばない
   - 作業時はすでにサーバーが起動されている可能性がある。自分が起動していないプロセスは止めない
   - 画面を変更した時は、必ず実装した画面が動作しているか確認すること
 - Worker (GPU マシンで動かす Python サーバー) は `r2vstation-worker/` 以下で `uv run task serve` 。ポートは 10602
