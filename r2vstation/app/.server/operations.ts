@@ -466,7 +466,8 @@ export class Operations {
                     ...(session.kind === 'image' ? { groupID: id, groupIndex: index, groupSize: size } : {}),
                     status: isReserved ? 'reserved' : 'queued', origin: 'generated', engine: quote.composition.engine,
                     sentPrompt: quote.sentPrompt, sentReferences: quote.composition.references, cost: index === 1 ? quote.cost : undefined,
-                    approval: !isReserved && quote.capabilities.isBillable ? { approvedAt: now, estimateJpy: quote.cost.estimatedJpy, via: options.via ?? 'ui', ...(mode === 'policy' ? { isAutoPolicy: true } : {}) } : undefined,
+                    // 自律生成ポリシー経由の投入は、無料エンジンでも MCP から取り消せるよう承認記録を必ず残す
+                    approval: !isReserved && (quote.capabilities.isBillable || mode === 'policy') ? { approvedAt: now, estimateJpy: quote.cost.estimatedJpy, via: options.via ?? 'ui', ...(mode === 'policy' ? { isAutoPolicy: true } : {}) } : undefined,
                     queueKey: now + ':' + id, draftOf: options.draftTakeID,
                     clientRequestId: index === 1 ? options.clientRequestId : undefined,
                     ratings: { video: null, audio: null }, memo: '', agentMemo: '', createdAt: now,

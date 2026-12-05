@@ -249,4 +249,28 @@ describe('台帳への取り込み', () => {
         expect(ledger.entries).toHaveLength(1);
         expect(ledger.entries[0].engineJobId).toBe('accepted-job');
     });
+
+    it('追加課金なしのエンジンを自律生成ポリシーで投入した場合も isAutoPolicy を記録し、MCP の取り消し条件を満たす', async () => {
+        const f = await createFixture();
+        replaceAdapter(f.operations, { id: 'runway-unlimited' });
+        const session = await f.operations.createSession(f.project.id, 'AutoPolicy', undefined, 'video');
+        await f.operations.updateSessionAutoPolicy(f.project.id, session.id, {
+            enabled: true,
+            providers: { 'runway-unlimited': { enabled: true, maxTakes: null, maxCredits: null, maxJpy: null } },
+        });
+        const composition = {
+            ...session.draft,
+            engine: { engineId: 'runway-unlimited', model: 'seedance-2.5', resolution: '720p', ratio: '16:9', duration: 15, generateAudio: true, draft: false },
+        };
+        const take = await f.operations.submitAutonomousGeneration(f.project.id, session.id, { composition, via: 'mcp' });
+        expect(take.status).toBe('queued');
+        expect(take.approval?.isAutoPolicy).toBe(true);
+        expect(take.approval?.via).toBe('mcp');
+        await f.operations.cancelGeneration(f.project.id, session.id, take.id, (target) => {
+            if (target.status === 'reserved' || (target.status === 'queued' && target.approval?.isAutoPolicy === true)) return;
+            throw new Error('取り消せません');
+        });
+        const updated = (await f.operations.readSession(f.project.id, session.id)).session.takes.find((item) => item.id === take.id)!;
+        expect(updated.status).toBe('deleted');
+    });
 });
