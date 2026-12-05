@@ -141,6 +141,23 @@ export class RunwayBrowser {
         await this.requireSignedIn(page, page.getByRole('textbox', { name: /^(Prompt|Text Prompt Input)$/ }));
     }
 
+    /** ポップオーバーやダイアログを Escape で閉じ、閉じない場合は枠外のクリックで確実に閉じる。
+     * @param page 操作するページ
+     * @param popover 閉じる対象の要素
+     */
+    private async dismissPopover(page: Page, popover: Locator): Promise<void> {
+        if (!await popover.isVisible()) return;
+        await page.keyboard.press('Escape');
+        try {
+            await popover.waitFor({ state: 'hidden', timeout: 1500 });
+        } catch (error) {
+            if (!(error instanceof errors.TimeoutError)) throw error;
+            // 最小化ウィンドウ等で Escape が届かない React Aria のポップオーバーは、枠外のクリックで閉じる
+            if (await popover.isVisible()) await page.mouse.click(1, 1);
+            await popover.waitFor({ state: 'hidden' });
+        }
+    }
+
     /** 画面に表示されたクレジットまたは Unlimited の切替を開き、指定したモードを確認する。
      * @param page 生成画面
      * @param mode 指定する生成モード
@@ -154,8 +171,7 @@ export class RunwayBrowser {
         // メニューの名前は残高に応じて変わるため、ラジオボタンで選択状態を照合する
         if (shouldSelect && !await target.isChecked()) await target.click();
         await target.and(dialog.getByRole('radio', { checked: true })).waitFor();
-        await page.keyboard.press('Escape');
-        await dialog.waitFor({ state: 'hidden' });
+        await this.dismissPopover(page, dialog);
     }
 
     /** Assets の現在のフォルダ内で、指定した名前の子フォルダを開くか作成する。
@@ -346,8 +362,7 @@ export class RunwayBrowser {
             await page.getByRole('button', { name: `Remove ${label}`, exact: true }).waitFor({ timeout: 120000 });
             references.push({ label: `@${label}`, assetID });
         }
-        await page.keyboard.press('Escape');
-        await panel.waitFor({ state: 'hidden' });
+        await this.dismissPopover(page, panel);
         return references;
     }
 
@@ -486,8 +501,7 @@ export class RunwayBrowser {
             const quality = page.getByRole('dialog', { name: 'Generation quality', exact: true });
             const full = quality.getByRole('menuitemradio', { name: /^Full quality/ });
             if (await full.getAttribute('aria-checked') !== 'true') await full.click();
-            if (await quality.isVisible()) await page.keyboard.press('Escape');
-            await quality.waitFor({ state: 'hidden' });
+            await this.dismissPopover(page, quality);
         }
         setStep('settings');
         if (isImage) {
@@ -503,8 +517,7 @@ export class RunwayBrowser {
                 await options.getByRole('option', { name: quality, exact: true }).click();
                 await options.waitFor({ state: 'hidden' });
                 if ((await control.innerText()).trim() !== quality) throw new Error('Runway の画像品質が指定値と一致しません。');
-                await page.keyboard.press('Escape');
-                await settings.waitFor({ state: 'hidden' });
+                await this.dismissPopover(page, settings);
             }
         } else {
             await page.getByRole('button', { name: /^Duration:/ }).click();
@@ -516,8 +529,7 @@ export class RunwayBrowser {
             const increment = engine.duration > current ? 'ArrowRight' : 'ArrowLeft';
             // 入力欄のスライダーを1秒ずつ動かし、Runway が受け付けた値を後で表示と照合する
             for (let offset = 0; offset < Math.abs(engine.duration - current); offset++) await duration.press(increment);
-            await page.keyboard.press('Escape');
-            await dialog.waitFor({ state: 'hidden' });
+            await this.dismissPopover(page, dialog);
         }
         setStep('references');
         // 前のテイクの参照を外し、同じ画面でも今回の参照だけを指定した順番で追加する
@@ -543,8 +555,7 @@ export class RunwayBrowser {
             await resolution.getByRole('radio', { name: engine.resolution, exact: true, checked: true }).waitFor();
         }
         await aspectRatio.getByRole('radio', { name: engine.ratio, exact: true, checked: true }).waitFor();
-        await page.keyboard.press('Escape');
-        await size.waitFor({ state: 'hidden' });
+        await this.dismissPopover(page, size);
         // 参照が揃った状態で、動画の音声と出力形式を確定する
         if (!isImage) await this.applyVideoSettings(page, engine.model, ability.supportsAudio ? !!engine.generateAudio : undefined);
         setStep('prompt');
@@ -615,15 +626,7 @@ export class RunwayBrowser {
                 }
             }
         }
-        await page.keyboard.press('Escape');
-        // Output format を変更した直後は Escape 1回で設定パネルが閉じないことがあるため、残っていればトグルで閉じる
-        try {
-            await settings.waitFor({ state: 'hidden', timeout: 2000 });
-        } catch (error) {
-            if (!(error instanceof errors.TimeoutError)) throw error;
-            if (await settings.isVisible()) await moreSettings.click();
-            await settings.waitFor({ state: 'hidden' });
-        }
+        await this.dismissPopover(page, settings);
     }
 
     /** 承認済みのテイクを一度だけ投入する。受付不明時も再クリックしない。
