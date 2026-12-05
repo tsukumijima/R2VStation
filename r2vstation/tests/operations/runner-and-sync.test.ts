@@ -119,7 +119,7 @@ async function takeEntry(f: Fixture, status: Take['status'] = 'queued', prompt =
         session.takes.push({
             id, number: 1, version: 1, origin: 'generated', status, engine, sentPrompt: prompt, sentReferences: [],
             approval: { approvedAt: new Date().toISOString(), estimateJpy: 175, via: 'ui' }, cost: { estimatedJpy: 175, fxRate: 150, fxDate: '2026-01-01' },
-            ratings: { video: null, audio: null }, memo: '', createdAt: new Date().toISOString(),
+            ratings: { video: null, audio: null }, memo: '', agentMemo: '', createdAt: new Date().toISOString(),
         } as Take);
     });
     return (await f.operations.listGenerationTakes()).find((entry) => entry.take.id === id)!;

@@ -55,7 +55,7 @@ it('MOV の取り込み予定を正本から回収し、サムネイルとタイ
         record.versions.push({ version: 1, createdAt, composition: { ...record.draft, engine } });
         record.takes.push({
             id, number: 1, version: 1, origin: 'generated', status: 'generating', engine, pendingImport,
-            ratings: { video: null, audio: null }, memo: '', createdAt,
+            ratings: { video: null, audio: null }, memo: '', agentMemo: '', createdAt,
         });
     });
     expect((await readJSON(sessionFile, sessionSchema)).takes[0].pendingImport).toEqual(pendingImport);

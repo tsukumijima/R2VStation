@@ -265,7 +265,7 @@ describe('Runway の自動操作', () => {
             id: randomUUID(), number: index + 1, version: 1, status: 'queued', origin: 'generated',
             engine: { ...engine, engineId: engineID, model, resolution: '720p' },
             approval: { via: 'ui', approvedAt: now, estimateJpy: 20 },
-            queueKey: String(index), ratings: { video: null, audio: null }, memo: '', createdAt: now,
+            queueKey: String(index), ratings: { video: null, audio: null }, memo: '', agentMemo: '', createdAt: now,
         }));
         await fixture.operations.changeSession(fixture.project.id, fixture.session.id, (session) => { session.takes = takes; });
         const readTakes = async () => (await fixture.operations.readSession(fixture.project.id, fixture.session.id)).session.takes;
@@ -320,7 +320,7 @@ describe('Runway の自動操作', () => {
         const earlier: Take = {
             id: randomUUID(), number: 1, version: 1, origin: 'generated', status: 'generating',
             engine: { ...engine, engineId: 'runway-unlimited', model: 'seedance-2.0', resolution: '720p' },
-            sentPrompt: 'Sample prompt', ratings: { video: null, audio: null }, memo: '', createdAt: now,
+            sentPrompt: 'Sample prompt', ratings: { video: null, audio: null }, memo: '', agentMemo: '', createdAt: now,
         };
         const later: Take = { ...earlier, id: randomUUID(), number: 2, status: 'queued' };
         await fixture.operations.changeSession(fixture.project.id, fixture.session.id, (session) => { session.takes = [earlier, later]; });

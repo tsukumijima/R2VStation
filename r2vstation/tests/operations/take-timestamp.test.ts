@@ -17,6 +17,13 @@ const manualTake = {
     isRejected: false,
 };
 
+it('従来のテイクに空のエージェント感想を補い、映像だけ5段階で受け付ける', () => {
+    expect(manualTake.agentMemo).toBe('');
+    expect(takeSchema.parse({ ...manualTake, ratings: { video: 5, audio: 3 } }).ratings).toEqual({ video: 5, audio: 3 });
+    expect(takeSchema.safeParse({ ...manualTake, ratings: { video: 5, audio: 4 } }).success).toBe(false);
+    expect(takeSchema.safeParse({ ...manualTake, ratings: { video: 6, audio: 3 } }).success).toBe(false);
+});
+
 it('手動で追加した時刻と Runway の生成時刻をカードとツールチップで区別する', () => {
     const manual = toTakeItem(manualTake, [], []);
     const imported = toTakeItem({

@@ -185,7 +185,7 @@ export function createMcpServer(operations: Operations): McpServer {
                 id: take.id, number: take.number, version: take.version, status: take.status, isRejected: take.isRejected, origin: take.origin, createdAt: take.createdAt,
                 groupID: take.groupID, groupIndex: take.groupIndex, groupSize: take.groupSize, path: take.path, hasTile: !!take.tile,
                 durationSec: take.engine && take.engine.duration > 0 ? take.engine.duration : take.runwaySource?.duration,
-                ratings: take.ratings, memo: take.memo, engine: take.engine, runwaySource: take.runwaySource, cost: take.cost, draftOf: take.draftOf,
+                ratings: take.ratings, memo: take.memo, agentMemo: take.agentMemo, engine: take.engine, runwaySource: take.runwaySource, cost: take.cost, draftOf: take.draftOf,
                 approval: take.approval ? { via: take.approval.via, isAutoPolicy: take.approval.isAutoPolicy === true, approvedAt: take.approval.approvedAt } : undefined,
                 job: take.job ? { progress: take.job.progress, queuePosition: take.job.queuePosition, engineStatus: take.job.engineStatus, error: take.job.error?.message, submittedAt: take.job.submittedAt, completedAt: take.job.completedAt } : undefined,
                 ...(takeID ? { sentPrompt: take.sentPrompt, sentReferences: take.sentReferences } : {}),
@@ -305,7 +305,7 @@ export function createMcpServer(operations: Operations): McpServer {
     // ---- テイクの選別と確認 ----
 
     server.registerTool('rate_takes', {
-        description: '複数テイクの映像・音声を1〜3で評価します。null は評価の解除です。返る operationId を undo_take_operation に渡すと、この操作 (全件) だけを取り消せます。',
+        description: '複数テイクの映像を1〜5、音声を1〜3で評価します。null は評価の解除です。返る operationId を undo_take_operation に渡すと、この操作 (全件) だけを取り消せます。',
         inputSchema: { ...sessionInput, takeIDs: takeIDsInput, ratings: ratingChangeSchema },
     }, async ({ projectID, sessionID, takeIDs, ratings }) => {
         const session = await operations.rateTakes(projectID, sessionID, takeIDs, ratings);
@@ -321,11 +321,11 @@ export function createMcpServer(operations: Operations): McpServer {
     });
 
     server.registerTool('save_take_memo', {
-        description: 'テイクのメモを保存します (空文字で消去)。',
-        inputSchema: { ...sessionInput, takeID: z.string().uuid(), memo: z.string() },
+        description: 'テイクのエージェントの感想 (agentMemo) を保存します (空文字で消去)。',
+        inputSchema: { ...sessionInput, takeID: z.string().uuid(), memo: z.string().describe('エージェントの感想') },
     }, async ({ projectID, sessionID, takeID, memo }) => {
-        await operations.saveTakeMemo(projectID, sessionID, takeID, memo);
-        return textResult({ message: 'テイクのメモを保存しました。' });
+        await operations.saveTakeMemo(projectID, sessionID, takeID, memo, 'agentMemo');
+        return textResult({ message: 'エージェントの感想を保存しました。' });
     });
 
     server.registerTool('undo_take_operation', {

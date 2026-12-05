@@ -47,7 +47,7 @@ export const compositionSchema = z.object({
     ])) }),
 });
 export const ratingsSchema = z.object({
-    video: z.union([z.literal(1), z.literal(2), z.literal(3), z.null()]),
+    video: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.null()]),
     audio: z.union([z.literal(1), z.literal(2), z.literal(3), z.null()]),
 });
 export const ratingChangeSchema = ratingsSchema.partial().refine((value) => Object.keys(value).length > 0, '変更する評価を指定してください。');
@@ -99,7 +99,7 @@ export const takeSchema = z.object({
     }).optional(),
     // isAutoPolicy は、人の都度の承認ではなくセッションの自律生成ポリシーの枠内で投入したことを表す
     approval: z.object({ approvedAt: z.string(), estimateJpy: z.number(), via: z.enum(['ui', 'mcp']), isAutoPolicy: z.boolean().optional() }).optional(),
-    draftOf: z.string().uuid().optional(), ratings: ratingsSchema, memo: z.string(), createdAt: z.string(),
+    draftOf: z.string().uuid().optional(), ratings: ratingsSchema, memo: z.string(), agentMemo: z.string().default(''), createdAt: z.string(),
 }).refine((take) => take.origin === 'manual' || take.engine !== undefined, '生成テイクのエンジン設定がありません。')
     .transform((take) => {
         // 手動追加には生成元がないため、既存の記録に混入した設定も読み出し時に外す

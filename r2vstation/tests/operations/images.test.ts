@@ -170,6 +170,18 @@ describe('画像のセッション', () => {
             expect(reservation.status).toBe('reserved');
             expect(reservation.groupSize).toBe(4);
             expect((await operations.readSession(project.id, session.id)).session.takes.filter((take) => take.groupID === reservation.groupID && take.status === 'reserved')).toHaveLength(4);
+            const sessionArguments = { projectID: project.id, sessionID: session.id };
+            await operations.saveTakeMemo(project.id, session.id, reservation.takeID, 'Human note');
+            const memoResult = await client.callTool({
+                name: 'save_take_memo', arguments: { ...sessionArguments, takeID: reservation.takeID, memo: 'Agent note' },
+            });
+            expect(memoResult.isError).toBeFalsy();
+            const sessionResult = await client.callTool({ name: 'get_session', arguments: { ...sessionArguments, takeID: reservation.takeID } });
+            expect(sessionResult.isError).toBeFalsy();
+            const details = JSON.parse((sessionResult.content as { text: string }[])[0].text);
+            expect(details.takes.items).toContainEqual(expect.objectContaining({
+                id: reservation.takeID, memo: 'Human note', agentMemo: 'Agent note',
+            }));
             await operations.cancelGeneration(project.id, session.id, reservation.takeID);
         } finally {
             await client.close();

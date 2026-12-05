@@ -334,7 +334,7 @@ export class FileSync {
                     id: crypto.randomUUID(), number: Math.max(0, ...file.session.data.takes.map((take) => take.number)) + 1,
                     version: 0, status: 'completed', origin: 'manual',
                     file: { name: path.relative(file.session.path, file.path).split(path.sep).join('/'), identity: file.identity },
-                    ratings: { video: null, audio: null }, memo: '', createdAt: new Date().toISOString(),
+                    ratings: { video: null, audio: null }, memo: '', agentMemo: '', createdAt: new Date().toISOString(),
                 });
             }
             for (const session of sessions) {

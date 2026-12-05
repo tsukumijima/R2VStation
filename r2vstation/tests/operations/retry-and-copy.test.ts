@@ -82,7 +82,7 @@ async function takeEntry(f: Fixture, status: Take['status'] = 'generating'): Pro
             id, number: 1, version: 1, origin: 'generated', status, engine, sentPrompt: 'Original directions', sentReferences: [],
             job: { engineJobId: 'mock-task', submittedAt: new Date().toISOString() },
             cost: { estimatedJpy: 175, fxRate: 150, fxDate: '2026-01-01' },
-            ratings: { video: 3, audio: 2 }, memo: 'Keep this take', createdAt: new Date().toISOString(),
+            ratings: { video: 3, audio: 2 }, memo: 'Keep this take', agentMemo: '', createdAt: new Date().toISOString(),
         } as Take);
     });
     return (await f.operations.listGenerationTakes()).find((entry) => entry.take.id === id)!;

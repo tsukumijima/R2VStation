@@ -303,7 +303,7 @@ export async function operationsAction({ context, params, request }: ActionFunct
             case 'rateTakes':
                 result = await operations.rateTakes(projectID, sessionID, z.array(z.string().uuid()).parse(body.takeIDs), ratingChangeSchema.parse(body.ratings)); message = 'テイクの評価を変更しました。'; break;
             case 'saveTakeMemo':
-                result = await operations.saveTakeMemo(projectID, sessionID, z.string().uuid().parse(body.takeID), z.string().parse(body.memo)); message = 'テイクのメモを保存しました。'; break;
+                result = await operations.saveTakeMemo(projectID, sessionID, z.string().uuid().parse(body.takeID), z.string().parse(body.memo), z.enum(['memo', 'agentMemo']).default('memo').parse(body.field)); message = 'テイクの感想を保存しました。'; break;
             case 'setRejected':
                 result = await operations.setRejected(projectID, sessionID, z.array(z.string().uuid()).parse(body.takeIDs), z.boolean().parse(body.isRejected)); message = body.isRejected ? 'テイクを不採用にしました。' : 'テイクを採用に戻しました。'; break;
             case 'undoTakeOperation':

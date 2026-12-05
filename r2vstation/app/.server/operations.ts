@@ -469,7 +469,7 @@ export class Operations {
                     approval: !isReserved && quote.capabilities.isBillable ? { approvedAt: now, estimateJpy: quote.cost.estimatedJpy, via: options.via ?? 'ui', ...(mode === 'policy' ? { isAutoPolicy: true } : {}) } : undefined,
                     queueKey: now + ':' + id, draftOf: options.draftTakeID,
                     clientRequestId: index === 1 ? options.clientRequestId : undefined,
-                    ratings: { video: null, audio: null }, memo: '', createdAt: now,
+                    ratings: { video: null, audio: null }, memo: '', agentMemo: '', createdAt: now,
                 });
             });
             return updated.takes.find((take) => take.id === id)!;
@@ -1105,13 +1105,14 @@ export class Operations {
      * @param sessionID セッション ID
      * @param takeID テイク ID
      * @param memo メモ
+     * @param field 保存する感想欄
      * @returns 更新したセッション
      */
-    async saveTakeMemo(projectID: string, sessionID: string, takeID: string, memo: string): Promise<SessionView> {
+    async saveTakeMemo(projectID: string, sessionID: string, takeID: string, memo: string, field: 'memo' | 'agentMemo' = 'memo'): Promise<SessionView> {
         z.string().parse(memo);
         return this.changeSession(projectID, sessionID, (session) => {
             const takes = this.selectTakes(session, [takeID]);
-            takes[0].memo = memo;
+            takes[0][field] = memo;
         });
     }
 
@@ -1166,7 +1167,7 @@ export class Operations {
                 for (const key of ['video', 'audio'] as const) {
                     const next = later.find((entry) => entry.ratings?.[key] !== undefined);
                     if (next && snapshot.ratings?.[key] !== undefined) {
-                        next.ratings![key] = snapshot.ratings[key];
+                        next.ratings = { ...next.ratings, [key]: snapshot.ratings[key] };
                         delete snapshot.ratings[key];
                     }
                 }
