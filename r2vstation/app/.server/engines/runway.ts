@@ -1188,7 +1188,7 @@ export class RunwayBrowser {
                     const output = row.locator('[data-output-mode="image"]');
                     const images = row.locator('img[role="button"][aria-roledescription="draggable"]');
                     const cancel = output.getByRole('button', { name: 'Cancel', exact: true });
-                    const failure = output.getByText(/failed|error|rejected/i);
+                    const failure = output.getByText(/failed|error|rejected|content policy|usage policy|moderation/i);
                     const pending = output.locator('[data-image-placeholder]');
                     await images.first().or(cancel).or(pending).or(failure).first().waitFor({ state: 'attached' });
                     if (await cancel.count() || await pending.count()) return this.readProgress(output);
@@ -1201,7 +1201,7 @@ export class RunwayBrowser {
                     return { status: 'succeeded', imageUrls: paths.map((_, index) => `runway:${takeID}:${index}`) };
                 }
                 const output = row.locator('[data-output-mode="video"]');
-                const failure = output.getByRole('main').filter({ hasText: /error|failed|rejected|cancelled/i });
+                const failure = output.getByRole('main').filter({ hasText: /error|failed|rejected|cancelled|content policy|usage policy|moderation/i });
                 const unavailable = output.getByText('This generation is no longer available.', { exact: true });
                 // Unlimited の順番待ちの間は、生成中の Cancel も進み具合も出ない
                 const queue = output.getByText('In queue', { exact: true });
@@ -1292,9 +1292,40 @@ export class RunwayBrowser {
         if (await content.getByText(/^(?:In queue|Queued|Waiting)$/i).count()) return { status: 'queued' };
         const unavailable = content.getByText('This generation is no longer available.', { exact: true });
         if (await unavailable.count()) throw new Error('この生成結果は Runway で取得できなくなっています。Runway の履歴を確認してください。');
-        const failure = content.getByText(/^(?:Generation failed|Failed|Cancelled|Canceled)/i);
-        if (await failure.count()) return { status: 'failed', error: await failure.first().innerText() };
+        const failure = await this.readColumnFailure(content);
+        if (failure) return { status: 'failed', error: failure };
         return this.readProgress(content);
+    }
+
+    /** Column view の結果領域に失敗やポリシー違反のカードが表示されていれば、理由の文言を返す。
+     * @param content ヘッダを除いた生成グループの結果領域
+     * @returns 失敗の理由 (失敗表示がなければ undefined)
+     */
+    private async readColumnFailure(content: Locator): Promise<string | undefined> {
+        // 進行中の表示やキャンセル操作がある間は、再試行などの文言を失敗と誤判定しない
+        if (await content.locator('[role="progressbar"]').count() > 0 || await content.getByRole('button', { name: 'Cancel', exact: true }).count() > 0) {
+            return undefined;
+        }
+        // Runway の失敗タイルは属性付きのタグと完全見出しを持つ (CSS ハッシュ付きのクラス名には依存しない)
+        const structured = await content.evaluateAll((nodes) => {
+            for (const node of nodes) {
+                const tag = node.querySelector<HTMLElement>('[data-tone="policy"], [data-tone="error"], [data-tone="danger"]');
+                const fullHeading = node.querySelector<HTMLElement>('[data-heading="full"]');
+                const heading = fullHeading ?? node.querySelector<HTMLElement>('h3');
+                const tagText = tag?.innerText.replace(/\s+/g, ' ').trim();
+                const headingText = heading?.innerText.replace(/\s+/g, ' ').trim();
+                if (tagText || (fullHeading && headingText)) {
+                    return [tagText, headingText].filter(Boolean).join(': ');
+                }
+            }
+            return undefined;
+        });
+        if (structured) return structured;
+        // DOM の属性構成が変わった場合も、代表的な失敗・ポリシー違反の文言から検知する
+        const failure = content.getByText(/^(?:Generation failed|Failed|Cancelled|Canceled|Content Policy|Policy Violation|Moderation)/i)
+            .or(content.getByText(/(?:violate(?:s)? our usage policy|content moderation|unable to generate|something went wrong)/i));
+        if (await failure.count()) return (await failure.first().innerText()).replace(/\s+/g, ' ').trim();
+        return undefined;
     }
 
     /** 対象の出力領域に表示された待ち状態とパーセンテージだけを読む。

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { chromium, type Browser } from 'patchright';
@@ -125,6 +125,68 @@ describe('Runway の Column view での受付と完了確認', () => {
                 await expect(adapter.poll(takeID, signal)).rejects.toBeInstanceOf(TransientPollError);
                 expect((await readJob()).resultGenerationKey).toBe(confirmedKey);
             }
+        } finally {
+            await context.close();
+        }
+    });
+
+    it('Column view の Content Policy 失敗カードを失敗として検知し、理由を返す', async () => {
+        const context = await chrome.newContext({ serviceWorkers: 'block' });
+        try {
+            const status = await context.newPage();
+            const sessionURL = 'https://example.test/?sessionId=policy';
+            const confirmedKey = randomUUID();
+            const takeID = randomUUID();
+            const signal = AbortSignal.timeout(20000);
+            const html = `
+                <textarea aria-label="Prompt"></textarea>
+                <div role="radiogroup" aria-label="Layout"><input type="radio" aria-label="Column view" checked></div>
+                <section data-generation-key="${confirmedKey}">
+                    <header><span aria-label="Seedance 2.5"></span><span title="Sample prompt"></span></header>
+                    <div>
+                        <div data-dismissible="true">
+                            <div>
+                                <span data-tone="policy">Content Policy</span>
+                                <div>
+                                    <h3>
+                                        <span data-heading="full">Input may violate our <a href="https://runwayml.com/safety/usage-policy">usage policy</a> around sexually explicit content and nudity.&nbsp;<button type="button"></button></span>
+                                        <span data-heading="compact">Input may violate our usage policy. <a href="https://runwayml.com/safety/usage-policy">Learn more</a>.</span>
+                                    </h3>
+                                    <div data-inline-help="true">
+                                        <p>Any used credits have been refunded.</p>
+                                    </div>
+                                </div>
+                            </div>
+                            <button type="button" aria-label="Reuse"></button>
+                            <button type="button" aria-label="Dismiss"></button>
+                        </div>
+                    </div>
+                </section>
+            `;
+            await context.route('**/*', (route) => route.abort());
+            await status.route(sessionURL, (route) => route.fulfill({ contentType: 'text/html', body: html }));
+            await status.goto(sessionURL);
+
+            const browser = new HeadlessBrowser(directory);
+            headlessInternals(browser).context = context;
+            headlessInternals(browser).resultPages.set('status', status);
+            const runway = new RunwayBrowser(configSchema.parse({ projectsRoot: directory }), directory, browser);
+            const jobsDir = path.join(directory, 'runway/jobs');
+            await mkdir(jobsDir, { recursive: true });
+            await writeFile(path.join(jobsDir, `${takeID}.json`), JSON.stringify({
+                sessionUrl: sessionURL,
+                state: 'accepted',
+                previousIndexes: [],
+                resultGenerationKey: confirmedKey,
+                expectedModel: 'Seedance 2.5',
+                inputPrompt: 'Sample prompt',
+                outputKind: 'video',
+            }));
+            const adapter = new RunwayAdapter('runway-unlimited', runway);
+            expect(await adapter.poll(takeID, signal)).toEqual({
+                status: 'failed',
+                error: 'Content Policy: Input may violate our usage policy around sexually explicit content and nudity.',
+            });
         } finally {
             await context.close();
         }
