@@ -269,6 +269,7 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
             : { url: mediaUrl('files', take.tilePath), frames: null },
         ratings: take.ratings,
         memo: take.memo,
+        agentMemo: take.agentMemo,
         sentPrompt: take.sentPrompt ?? null,
         submittedAt: take.job?.submittedAt ?? null,
         engineState: take.job?.engineStatus ?? null,

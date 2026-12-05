@@ -45,7 +45,7 @@ const SCROLL_SETTLE_MS = 140;
 /** キー操作の一覧 (? で出す) */
 const KEYBOARD_SHORTCUTS: { keys: string[]; description: string }[] = [
     { keys: ['↑', '↓'], description: '前後のカードへ移って中央に寄せる (←→ も同じ。Shift で範囲を選ぶ)' },
-    { keys: ['1', '2', '3'], description: '映像を評価 (部分的に使える / 使える / 本命)。同じキーで外す' },
+    { keys: ['1', '2', '3', '4', '5'], description: '映像を評価。同じキーで外す' },
     { keys: ['Shift', '1', '2', '3'], description: '音声を評価。同じキーで外す' },
     { keys: ['X'], description: '不採用にする / 不採用から戻す' },
     { keys: ['T'], description: 'プレイヤーとタイル画像を切り替える' },
@@ -58,7 +58,7 @@ const KEYBOARD_SHORTCUTS: { keys: string[]; description: string }[] = [
 const IMAGE_KEYBOARD_SHORTCUTS: { keys: string[]; description: string }[] = [
     { keys: ['←', '→'], description: '前後の画像へ移る (Shift で範囲を選ぶ)' },
     { keys: ['↑', '↓'], description: '前後の組へ移って中央に寄せる' },
-    { keys: ['1', '2', '3'], description: '評価 (部分的に使える / 使える / 本命)。同じキーで外す' },
+    { keys: ['1', '2', '3', '4', '5'], description: '画像を評価。同じキーで外す' },
     { keys: ['X'], description: '不採用にする / 不採用から戻す' },
     { keys: ['Enter'], description: '選んだ1枚を大きく見る' },
     { keys: ['Esc'], description: '組の表示に戻る' },
@@ -103,7 +103,7 @@ interface TakePanelProps {
     onSetRejected: (takeIds: string[], isRejected: boolean) => void;
     /** 直前の評価・不採用・メモの操作を元に戻す (Ctrl/Cmd+Z) */
     onUndo: () => void;
-    onMemoChange: (takeId: string, memo: string) => void;
+    onMemoChange: (takeId: string, memo: string, field: 'memo' | 'agentMemo') => void;
     /** 選んでいる下書きのテイクの本生成で選べる解像度と見積もり */
     finalizeOptions: FinalizeOption[];
     onFinalize: (takeId: string, resolution: string) => void | Promise<void>;
@@ -167,14 +167,14 @@ function matchesRating(take: TakeItem, rating: RatingFilter): boolean {
     if (rating === 'rejected' || take.isRejected === true) {
         return rating === 'rejected' && take.isRejected === true;
     }
-    const best = Math.max(take.ratings.video ?? 0, take.ratings.audio ?? 0);
+    const { video, audio } = take.ratings;
     if (rating === 'best') {
-        return best === 3;
+        return video === 5 || audio === 3;
     }
     if (rating === 'usable') {
-        return best >= 2;
+        return (video ?? 0) >= 3 || (audio ?? 0) >= 2;
     }
-    return best === 0;
+    return video === null && audio === null;
 }
 
 /**
@@ -497,7 +497,7 @@ export function TakePanel(props: TakePanelProps) {
                 }
                 return;
             }
-            const digit = /^Digit([123])$/.exec(event.code);
+            const digit = (event.shiftKey ? /^Digit([123])$/ : /^Digit([12345])$/).exec(event.code);
             const card = cardOf(takeId);
             // ボタンの上の Enter はそのボタンを押す操作なので、画像の表示の切り替えには使わない
             const isOnButton = event.target instanceof HTMLElement && event.target.closest('button, a') !== null;
@@ -957,7 +957,7 @@ export function TakePanel(props: TakePanelProps) {
                             ? seconds => propsRef.current.onQuickMaterial?.(focusTake.takeId, seconds)
                             : undefined}
                         onCaptureFrame={(seconds, isChoosing) => propsRef.current.onCaptureFrame(focusTake.takeId, seconds, isChoosing)}
-                        onMemoChange={(takeId, memo) => propsRef.current.onMemoChange(takeId, memo)}
+                        onMemoChange={(takeId, memo, field) => propsRef.current.onMemoChange(takeId, memo, field)}
                         onFinalize={resolution => propsRef.current.onFinalize(focusTake.takeId, resolution)}
                         onApprove={() => propsRef.current.onApprove(card.takes[0].takeId)}
                         onCancel={() => propsRef.current.onCancel(card.takes[0].takeId)}
@@ -1209,7 +1209,7 @@ function GridItem({ take, kind, displayMode, isPlaying, isOnScreen, now, isSelec
                                 </button>
                             </Tooltip>
                         )}
-                        {([1, 2, 3] as const).map(value => (
+                        {([1, 2, 3, 4, 5] as const).map(value => (
                             <Tooltip key={value} content={`評価 ★${value}`}>
                                 <button
                                     type="button"
@@ -1258,7 +1258,8 @@ function GridItem({ take, kind, displayMode, isPlaying, isOnScreen, now, isSelec
  * 縮小画像の隅に出す、付けた評価・下書き・メモの小さな印
  */
 function RatingBadges({ take }: { take: TakeItem }) {
-    if (take.isDraft === false && take.ratings.video === null && take.ratings.audio === null && take.memo === '') {
+    const hasMemo = take.memo !== '' || take.agentMemo !== '';
+    if (take.isDraft === false && take.ratings.video === null && take.ratings.audio === null && hasMemo === false) {
         return null;
     }
     return (
@@ -1266,7 +1267,7 @@ function RatingBadges({ take }: { take: TakeItem }) {
             {take.isDraft === true && <span className={styles['take-badges__badge']}>Draft</span>}
             {take.ratings.video !== null && <span className={styles['take-badges__badge']}><Icon icon="solar:star-bold" width="10" />{take.ratings.video}</span>}
             {take.ratings.audio !== null && <span className={styles['take-badges__badge']}><Icon icon="solar:volume-loud-linear" width="10" />{take.ratings.audio}</span>}
-            {take.memo !== '' && <span className={styles['take-badges__badge']}><Icon icon="solar:notes-linear" width="10" /></span>}
+            {hasMemo && <span className={styles['take-badges__badge']}><Icon icon="solar:notes-linear" width="10" /></span>}
         </span>
     );
 }

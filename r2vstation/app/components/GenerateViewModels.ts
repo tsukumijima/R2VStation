@@ -207,7 +207,8 @@ export interface ProjectItem {
 type TakeStatus = 'reserved' | 'queued' | 'preparing' | 'submitting' | 'generating' | 'completed' | 'failed';
 
 /** 評価の段階 (1 = 部分的に使える、2 = 使える、3 = 本命) */
-export type RatingValue = 1 | 2 | 3;
+export type AudioRatingValue = 1 | 2 | 3;
+export type RatingValue = AudioRatingValue | 4 | 5;
 export type RatingAxis = 'video' | 'audio';
 
 export interface TakeItem {
@@ -240,8 +241,9 @@ export interface TakeItem {
     thumbnailUrl: string | null;
     /** タイル画像 (フレームの位置と時刻の記録があれば、カードの幅の縮小版と記録。なければ元の画像) */
     tile: { url: string; frames: TileFrames | null } | null;
-    ratings: { video: RatingValue | null; audio: RatingValue | null };
+    ratings: { video: RatingValue | null; audio: AudioRatingValue | null };
     memo: string;
+    agentMemo: string;
     /** 送った全文 (展開後) */
     sentPrompt: string | null;
     submittedAt: string | null;

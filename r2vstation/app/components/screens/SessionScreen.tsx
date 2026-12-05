@@ -1561,8 +1561,11 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             budget={generation !== undefined ? toMonthlyBudget(generation.monthlyUsage) : null}
             revealRequest={revealRequest.value}
             onRate={async (takeIds: string[], axis: RatingAxis, value: RatingValue | null) => {
-                overrideTakes(takeIds, take => ({ ratings: { ...take.ratings, [axis]: value } }));
-                const result = await runTakeOperation({ intent: 'rateTakes', takeIDs: takeIds, ratings: { [axis]: value } });
+                // 音声には3段階の評価だけを適用する
+                const ratings = axis === 'video' ? { video: value } : value === 4 || value === 5 ? null : { audio: value };
+                if (ratings === null) return;
+                overrideTakes(takeIds, take => ({ ratings: { ...take.ratings, ...ratings } }));
+                const result = await runTakeOperation({ intent: 'rateTakes', takeIDs: takeIds, ratings });
                 if (isSucceeded(result) === true) {
                     // 画像は評価が1つだけなので、映像と音声を言い分けない
                     const axisName = session.kind === 'image' ? '' : axis === 'video' ? '映像' : '音声';
@@ -1598,10 +1601,12 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 }
             }}
             onUndo={() => void undoTakeOperation()}
-            onMemoChange={async (takeId, memo) => {
-                const result = await runTakeOperation({ intent: 'saveTakeMemo', takeID: takeId, memo });
+            onMemoChange={async (takeId, memo, field) => {
+                const result = await runTakeOperation({ intent: 'saveTakeMemo', takeID: takeId, memo, field });
                 if (result.ok === false) {
-                    void showSnackbar('error', `メモを保存できませんでした。${result.error}`);
+                    void showSnackbar('error', `感想を保存できませんでした。${result.error}`);
+                } else {
+                    void showSnackbar('success', field === 'memo' ? '人間の感想を保存しました。' : 'エージェントの感想を保存しました。');
                 }
             }}
             // 本生成の解像度はサーバーが決める (いまは 1080p) ので、見積もった1件だけを出す

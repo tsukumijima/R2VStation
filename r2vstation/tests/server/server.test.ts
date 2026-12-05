@@ -8,6 +8,7 @@ import dayjs from 'dayjs';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { gotoApp, launchBrowser, openIsolatedPage } from '../helpers/browser';
 import { createTestAudio, ffmpeg, solidPng } from '../helpers/media';
 import { RouteClient } from '../helpers/route-client';
 import { TestServer } from '../helpers/server';
@@ -135,9 +136,10 @@ describe('開発サーバーの loader・action と素材ツール', () => {
     });
 
     it('評価・不採用・メモ・採用の取り消しを順に戻し、メモは残す', async () => {
-        await client.action(route, { intent: 'rateTakes', takeIDs: [takeID], ratings: { video: 3 } });
+        await client.action(route, { intent: 'rateTakes', takeIDs: [takeID], ratings: { video: 5, audio: 3 } });
         await client.action(route, { intent: 'setRejected', takeIDs: [takeID], isRejected: true });
         await client.action(route, { intent: 'saveTakeMemo', takeID, memo: 'Keep this note' });
+        await client.action(route, { intent: 'saveTakeMemo', takeID, memo: 'Agent note', field: 'agentMemo' });
         await client.action(route, { intent: 'setRejected', takeIDs: [takeID], isRejected: false });
         await client.action(route, { intent: 'undoTakeOperation' });
         expect((await sessionJSON()).takes.find((entry: { id: string }) => entry.id === takeID).file.name.startsWith('Rejected/')).toBe(true);
@@ -145,8 +147,57 @@ describe('開発サーバーの loader・action と素材ツール', () => {
         await client.action(route, { intent: 'undoTakeOperation' });
         const take = (await sessionJSON()).takes.find((entry: { id: string }) => entry.id === takeID);
         expect(take.ratings.video).toBeNull();
+        expect(take.ratings.audio).toBeNull();
         expect(take.memo).toBe('Keep this note');
+        expect(take.agentMemo).toBe('Agent note');
         expect(take.file.name).toBe('source.mp4');
+    });
+
+    it('感想欄と評価を4種類の画面幅で表示し、映像5と4を本命で区別する', async () => {
+        await client.action(route, { intent: 'rateTakes', takeIDs: [takeID], ratings: { video: 5, audio: null } });
+        const browser = await launchBrowser();
+        try {
+            for (const [width, height] of [[1680, 750], [1200, 750], [390, 844], [360, 780]]) {
+                const page = await openIsolatedPage(browser, { width, height });
+                try {
+                    await gotoApp(page, `${server.base}${route}/takes/${takeID}`);
+                    const card = page.locator(`[data-card-id="${takeID}"]`);
+                    const videoRating = card.getByRole('group', { name: '映像の評価', exact: true });
+                    await videoRating.waitFor();
+                    expect(await videoRating.getByRole('button').count()).toBe(5);
+                    expect(await card.getByRole('group', { name: '音声の評価', exact: true }).getByRole('button').count()).toBe(3);
+                    const human = card.getByRole('textbox', { name: '人間の感想', exact: true });
+                    const agent = card.getByRole('textbox', { name: 'エージェントの感想', exact: true });
+                    expect(await human.inputValue()).toBe('Keep this note');
+                    expect(await agent.inputValue()).toBe('Agent note');
+                    for (const field of [human, agent]) {
+                        expect(await field.evaluate((element) => {
+                            const style = getComputedStyle(element);
+                            const verticalPadding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+                            return Math.round((element.clientHeight - verticalPadding) / parseFloat(style.lineHeight));
+                        })).toBe(width < 640 ? 2 : 1);
+                        const bounds = await field.boundingBox();
+                        expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
+                    }
+                    const screenshotDirectory = process.env.R2VSTATION_TEST_SCREENSHOTS;
+                    if (screenshotDirectory) {
+                        await page.screenshot({ path: path.join(screenshotDirectory, `take-${width}.png`) });
+                    }
+                    if (width === 1680) {
+                        await page.getByRole('radio', { name: /^本命/ }).click();
+                        expect(await human.isVisible()).toBe(true);
+                        await videoRating.getByRole('button', { name: /^映像: とても良い/ }).click();
+                        await human.waitFor({ state: 'hidden' });
+                        await client.action(route, { intent: 'rateTakes', takeIDs: [takeID], ratings: { video: 5 } });
+                    }
+                } finally {
+                    await page.close();
+                }
+            }
+        } finally {
+            await browser.close();
+            await client.action(route, { intent: 'rateTakes', takeIDs: [takeID], ratings: { video: null } });
+        }
     });
 
     it('承認待ちの一覧と各画面のナビゲーションに、作品名・セッション名と全作品の予約を出す', async () => {

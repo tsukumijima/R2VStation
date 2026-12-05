@@ -1,4 +1,4 @@
-import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Input, Progress, Tooltip } from '@heroui/react';
+import { Button, ButtonGroup, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Progress, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { memo, useEffect, useRef } from 'react';
@@ -20,10 +20,17 @@ import type { ApprovalItem, FinalizeOption, MonthlyBudget, RatingAxis, RatingVal
 
 
 /** 評価の段階の名前 */
-const RATING_LABELS: Record<RatingValue, string> = {
+const AUDIO_RATING_LABELS = {
     1: '部分的に使える',
     2: '使える',
     3: '本命',
+};
+const VIDEO_RATING_LABELS: Record<RatingValue, string> = {
+    1: '微妙',
+    2: '部分的に使える',
+    3: '使える',
+    4: 'とても良い',
+    5: '本命',
 };
 
 /** メモを保存するまでの待ち時間 (ミリ秒) */
@@ -86,7 +93,7 @@ interface TakeCardProps {
     onQuickMaterial?: (seconds: number) => void;
     /** いまの時刻のフレームを切り出す (isChoosing なら置き場所を選んでから) */
     onCaptureFrame: (seconds: number, isChoosing: boolean) => void | Promise<void>;
-    onMemoChange: (takeId: string, memo: string) => void;
+    onMemoChange: (takeId: string, memo: string, field: 'memo' | 'agentMemo') => void;
     onFinalize: (resolution: string) => void | Promise<void>;
     onApprove: () => void | Promise<void>;
     onCancel: () => void | Promise<void>;
@@ -585,26 +592,29 @@ function CardPromptRow({
 }
 
 /**
- * 映像か音声の3段階の評価の星 (付けた段階まで塗る。同じ段階を押すと外す)
+ * 映像5段階・音声3段階の評価の星 (付けた段階まで塗る。同じ段階を押すと外す)
  */
 function RatingStars({ take, axis, label, countSuffix, isDisabled, onRate }: { take: TakeItem; axis: RatingAxis; label: string; countSuffix: string; isDisabled: boolean; onRate: (value: RatingValue) => void }) {
     return (
         <div className={styles['rating']} role="group" aria-label={`${label}の評価`}>
             <span className={styles['rating__label']}>{label}</span>
-            {([1, 2, 3] as const).map(value => (
-                <Tooltip key={value} content={`${label}: ${RATING_LABELS[value]}${countSuffix} (${axis === 'audio' ? 'Shift+' : ''}${value})`}>
-                    <button
-                        type="button"
-                        className={[styles['rating__star'], (take.ratings[axis] ?? 0) >= value ? styles['rating__star--on'] : ''].join(' ')}
-                        aria-label={`${label}: ${RATING_LABELS[value]}${countSuffix}`}
-                        aria-pressed={take.ratings[axis] === value}
-                        disabled={isDisabled}
-                        onClick={() => onRate(value)}
-                    >
-                        <Icon icon={(take.ratings[axis] ?? 0) >= value ? 'solar:star-bold' : 'solar:star-linear'} width="18" />
-                    </button>
-                </Tooltip>
-            ))}
+            {(axis === 'audio' ? ([1, 2, 3] as const) : ([1, 2, 3, 4, 5] as const)).map(value => {
+                const ratingLabel = axis === 'audio' && value <= 3 ? AUDIO_RATING_LABELS[value as 1 | 2 | 3] : VIDEO_RATING_LABELS[value];
+                return (
+                    <Tooltip key={value} content={`${label}: ${ratingLabel}${countSuffix} (${axis === 'audio' ? 'Shift+' : ''}${value})`}>
+                        <button
+                            type="button"
+                            className={[styles['rating__star'], (take.ratings[axis] ?? 0) >= value ? styles['rating__star--on'] : ''].join(' ')}
+                            aria-label={`${label}: ${ratingLabel}${countSuffix}`}
+                            aria-pressed={take.ratings[axis] === value}
+                            disabled={isDisabled}
+                            onClick={() => onRate(value)}
+                        >
+                            <Icon icon={(take.ratings[axis] ?? 0) >= value ? 'solar:star-bold' : 'solar:star-linear'} width="18" />
+                        </button>
+                    </Tooltip>
+                );
+            })}
         </div>
     );
 }
@@ -1053,7 +1063,8 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                     />
                 </div>
             )}
-            <TakeMemo key={take.takeId} take={take} onMemoChange={onMemoChange} />
+            <TakeMemo key={take.takeId} take={take} field="memo" onMemoChange={onMemoChange} />
+            {take.agentMemo !== '' && <TakeMemo key={`${take.takeId}-agent`} take={take} field="agentMemo" onMemoChange={onMemoChange} />}
         </div>
     );
 }
@@ -1061,8 +1072,10 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
 /**
  * テイクのメモ (打つのを止めて少し待つと保存する)
  */
-function TakeMemo({ take, onMemoChange }: { take: TakeItem; onMemoChange: (takeId: string, memo: string) => void }) {
-    const memo = useSignal(take.memo);
+function TakeMemo({ take, field, onMemoChange }: { take: TakeItem; field: 'memo' | 'agentMemo'; onMemoChange: TakeCardProps['onMemoChange'] }) {
+    const savedMemo = take[field];
+    const label = field === 'memo' ? '人間の感想' : 'エージェントの感想';
+    const memo = useSignal(savedMemo);
     const timerRef = useRef<number | null>(null);
     const onMemoChangeRef = useRef(onMemoChange);
 
@@ -1073,37 +1086,40 @@ function TakeMemo({ take, onMemoChange }: { take: TakeItem; onMemoChange: (takeI
     // 外でメモが変わったら (読み直し) 入力中でなければ追随する
     useEffect(() => {
         if (timerRef.current === null) {
-            memo.value = take.memo;
+            memo.value = savedMemo;
         }
-    }, [take.memo, memo]);
+    }, [savedMemo, memo]);
 
     // 閉じるときに、待っているメモを保存する
     useEffect(() => () => {
         if (timerRef.current !== null) {
             window.clearTimeout(timerRef.current);
-            onMemoChangeRef.current(take.takeId, memo.peek());
+            onMemoChangeRef.current(take.takeId, memo.peek(), field);
         }
-    }, [memo, take.takeId]);
+    }, [memo, take.takeId, field]);
 
     return (
-        <Input
-            size="sm"
-            aria-label={`${formatTakeName(take)} のメモ`}
-            placeholder="メモ (自動で保存します)"
-            className={styles['card-footer__memo']}
-            startContent={<Icon icon="solar:notes-linear" width="16" className="text-app-placeholder" />}
-            value={memo.value}
-            onValueChange={(value) => {
-                memo.value = value;
-                if (timerRef.current !== null) {
-                    window.clearTimeout(timerRef.current);
-                }
-                timerRef.current = window.setTimeout(() => {
-                    timerRef.current = null;
-                    onMemoChangeRef.current(take.takeId, value);
-                }, MEMO_SAVE_DEBOUNCE_MS);
-            }}
-        />
+        <label className={styles['card-footer__memo']}>
+            <span className={styles['card-footer__memo-label']}>{label}</span>
+            <span className={styles['card-footer__memo-box']}>
+                <textarea
+                    rows={1}
+                    placeholder="入力すると自動で保存"
+                    value={memo.value}
+                    onChange={(event) => {
+                        const value = event.currentTarget.value;
+                        memo.value = value;
+                        if (timerRef.current !== null) {
+                            window.clearTimeout(timerRef.current);
+                        }
+                        timerRef.current = window.setTimeout(() => {
+                            timerRef.current = null;
+                            onMemoChangeRef.current(take.takeId, value, field);
+                        }, MEMO_SAVE_DEBOUNCE_MS);
+                    }}
+                />
+            </span>
+        </label>
     );
 }
 
