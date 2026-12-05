@@ -616,7 +616,14 @@ export class RunwayBrowser {
             }
         }
         await page.keyboard.press('Escape');
-        await settings.waitFor({ state: 'hidden' });
+        // Output format を変更した直後は Escape 1回で設定パネルが閉じないことがあるため、残っていればトグルで閉じる
+        try {
+            await settings.waitFor({ state: 'hidden', timeout: 2000 });
+        } catch (error) {
+            if (!(error instanceof errors.TimeoutError)) throw error;
+            if (await settings.isVisible()) await moreSettings.click();
+            await settings.waitFor({ state: 'hidden' });
+        }
     }
 
     /** 承認済みのテイクを一度だけ投入する。受付不明時も再クリックしない。
@@ -939,10 +946,19 @@ export class RunwayBrowser {
             model: row.querySelector('header span[aria-label]')?.getAttribute('aria-label'),
             prompt: row.querySelector('header span[title]')?.getAttribute('title') ?? '',
         })));
-        // 受付済みの ID を優先し、未確定のときは投入前からの増分を照合する
+        // 受付済みの ID を優先し、未確定または仮キーから本キーへ切り替わったときは増分と入力内容から照合する
         let matching = candidates;
-        if (job.resultGenerationKey) matching = matching.filter((row) => row.key === job.resultGenerationKey);
-        else if (job.recoveryId) matching = matching.filter((row) => row.key === job.recoveryId || row.assets.includes(job.recoveryId!));
+        if (job.resultGenerationKey) {
+            const byKey = matching.filter((row) => row.key === job.resultGenerationKey);
+            if (byKey.length > 0) matching = byKey;
+            else if (job.previousGenerationKeys && job.inputPrompt !== undefined && job.expectedModel) {
+                matching = matching.filter((row) => !job.previousGenerationKeys!.includes(row.key)
+                    && this.matchesRecordedPrompt(row.prompt, job.inputPrompt!)
+                    && row.model === job.expectedModel);
+            } else {
+                matching = [];
+            }
+        } else if (job.recoveryId) matching = matching.filter((row) => row.key === job.recoveryId || row.assets.includes(job.recoveryId!));
         else if (job.previousGenerationKeys) matching = matching.filter((row) => !job.previousGenerationKeys!.includes(row.key));
         else if (job.inputPrompt === undefined || !job.expectedModel) return undefined;
         else matching = matching.filter((row) => this.matchesRecordedPrompt(row.prompt, job.inputPrompt!) && row.model === job.expectedModel);
@@ -950,8 +966,8 @@ export class RunwayBrowser {
         const candidate = matching[0];
         if (job.expectedModel && candidate.model !== job.expectedModel) throw new Error('Runway の結果のモデルが、記録したモデルと一致しません。');
         if (job.inputPrompt !== undefined && !this.matchesRecordedPrompt(candidate.prompt, job.inputPrompt)) throw new Error('Runway の結果のプロンプトが、記録した全文と一致しません。');
-        // セレクタへ渡す前に UUID として検証し、同じ生成グループの出力だけを扱う
-        const key = z.string().uuid().parse(candidate.key);
+        // 生成直後は UUID 以外の仮キーが付くことがあるため、空でない文字列をエスケープしてセレクタへ渡す
+        const key = z.string().min(1).parse(candidate.key).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
         return rows.and(page.locator(`[data-generation-key="${key}"]`));
     }
 
