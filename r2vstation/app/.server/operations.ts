@@ -638,9 +638,74 @@ export class Operations {
                 schemaVersion: 1, id: randomUUID(), name: validName, createdAt: new Date().toISOString(),
             });
             await this.makeFolders(directory);
+            await this.ensureProjectAgentsFile(directory, validName);
         });
         this.sync.notify();
         return (await this.listProjects()).projects.find((project) => project.path === relative)!;
+    }
+
+    /** 作品フォルダに AGENTS.md がまだない場合だけ、作品固有の制作ルールを書くためのひな形を配置する。
+     * @param directory 作品フォルダの絶対パス
+     * @param projectName 作品名
+     */
+    private async ensureProjectAgentsFile(directory: string, projectName: string): Promise<void> {
+        const agentsPath = path.join(directory, 'AGENTS.md');
+        const template = [
+            `# ${projectName} — 制作ルールと構成`,
+            '',
+            'このファイルには、この作品固有のフォルダ配置・設計ドキュメント・キャラクター設定・映像制作上の厳守ルールを記述します。',
+            '全作品に共通するルールは親フォルダ (`../AGENTS.md`) に配置します。',
+            '',
+            '## フォルダ配置と正本ドキュメント',
+            '',
+            '- `01_Project/`: 編集ソフト (YMM4 等) のプロジェクトファイル',
+            '- `02_Reference/`: 入力専用の参照素材 (`Location`・`Look`・`Motion`・`Other`)',
+            '- `03_Previs/`: Vコンテ・3D ワールド・プリビズ出力',
+            '- `04_Media/Generated/`: 生成セッションとテイク',
+            '- `05_Export/`: 書き出し済み完成品',
+            '- `06_Document/`: 企画・リファレンス設計・検証ログ・ノウハウ集',
+            '',
+            '## キャラクターと参照の基準',
+            '',
+            '- 登場人物ごとの特徴・体格比・使用する統合シートや NG 参照をここへ追記する',
+            '',
+            '## この作品の映像表現ルール・厳守事項',
+            '',
+            '- 実写背景の保持条件・地理や乗り物の制約・避けるべき表情や演出をここへ追記する',
+            '',
+        ].join('\n');
+        try {
+            // 既に人が配置した AGENTS.md は上書きしない
+            await writeFile(agentsPath, template, { encoding: 'utf8', flag: 'wx' });
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+    }
+
+    /** 作品置き場ルートと指定作品の AGENTS.md の実在パスを返す。
+     * @param projectID 作品 ID (省略時はルートのみ調べる)
+     * @returns 存在する AGENTS.md の絶対パスとルートパス
+     */
+    async agentsGuidancePaths(projectID?: string): Promise<{ projectsRoot: string; rootAgentsMdPath: string | null; projectDirectory: string | null; projectAgentsMdPath: string | null }> {
+        const existingPath = async (target: string): Promise<string | null> => {
+            try {
+                const info = await stat(target);
+                return info.isFile() ? target : null;
+            } catch {
+                return null;
+            }
+        };
+        const rootAgentsMdPath = await existingPath(path.join(this.config.projectsRoot, 'AGENTS.md'));
+        if (!projectID) {
+            return { projectsRoot: this.config.projectsRoot, rootAgentsMdPath, projectDirectory: null, projectAgentsMdPath: null };
+        }
+        const project = (await this.listProjects()).projects.find((entry) => entry.id === projectID);
+        if (!project) {
+            return { projectsRoot: this.config.projectsRoot, rootAgentsMdPath, projectDirectory: null, projectAgentsMdPath: null };
+        }
+        const projectDirectory = await resolveInside(this.config.projectsRoot, project.path);
+        const projectAgentsMdPath = await existingPath(path.join(projectDirectory, 'AGENTS.md'));
+        return { projectsRoot: this.config.projectsRoot, rootAgentsMdPath, projectDirectory, projectAgentsMdPath };
     }
 
     /** 既存フォルダを移動せず、作品の識別情報だけを追加する。

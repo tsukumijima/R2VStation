@@ -74,7 +74,7 @@ export async function listProjects(root: string): Promise<{ projects: ProjectEnt
     // 作品の認定は JSON の存在で行い、表示名から身元を推測しない
     const entries = await readdir(root, { withFileTypes: true });
     await Promise.all(entries.map(async (entry) => {
-        if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name === 'Library') return;
+        if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name === 'Library' || entry.name.startsWith('.')) return;
         const directory = path.join(root, entry.name);
         const children = await readdir(directory);
         if (children.includes('R2VStation.json')) {

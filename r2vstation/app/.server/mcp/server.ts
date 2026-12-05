@@ -74,7 +74,7 @@ function numberedReferences(session: SessionView) {
  */
 export function createMcpServer(operations: Operations): McpServer {
     const server = new McpServer({ name: 'R2VStation', version: '1.0.0' }, {
-        instructions: '作品とセッションを選び (get_current_context で人が直前に開いていた場所を確認できます)、参照の並びを確認してプロンプトを保存してください。生成の前に estimate_generation で見積もりと自律生成ポリシーの判定を確認できます。生成は、人がセッション画面で設定した自律生成ポリシーの枠内なら submit_generation で即座に投入できます。自律生成ポリシー自体は安全のため画面から人だけが変更でき、MCP からは変更できません。枠がない・超えるときは人にセッション画面で枠を開けてもらうか、reserve_generation で予約して対象セッション画面から確認・投入してもらってください。テイク・参照画像・素材ツールの結果は view_media の画像で確認できます。Vコンテ (get_vcon・upsert_vcon_cut など) は作品の主画面で、カットの範囲から生成セッションを作れます (create_session_from_vcon_range)。',
+        instructions: '作品制作を始める前に、get_current_context や list_projects が返す作品置き場ルートと作品フォルダの AGENTS.md (rootAgentsMdPath・projectAgentsMdPath) があれば必ず読んで従ってください。作品とセッションを選び (get_current_context で人が直前に開いていた場所を確認できます)、参照の並びを確認してプロンプトを保存してください。生成の前に estimate_generation で見積もりと自律生成ポリシーの判定を確認できます。生成は、人がセッション画面で設定した自律生成ポリシーの枠内なら submit_generation で即座に投入できます。自律生成ポリシー自体は安全のため画面から人だけが変更でき、MCP からは変更できません。枠がない・超えるときは人にセッション画面で枠を開けてもらうか、reserve_generation で予約して対象セッション画面から確認・投入してもらってください。テイク・参照画像・素材ツールの結果は view_media の画像で確認できます。Vコンテ (get_vcon・upsert_vcon_cut など) は作品の主画面で、カットの範囲から生成セッションを作れます (create_session_from_vcon_range)。',
     });
 
     /** 作品ルートからのパスに、作品フォルダからのパスを添える。
@@ -94,17 +94,28 @@ export function createMcpServer(operations: Operations): McpServer {
         inputSchema: { query: z.string().default(''), ...pageInput }, annotations: readOnly,
     }, async ({ query, offset, limit }) => {
         const { projects } = await operations.listProjects();
-        return textResult(page(projects.filter((item) => item.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
-            .map(({ id, name, path }) => ({ id, name, path })), offset, limit));
+        const filtered = projects.filter((item) => item.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+        const paged = page(filtered, offset, limit);
+        const items = await Promise.all(paged.items.map(async ({ id, name, path: projectPath }) => {
+            const guidance = await operations.agentsGuidancePaths(id);
+            return { id, name, path: projectPath, projectAgentsMdPath: guidance.projectAgentsMdPath };
+        }));
+        return textResult({ ...paged, items });
     });
 
     server.registerTool('get_current_context', {
-        description: '人が画面で直前に開いていた作品とセッション (lastLocation) と、全作品の承認待ちの件数を返します。作業対象が指定されていないときの手掛かりにしてください。',
+        description: '人が画面で直前に開いていた作品とセッション (lastLocation)、作品置き場と作品の AGENTS.md のパス、全作品の承認待ちの件数を返します。作業対象が指定されていないときの手掛かりにしてください。',
         inputSchema: {}, annotations: readOnly,
     }, async () => {
         const [location, navigation] = await Promise.all([operations.lastLocation(), operations.navigation()]);
         const project = location ? navigation.projects.find((item) => item.id === location.projectID) : undefined;
-        return textResult({ lastLocation: location ? { ...location, projectName: project?.name } : null, pendingApprovalCount: navigation.pendingApprovalCount });
+        const guidance = await operations.agentsGuidancePaths(location?.projectID);
+        return textResult({
+            projectsRoot: guidance.projectsRoot,
+            rootAgentsMdPath: guidance.rootAgentsMdPath,
+            lastLocation: location ? { ...location, projectName: project?.name, projectDirectory: guidance.projectDirectory, projectAgentsMdPath: guidance.projectAgentsMdPath } : null,
+            pendingApprovalCount: navigation.pendingApprovalCount,
+        });
     });
 
     server.registerTool('list_sessions', {
