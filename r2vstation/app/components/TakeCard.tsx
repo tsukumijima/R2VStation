@@ -1103,7 +1103,8 @@ function TakeMemo({ take, field, onMemoChange }: { take: TakeItem; field: 'memo'
             <span className={styles['card-footer__memo-label']}>{label}</span>
             <span className={styles['card-footer__memo-box']}>
                 <textarea
-                    rows={1}
+                    rows={3}
+                    className="scrollbar-thin"
                     placeholder="入力すると自動で保存"
                     value={memo.value}
                     onChange={(event) => {

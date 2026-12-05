@@ -432,24 +432,25 @@
     &__memo {
         display: flex;
         flex: 1 1 100%;
-        align-items: center;
+        align-items: flex-start;
         gap: 8px;
         min-width: 0;
         color: rgb(var(--text-light));
         font-size: 12px;
 
-        // PC では人間欄とエージェント欄の入力開始位置を縦に揃える
+        // PC では人間欄とエージェント欄の入力開始位置を縦に揃え、ラベルは1行目の高さへ合わせる
         &-label {
             flex: 0 0 112px;
+            padding-top: 7px;
             white-space: nowrap;
         }
 
-        // 外枠に余白を持たせ、内側の textarea を1行・2行ぴったりの高さで切り抜いて次行の頭が見切れないようにする
+        // 外枠に余白を持たせ、内側の textarea を最低3行 (内容に応じて最大6行) の整数行で切り抜いて次行の頭が見切れないようにする
         &-box {
             display: flex;
             flex: 1;
             min-width: 0;
-            padding: 5px 8px;
+            padding: 6px 8px;
             border: 1px solid rgb(var(--text-placeholder) / 0.35);
             border-radius: 6px;
             background: rgb(0 0 0 / 0.16);
@@ -464,21 +465,24 @@
             display: block;
             width: 100%;
             min-width: 0;
-            height: 1lh;
+            min-height: 3lh;
+            max-height: 6lh;
             padding: 0;
+            overflow-y: auto;
             resize: none;
             border: 0;
             background: transparent;
             color: rgb(var(--text-normal));
             font-size: 14px;
             line-height: 1.5;
+            field-sizing: content;
 
             &:focus {
                 outline: none;
             }
         }
 
-        // スマホ幅ではラベルを上へ置き、2行分の入力欄を横幅いっぱいに広げる
+        // スマホ幅ではラベルを上へ置き、最低3行分の入力欄を横幅いっぱいに広げる
         @media (max-width: 640px) {
             flex-direction: column;
             align-items: stretch;
@@ -486,6 +490,7 @@
 
             &-label {
                 flex: none;
+                padding-top: 0;
             }
 
             &-box {
@@ -495,7 +500,8 @@
             }
 
             textarea {
-                height: 2lh;
+                min-height: 3lh;
+                max-height: 5lh;
                 font-size: 16px;
                 line-height: 1.45;
             }
