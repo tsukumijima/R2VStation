@@ -96,7 +96,10 @@ export function UploadModal({ files, canUseProject, characters, onUpload, onReme
     const restCount = files.length - shownFiles.length;
 
     return (
-        <AppModal isOpen={files.length > 0} onOpenChange={isOpen => isOpen === false && isUploading.value === false && onClose()} size="lg">
+        <AppModal
+            isOpen={files.length > 0} isDismissable={isUploading.value === false} size="lg"
+            onOpenChange={isOpen => isOpen === false && isUploading.value === false && onClose()}
+        >
             <ModalContent>
                 <ModalHeader className="flex items-center gap-2">
                     <Icon icon="solar:upload-linear" width="22" />

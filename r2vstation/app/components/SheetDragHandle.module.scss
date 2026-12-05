@@ -1,0 +1,26 @@
+.sheet-drag-handle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 100%;
+    min-height: 20px;
+
+    &::before {
+        content: '';
+        width: 40px;
+        height: 4px;
+        border-radius: 9999px;
+        background: rgb(var(--color-border-light));
+    }
+
+    &--enabled {
+        cursor: grab;
+        touch-action: none;
+        user-select: none;
+
+        &:active {
+            cursor: grabbing;
+        }
+    }
+}

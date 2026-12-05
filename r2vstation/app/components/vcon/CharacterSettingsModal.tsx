@@ -76,7 +76,10 @@ export function CharacterSettingsModal({
     }, [isOpen, characters, selectedName, draftName, draftHeight, draftHeadRatio, draftColor, draftDesc]);
 
     return (
-        <AppModal isOpen={isOpen} onOpenChange={(open) => { if (open === false && isSaving.value === false) onClose(); }} size="2xl" backdrop="blur">
+        <AppModal
+            isOpen={isOpen} isDismissable={isSaving.value === false} size="2xl" backdrop="blur"
+            onOpenChange={(open) => { if (open === false && isSaving.value === false) onClose(); }}
+        >
             <ModalContent>
                 <ModalHeader className={styles['char-modal__header']}>
                     <Icon icon="solar:user-id-linear" width={20} className="shrink-0" />

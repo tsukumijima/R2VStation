@@ -1,15 +1,18 @@
 // スマホ幅のボトムシート (上端のつまみと、指で押しやすいフッター)
 .app-sheet {
-    // 上端中央のつまみ (シートであることを示す目印)
-    &::before {
-        content: '';
-        flex-shrink: 0;
-        align-self: center;
-        width: 40px;
-        height: 4px;
-        margin: 8px 0 4px;
-        border-radius: 9999px;
-        background: rgb(var(--color-border-light));
+    // シートを閉じる距離に届かなかった場合は、指を離した位置から元へ戻す
+    transition: translate 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+
+    &[data-sheet-dragging] {
+        transition: none;
+    }
+
+    &[data-sheet-draggable] > &__header {
+        touch-action: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        transition: none;
     }
 
     // フッターのボタンは横幅を分け合って押しやすくし、入りきらなければ折り返す

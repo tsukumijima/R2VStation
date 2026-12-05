@@ -146,26 +146,8 @@
     }
 
     &__handle {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-        width: 100%;
         min-height: 40px;
         padding: 14px 0 12px;
-        cursor: grab;
-        touch-action: none;
-
-        &:active {
-            cursor: grabbing;
-        }
-    }
-
-    &__grabber {
-        width: 48px;
-        height: 5px;
-        border-radius: 9999px;
-        background: rgb(var(--color-border-light));
     }
 
     &__collapsed-bar {

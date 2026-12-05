@@ -26,6 +26,7 @@ import {
     toTakeItem,
 } from '~/components/screens/viewModels';
 import { SessionList } from '~/components/SessionList';
+import handleStyles from '~/components/SheetDragHandle.module.scss';
 import { TakePanel } from '~/components/TakePanel';
 import { UploadModal } from '~/components/UploadModal';
 import { AutoPolicyPanel, defaultSessionAutoPolicy } from '~/components/vcon/AutoPolicyPanel';
@@ -37,6 +38,7 @@ import { useGenerationApproval } from '~/hooks/useGenerationApproval';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
 import { isSucceeded, useOperation } from '~/hooks/useOperation';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
+import { useSheetDrag } from '~/hooks/useSheetDrag';
 import { useSaveUIState } from '~/hooks/useUIState';
 import { isSessionPaneCollapsed } from '~/stores/navigation';
 import { adoptStoredUploadDestination, describeUploadDestination, lastUploadDestination, rememberUploadDestination } from '~/stores/uploadDestination';
@@ -67,8 +69,8 @@ const PROMPT_SAVE_DEBOUNCE_MS = 800;
 /** 参照や設定を変えたときに、下書きの保存を待つ時間 (ミリ秒)。続けて操作したときにまとめる */
 const DRAFT_SAVE_DEBOUNCE_MS = 150;
 
-/** フォームのシートを上下に引いたと見なす縦の移動量 (px) */
-const SHEET_SWIPE_THRESHOLD_PX = 40;
+/** 畳んだフォームの帯の高さ (端末の下端の余白を除く、px) */
+const SHEET_PEEK_PX = 124;
 
 
 /**
@@ -379,16 +381,14 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     const lastSavedKeyRef = useRef(stableStringify(session.draft));
     // テイクの操作は順に送る (同じ口で続けて送ると前の要求が打ち切られるため)
     const takeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
-    // スマホのフォームボトムシートのドラッグ追従状態 (null なら静止、数値なら全開位置からの Y オフセット px)
-    const sheetDragOffsetPx = useSignal<number | null>(null);
     const sheetRef = useRef<HTMLElement | null>(null);
-    const sheetDragRef = useRef<{
-        pointerId: number;
-        startY: number;
-        startOffset: number;
-        maxOffset: number;
-        moved: boolean;
-    } | null>(null);
+    const sheetTravelPx = useRef(0);
+    const { distancePx, dragHandlers, onClick: onSheetHandleClick } = useSheetDrag({
+        direction: isSheetOpen.value === true ? 'down' : 'up',
+        isEnabled: isDesktop === false,
+        onCommit: () => { isSheetOpen.value = !isSheetOpen.peek(); },
+        onTap: () => { isSheetOpen.value = !isSheetOpen.peek(); },
+    });
 
     const projectPath = `/projects/${project.id}`;
     const sessionPath = `${projectPath}/sessions/${session.id}`;
@@ -1677,67 +1677,32 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     // ***** スマホ *****
 
     const promptFirstLine = promptText.split('\n').find(line => line.trim() !== '') ?? '';
-    const isSheetDragging = sheetDragOffsetPx.value !== null;
-    const sheetCurrentOffset = sheetDragOffsetPx.value;
-    const SHEET_PEEK_PX = 124;
-    const sheetMaxDrag = sheetRef.current !== null ? Math.max(1, sheetRef.current.clientHeight - SHEET_PEEK_PX) : 520;
-    const sheetProgress = sheetCurrentOffset !== null
-        ? Math.max(0, Math.min(1, 1 - sheetCurrentOffset / sheetMaxDrag))
-        : (isSheetOpen.value === true ? 1 : 0);
+    const isSheetDragging = distancePx.value !== null;
+    const travelPx = sheetTravelPx.current;
+    let sheetCurrentOffset: number | null = null;
+    let sheetProgress = isSheetOpen.value === true ? 1 : 0;
+    // ドラッグ中はシートと背景の濃さを、全開位置と畳んだ位置の間で指に追従させる
+    if (distancePx.value !== null) {
+        const distance = Math.min(distancePx.value, travelPx);
+        sheetCurrentOffset = isSheetOpen.value === true ? distance : travelPx - distance;
+        sheetProgress = 1 - sheetCurrentOffset / travelPx;
+    }
 
     // つまみと畳んだ状態のサマリー帯のどちらからでもドラッグ追従で開閉できるようにする
     const sheetDragHandlers = {
+        ...dragHandlers,
         onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
             const sheet = sheetRef.current;
             if (sheet === null) {
                 return;
             }
-            const maxOffset = Math.max(120, sheet.clientHeight - SHEET_PEEK_PX);
-            const startOffset = isSheetOpen.peek() === true ? 0 : maxOffset;
-            event.currentTarget.setPointerCapture(event.pointerId);
-            sheetDragRef.current = {
-                pointerId: event.pointerId,
-                startY: event.clientY,
-                startOffset,
-                maxOffset,
-                moved: false,
-            };
-            sheetDragOffsetPx.value = startOffset;
+
+            // CSS で決まる下端のセーフエリアも含め、畳んだ位置から全開までの距離を求める
+            const safeAreaPx = parseFloat(getComputedStyle(sheet).paddingBottom);
+            sheetTravelPx.current = Math.max(1, sheet.offsetHeight - SHEET_PEEK_PX - safeAreaPx);
+            dragHandlers.onPointerDown(event);
         },
-        onPointerMove: (event: React.PointerEvent<HTMLElement>) => {
-            const drag = sheetDragRef.current;
-            if (drag === null || drag.pointerId !== event.pointerId) {
-                return;
-            }
-            const dy = event.clientY - drag.startY;
-            if (Math.abs(dy) >= 6) {
-                drag.moved = true;
-            }
-            sheetDragOffsetPx.value = Math.max(0, Math.min(drag.maxOffset, drag.startOffset + dy));
-        },
-        onPointerUp: (event: React.PointerEvent<HTMLElement>) => {
-            const drag = sheetDragRef.current;
-            if (drag === null || drag.pointerId !== event.pointerId) {
-                return;
-            }
-            sheetDragRef.current = null;
-            const finalOffset = sheetDragOffsetPx.peek() ?? drag.startOffset;
-            sheetDragOffsetPx.value = null;
-            if (drag.moved === false) {
-                isSheetOpen.value = !isSheetOpen.peek();
-                return;
-            }
-            const dy = event.clientY - drag.startY;
-            if (Math.abs(dy) >= SHEET_SWIPE_THRESHOLD_PX) {
-                isSheetOpen.value = dy < 0;
-            } else {
-                isSheetOpen.value = finalOffset < drag.maxOffset * 0.5;
-            }
-        },
-        onPointerCancel: () => {
-            sheetDragRef.current = null;
-            sheetDragOffsetPx.value = null;
-        },
+        onClick: onSheetHandleClick,
     };
 
     const mobileContent = (
@@ -1793,13 +1758,11 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             >
                 <button
                     type="button"
-                    className={styles['form-sheet__handle']}
+                    className={[handleStyles['sheet-drag-handle'], handleStyles['sheet-drag-handle--enabled'], styles['form-sheet__handle']].join(' ')}
                     aria-label={isSheetOpen.value === true ? 'フォームを畳む' : 'フォームを引き出す'}
                     aria-expanded={isSheetOpen.value}
                     {...sheetDragHandlers}
-                >
-                    <span className={styles['form-sheet__grabber']} />
-                </button>
+                />
                 {/* 畳んだ状態: プロンプトの1行目と、モデル・見積もり・生成ボタンの1段 */}
                 <div
                     className={[

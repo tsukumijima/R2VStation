@@ -86,7 +86,10 @@ export function MaterialQuickModal({
     const sourceFolder = sourceFilePath === null || sourceSlashIndex < 0 ? '' : sourceFilePath.slice(0, sourceSlashIndex);
 
     return (
-        <AppModal isOpen={isOpen} onOpenChange={(open) => { if (open === false && isSubmitting.value === false) onClose(); }} size="lg" backdrop="blur">
+        <AppModal
+            isOpen={isOpen} isDismissable={isSubmitting.value === false} size="lg" backdrop="blur"
+            onOpenChange={(open) => { if (open === false && isSubmitting.value === false) onClose(); }}
+        >
             <ModalContent>
                 <ModalHeader className={styles['quick-mat__header']}>
                     <Icon icon="solar:magic-stick-3-linear" width={20} className="shrink-0" />
