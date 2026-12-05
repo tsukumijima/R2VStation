@@ -1,4 +1,4 @@
-import type { BrowserContext, Page } from 'patchright';
+import type { BrowserContext, Locator, Page } from 'patchright';
 import type { RunwayBrowser } from '~/.server/engines/runway';
 import type { HeadlessBrowser } from '~/.server/headless-browser';
 import type { Take } from '~/.server/schema';
@@ -25,6 +25,7 @@ export type RunwayJobRecord = {
 export interface HeadlessBrowserInternals {
     context?: BrowserContext | object;
     page?: Page | object;
+    resultPages: Map<'status' | 'download', Page | object>;
 }
 
 /** HeadlessBrowser の内部をテストから扱える型で返す。
@@ -40,6 +41,9 @@ export function headlessInternals(browser: HeadlessBrowser): HeadlessBrowserInte
  * 偽のページは使う操作だけを実装した部分的なオブジェクトなので、ページの型は any で受ける。
  */
 export interface RunwayBrowserInternals {
+    dismissPopover(page: Page, popover: Locator, trigger?: Locator): Promise<void>;
+    findUpload(page: Page, rows: Locator, candidate: Locator, signal: AbortSignal): Promise<boolean>;
+    requireGenerationMode(page: Page, mode: 'Unlimited' | 'Credits', shouldSelect: boolean): Promise<void>;
     applyVideoSettings(page: Page, model: string, hasAudio: boolean | undefined): Promise<void>;
     readPrompt(page: any): Promise<string>;
     writePrompt(page: any, prompt: string, labels: string[]): Promise<void>;

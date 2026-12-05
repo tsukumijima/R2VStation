@@ -42,8 +42,8 @@ function job(id: string): Take {
 describe('Runway Unlimited の同時実行', () => {
     // 出典: 追補の同時実行規則。配列は待ち行列の並び順で、選択する ID まで固定する
     it.each([
-        [[], ['u25a', 'u20a'], ['u25a', 'u20a']],
-        [[], ['u20a', 'u25a'], ['u25a', 'u20a']],
+        [[], ['u25a', 'u20a'], ['u25a']],
+        [[], ['u20a', 'u25a'], ['u25a']],
         [[], ['u25a', 'u25b'], ['u25a']],
         [[], ['u20a', 'u20b', 'u20c'], ['u20a', 'u20b']],
         [['u25a'], ['u20a', 'u25b'], ['u20a']],
@@ -53,9 +53,20 @@ describe('Runway Unlimited の同時実行', () => {
         [['u20a', 'u20b'], ['u25a', 'u20c'], []],
         [['u25a', 'u20a'], ['u20b'], []],
         [['u25a', 'u20a'], ['c25a', 'c25b', 'm20a'], ['c25a', 'c25b', 'm20a']],
-        [['c20a'], ['u25a', 'u20a'], ['u25a', 'u20a']],
+        [['c20a'], ['u25a', 'u20a'], ['u25a']],
     ])('生成中 %j・待ち %j から %j を選ぶ', (running, queued, expected) => {
         expect(selectNextTakes(queued.map(job), running.map(job)).map((take) => take.id)).toEqual(expected);
+    });
+
+    it('同じセッションの後続を飛ばし、別のセッションに空き枠を回す', () => {
+        const queued = ['u20a', 'u20b', 'u20c'].map(job);
+        expect(selectNextTakes(queued, [], (take) => take.id === 'u20c' ? 'second' : 'first')).toEqual([queued[0], queued[2]]);
+    });
+
+    it('受付不明の 2.5 は1枠を使う可能性があるため、残りの1枠だけを別の生成に使う', () => {
+        const active = { ...job('u25a'), status: 'submitting' as const, job: { error: { step: 'submit-unknown', message: 'Unknown' } } };
+        const queued = ['u20a', 'u20b'].map(job);
+        expect(selectNextTakes(queued, [active])).toEqual([queued[0]]);
     });
 
     it('Unlimited の Seedance 2.0 は 480p と 720p だけを選べ、存在しないモデルは拒否する', () => {

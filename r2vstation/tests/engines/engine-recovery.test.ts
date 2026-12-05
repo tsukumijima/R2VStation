@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, truncate, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { chromium, errors } from 'patchright';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -25,6 +26,7 @@ import { operationsInternals, runnerInternals } from '../helpers/internals';
 import { headlessInternals, runwayInternals, type RunwayJobRecord } from '../helpers/runway';
 import { createTempDirectory } from '../helpers/temp';
 
+import type { EngineAdapter } from '~/.server/engines/adapter';
 import type { EngineSettings } from '~/.server/engines/capabilities';
 import type { Composition, Reference, Take } from '~/.server/schema';
 
@@ -249,6 +251,157 @@ describe('Runway の自動操作', () => {
         expect(queued[1].status).toBe('queued');
     });
 
+    it.each([
+        ['runway-unlimited', undefined],
+        ['runway-credits', undefined],
+        ['runway-unlimited', 'references'],
+        ['runway-unlimited', 'capacity'],
+        ['runway-unlimited', 'popover'],
+        ['runway-credits', 'settings'],
+    ] as const)('%s で 2.5 の準備エラーが %s のとき、同じセッションの 2.0 も投入できる', async (engineID, failureStep) => {
+        const fixture = await createFixture(`runway-retry-${engineID}-${failureStep}`);
+        const now = new Date().toISOString();
+        const takes: Take[] = ['seedance-2.5', 'seedance-2.0'].map((model, index) => ({
+            id: randomUUID(), number: index + 1, version: 1, status: 'queued', origin: 'generated',
+            engine: { ...engine, engineId: engineID, model, resolution: '720p' },
+            approval: { via: 'ui', approvedAt: now, estimateJpy: 20 },
+            queueKey: String(index), ratings: { video: null, audio: null }, memo: '', createdAt: now,
+        }));
+        await fixture.operations.changeSession(fixture.project.id, fixture.session.id, (session) => { session.takes = takes; });
+        const readTakes = async () => (await fixture.operations.readSession(fixture.project.id, fixture.session.id)).session.takes;
+        const attempted: string[] = [];
+        const submit: EngineAdapter['submit'] = async (take, _references, _draftID, _signal, _project, startSubmission) => {
+            attempted.push(take.id);
+            if (failureStep && take.id === takes[0].id) throw new RunwayError(failureStep, 'Preparation stopped');
+            await startSubmission!();
+            return { engineJobId: take.id };
+        };
+        fixture.operations.adapters.unshift({
+            id: engineID, submit,
+            poll: async (_jobID, signal) => {
+                if (failureStep) return { status: 'failed', error: 'Mock generation ended' };
+                return delay(100, { status: 'running' as const, progress: 0.49 }, { signal });
+            },
+            download: async () => { throw new Error('Unexpected download'); },
+        });
+        const runner = new GenerationRunner(fixture.operations, fixture.data);
+        try {
+            await runnerInternals(runner).dispatch();
+            if (failureStep) {
+                await Promise.all(runnerInternals(runner).running.values());
+                expect((await readTakes())[0].status).toBe('queued');
+                expect(runnerInternals(runner).pollRetryAt.get(takes[0].id)).toBeGreaterThan(Date.now());
+            } else {
+                await vi.waitFor(async () => expect((await readTakes())[0].status).toBe('generating'));
+            }
+            expect(attempted).toEqual([takes[0].id]);
+
+            await runnerInternals(runner).dispatch();
+            if (failureStep) {
+                await Promise.all(runnerInternals(runner).running.values());
+                expect((await readTakes())[0].status).toBe('queued');
+            } else {
+                await vi.waitFor(async () => {
+                    const updated = await readTakes();
+                    expect(updated.map(({ status }) => status)).toEqual(['generating', 'generating']);
+                    expect(updated.map(({ job }) => job?.progress)).toEqual([0.49, 0.49]);
+                }, { timeout: 5000 });
+            }
+            expect(attempted).toEqual(takes.map(({ id }) => id));
+            expect((await readTakes())[1].job?.engineJobId).toBe(takes[1].id);
+        } finally {
+            await runner.close();
+        }
+    });
+
+    it('同じ入力の先行テイクが仮キーを持つ間だけ、次の投入を準備段階で待機させる', async () => {
+        const fixture = await createFixture('runway-provisional-receipt');
+        const now = new Date().toISOString();
+        const earlier: Take = {
+            id: randomUUID(), number: 1, version: 1, origin: 'generated', status: 'generating',
+            engine: { ...engine, engineId: 'runway-unlimited', model: 'seedance-2.0', resolution: '720p' },
+            sentPrompt: 'Sample prompt', ratings: { video: null, audio: null }, memo: '', createdAt: now,
+        };
+        const later: Take = { ...earlier, id: randomUUID(), number: 2, status: 'queued' };
+        await fixture.operations.changeSession(fixture.project.id, fixture.session.id, (session) => { session.takes = [earlier, later]; });
+        const jobs = path.join(fixture.data, 'runway/jobs');
+        await mkdir(jobs, { recursive: true });
+        const earlierJobPath = path.join(jobs, earlier.id + '.json');
+        const earlierJob = {
+            state: 'accepted', sessionUrl: 'https://example.test/?sessionId=sample', previousIndexes: [], resultGenerationKey: `client-${randomUUID()}`,
+        };
+        await writeFile(earlierJobPath, JSON.stringify(earlierJob));
+
+        const goto = vi.fn(async () => { throw new Error('Login reached'); });
+        const browser = new HeadlessBrowser(fixture.data);
+        headlessInternals(browser).context = {};
+        headlessInternals(browser).page = { isClosed: () => false, screenshot: async () => {}, goto };
+        const runway = new RunwayBrowser(fixture.config, fixture.data, browser, fixture.operations);
+        const project = { ...fixture.project, sessionID: fixture.session.id };
+        const signal = new AbortController().signal;
+        await expect(runway.submit(later, signal, project)).rejects.toMatchObject({ step: 'ready' });
+        expect(goto).not.toHaveBeenCalled();
+
+        await writeFile(earlierJobPath, JSON.stringify({ ...earlierJob, resultGenerationKey: randomUUID() }));
+        await expect(runway.submit(later, signal, project)).rejects.toMatchObject({ step: 'login', message: expect.stringContaining('Login reached') });
+        expect(goto).toHaveBeenCalledOnce();
+    });
+
+    it.each([false, true])('既存セッションの操作が有効になるまで待ち、別セッションへの遷移 (%s) を検出する', async (isRedirected) => {
+        const fixture = await createFixture(`runway-session-loading-${isRedirected}`);
+        const sessionURL = 'https://example.test/generate?sessionId=stored';
+        await fixture.operations.changeSession(fixture.project.id, fixture.session.id, (session) => { session.runway = { sessionUrl: sessionURL }; });
+        const chrome = await chromium.launch({ channel: 'chrome', headless: true });
+        try {
+            const context = await chrome.newContext({ serviceWorkers: 'block' });
+            const engineSettings = { ...engine, engineId: 'runway-unlimited', model: 'seedance-2.5', resolution: '720p' };
+            await context.route('**/*', (route) => {
+                const url = new URL(route.request().url());
+                // 本番のホームやセッションに接続せず、読み込み途中の DOM と有効化の順序を再現する
+                if (url.href === 'https://app.runwayml.com/') {
+                    return route.fulfill({ contentType: 'text/html', body: '<a href="https://example.test/generate">Home</a>' });
+                }
+                if (url.origin !== 'https://example.test' || url.pathname !== '/generate') return route.abort();
+                return route.fulfill({
+                    contentType: 'text/html',
+                    body: `
+                        <textarea aria-label="Prompt"></textarea>
+                        <ul aria-label="Breadcrumb"><li data-current><button>Untitled session</button></li></ul>
+                        <button aria-label="Session actions" aria-disabled="true">Actions</button>
+                        <script>
+                            document.querySelector('[data-current] button').onclick = () => {
+                                throw new Error('The loading title was edited');
+                            };
+                            setTimeout(() => {
+                                if (${isRedirected}) history.replaceState(null, '', '?sessionId=different');
+                                document.querySelector('[data-current] button').textContent = ${JSON.stringify(`${fixture.project.name} / ${fixture.session.name}`)};
+                                document.querySelector('[aria-label="Session actions"]').removeAttribute('aria-disabled');
+                            }, 900);
+                        </script>
+                    `,
+                });
+            });
+            const page = await context.newPage();
+            const browser = new HeadlessBrowser(fixture.data);
+            headlessInternals(browser).context = context;
+            headlessInternals(browser).page = page;
+            const runway = new RunwayBrowser(fixture.config, fixture.data, browser, fixture.operations);
+            const configureMode = vi.fn(async () => { throw new Error('Mode selection reached'); });
+            runwayInternals(runway).requireGenerationMode = configureMode;
+            const take = { id: randomUUID(), engine: engineSettings } as Take;
+            const submission = runway.submit(take, AbortSignal.timeout(15000), { ...fixture.project, sessionID: fixture.session.id });
+            if (isRedirected) {
+                await expect(submission).rejects.toMatchObject({ step: 'session', message: expect.stringContaining('セッションを開けません') });
+                expect(configureMode).not.toHaveBeenCalled();
+            } else {
+                await expect(submission).rejects.toMatchObject({ step: 'mode', message: expect.stringContaining('Mode selection reached') });
+                expect(configureMode).toHaveBeenCalledOnce();
+            }
+        } finally {
+            await chrome.close();
+        }
+    });
+
     // HTML だけ読み込めた別セッションへ移動し、結果行待ち・複数行一括貼付・履歴改行照合・MOV ダウンロード・枠待ちを実ブラウザで検証する
     it('結果行待ち・複数行プロンプトの一括貼付と履歴照合・MOV 取得・Unlimited 枠待ちを正しく扱う', async () => {
         const f = await createFixture('result-row-loading');
@@ -266,6 +419,8 @@ describe('Runway の自動操作', () => {
             const headless = new HeadlessBrowser(f.data);
             headlessInternals(headless).context = context;
             headlessInternals(headless).page = mockPage;
+            headlessInternals(headless).resultPages.set('status', mockPage);
+            headlessInternals(headless).resultPages.set('download', mockPage);
             const loading = new RunwayBrowser(f.config, f.data, headless);
             const loadingInternals = runwayInternals(loading);
             const recordedJob: RunwayJobRecord = { sessionUrl: 'https://example.test/?sessionId=recorded', state: 'accepted', previousIndexes: [], resultIndex: 0 };

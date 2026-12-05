@@ -55,8 +55,10 @@ describe('Runway の動画の出力形式', () => {
             and: () => ({ waitFor: waitFor(() => isAudioOff) }),
         };
         const settings = {
+            isVisible: async () => isSettingsOpen,
             waitFor: waitFor(() => isSettingsOpen),
             getByRole: (role: string, { name }: { name?: string }) => {
+                if (role === 'button' && name === 'Dismiss') return { last: () => ({ evaluateAll: async () => false }) };
                 if (role === 'button' && name === 'Output format') return format;
                 if (role === 'radio') return audio;
                 throw new Error(`Unexpected settings locator: ${role} ${name}`);

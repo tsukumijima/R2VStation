@@ -54,6 +54,8 @@ beforeAll(async () => {
     expect(headless.profileDirectory).toBe(path.join(directory, 'headless-chrome-profile'));
     headlessInternals(headless).context = context;
     headlessInternals(headless).page = page;
+    headlessInternals(headless).resultPages.set('status', page);
+    headlessInternals(headless).resultPages.set('download', page);
     runway = new RunwayBrowser(configSchema.parse({ projectsRoot: directory }), directory, headless);
     const internals = runwayInternals(runway);
     // 生成直前までの準備は実 Runway で別途検証し、ここでは受付と結果の行の対応を検証する
@@ -218,11 +220,40 @@ describe('Runway の画像の受付と結果の照合', () => {
             state: 'attempted', sessionUrl: page.url(), previousIndexes: [], previousGenerationKeys: [], expectedModel: recoveryModel,
             inputPrompt: recoveryPrompt, outputKind: 'image', imageCount: 1,
         }));
-        expect(await runway.recoverSubmission(recoveryTakeID, signal)).toBeUndefined();
-        const adapter = new RunwayAdapter('runway-credits', runway);
-        expect((await adapter.poll(recoveryTakeID + ':' + matchedAssetID, signal)).status).toBe('succeeded');
+        // 更新しても照合候補が同じ履歴を返し、指定された ID でのみ回収できる
+        const historyURL = page.url();
+        const history = await page.content();
+        await page.route(historyURL, (route) => route.fulfill({ contentType: 'text/html', body: history }));
+        try {
+            expect(await runway.recoverSubmission(recoveryTakeID, signal)).toBeUndefined();
+            const adapter = new RunwayAdapter('runway-credits', runway);
+            expect((await adapter.poll(recoveryTakeID + ':' + matchedAssetID, signal)).status).toBe('succeeded');
+        } finally {
+            await page.unroute(historyURL);
+        }
         const recovered = await readJob(recoveryTakeID);
         expect(recovered.resultGenerationKey).toBe(matchedGenerationID);
         expect(recovered.resultAssetIDs).toEqual([matchedAssetID]);
+    });
+
+    it.each(['runway-unlimited', 'runway-credits'] as const)('%s の Column view で、対象の行の進捗と待ち状態を表示から読む', async (engineID) => {
+        const takeID = randomUUID();
+        const generationID = randomUUID();
+        await page.setContent('<textarea aria-label="Prompt"></textarea><div role="radiogroup" aria-label="Layout"><input type="radio" aria-label="Column view" checked></div>');
+        await page.evaluate((id) => {
+            const row = document.createElement('section');
+            row.dataset.generationKey = id;
+            row.innerHTML = '<header>Unrelated 80%</header><div data-progress>49%</div><div>Generating</div>';
+            document.body.append(row);
+        }, generationID);
+        await writeFile(path.join(directory, 'runway/jobs', takeID + '.json'), JSON.stringify({
+            state: 'accepted', sessionUrl: page.url(), previousIndexes: [], resultGenerationKey: generationID, outputKind: 'video',
+        }));
+        const adapter = new RunwayAdapter(engineID, runway);
+        expect(await adapter.poll(takeID, signal)).toEqual({ status: 'running', progress: 0.49 });
+
+        const output = page.locator(`[data-generation-key="${generationID}"] [data-progress]`);
+        await output.evaluate((node) => { node.textContent = 'Queued'; });
+        expect(await adapter.poll(takeID, signal)).toEqual({ status: 'queued' });
     });
 });

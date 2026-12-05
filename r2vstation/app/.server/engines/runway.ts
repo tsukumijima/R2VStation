@@ -1,8 +1,9 @@
 import { constants } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
-import { errors, type Locator, type Page } from 'patchright';
+import { errors, type Download, type Locator, type Page } from 'patchright';
 import { z } from 'zod';
 
 import { TransientPollError } from '~/.server/engines/adapter';
@@ -22,7 +23,7 @@ const stepNames: Record<string, string> = {
     browser: 'ブラウザの起動', login: 'ログインの確認', session: 'セッションの準備', model: 'モデルの選択',
     mode: '生成モードの選択', settings: '設定の指定', references: '参照の追加', prompt: 'プロンプトの入力',
     ready: '投入前の確認', submit: '投入', reconcile: '受付結果の照合', poll: '完了の確認', download: 'ダウンロード',
-    capacity: '生成枠の確認',
+    capacity: '生成枠の確認', popover: '開いているパネルを閉じる操作',
 };
 const assetSchema = z.object({
     identity: identitySchema, name: z.string(), assetID: z.string().uuid().optional(), folderUrl: z.string().url().optional(),
@@ -47,6 +48,7 @@ const jobSchema = z.object({
 });
 type RunwayJob = z.infer<typeof jobSchema>;
 type SetStep = (step: string) => void;
+type ColumnResultWait = { signal?: AbortSignal; timeoutMs?: number; canAcceptProvisionalKey?: boolean };
 
 /** Runway で失敗した工程と、スクリーンショットの保存先を保持するエラー。 */
 export class RunwayError extends Error {
@@ -76,12 +78,13 @@ export class RunwayBrowser {
         this.directory = path.join(dataDirectory, 'runway');
     }
 
-    /** 共有ブラウザの画面操作を1本ずつ行い、失敗した工程とスクリーンショットを記録する。
+    /** 共有ブラウザで画面操作を行い、失敗した工程とスクリーンショットを記録する。
      * @param signal サーバー終了時の中断通知
      * @param operation 画面を使う処理
+     * @param pageRole 操作に使うタブ
      * @returns 操作の結果
      */
-    private async operate<T>(signal: AbortSignal, operation: (page: Page, setStep: SetStep) => Promise<T>): Promise<T> {
+    private async operate<T>(signal: AbortSignal, operation: (page: Page, setStep: SetStep) => Promise<T>, pageRole?: 'status' | 'download'): Promise<T> {
         let step = 'browser';
         let hasStarted = false;
         try {
@@ -90,6 +93,8 @@ export class RunwayBrowser {
                 try {
                     return await operation(page, (value) => { step = value; signal.throwIfAborted(); });
                 } catch (error) {
+                    // パネルが閉じるまでに時間がかかった場合も、失敗した画面と工程名を記録する
+                    if (error instanceof RunwayError && error.step === 'popover') step = error.step;
                     // 生成枠の待機は正常な状態なので、エラー画像を作らず待ち行列へ返す
                     if (step === 'capacity') throw new RunwayError(step, error instanceof Error ? error.message : String(error), undefined, false, error);
                     // DOM の変更やログイン切れを、失敗した工程と実画面で追えるようにする (次の操作がページを使う前に撮る)
@@ -111,7 +116,7 @@ export class RunwayBrowser {
                     if (step === 'download') throw new TransientPollError(`Runway から取得できませんでした。${message}`, { cause: error });
                     throw new RunwayError(step, `Runway の${stepNames[step] ?? step}で失敗しました。${message}`, saved, isUnknown, error);
                 }
-            });
+            }, pageRole);
         } catch (error) {
             // 中断と終了の通知はそのまま返し、Chrome を起動できなかった場合だけ工程名を付ける
             if (hasStarted || signal.aborted || this.browser.isClosed) throw error;
@@ -126,7 +131,7 @@ export class RunwayBrowser {
     private async requireSignedIn(page: Page, ready: Locator): Promise<void> {
         const login = page.getByRole('link', { name: 'Login', exact: true })
             .or(page.getByRole('button', { name: /^(Log ?in|Sign in|Continue with Google)$/i })).filter({ visible: true });
-        const message = 'タスクバーから R2VStation が開いた Chrome ウィンドウを表示し、Runway にログインしてから、もう一度お試しください。';
+        const message = 'タスクバーから R2VStation が開いた Chrome ウィンドウを表示し、Runway のタブでログインしてから、もう一度お試しください。';
         // ログイン専用ページに転送された場合は、生成画面の要素を待たずに案内する
         if (/\/(?:auth|login|sign[-_]?in)(?:\/|$)/i.test(new URL(page.url()).pathname)) throw new Error(message);
         await ready.or(login).first().waitFor({ timeout: 30000 });
@@ -141,21 +146,67 @@ export class RunwayBrowser {
         await this.requireSignedIn(page, page.getByRole('textbox', { name: /^(Prompt|Text Prompt Input)$/ }));
     }
 
-    /** ポップオーバーやダイアログを Escape で閉じ、閉じない場合は枠外のクリックで確実に閉じる。
+    /** 開いているポップオーバーを閉じ、次の操作に進める状態を確認する。
      * @param page 操作するページ
      * @param popover 閉じる対象の要素
+     * @param trigger 開閉を切り替えるボタン (枠外クリックで閉じない場合に使う)
      */
-    private async dismissPopover(page: Page, popover: Locator): Promise<void> {
+    private async dismissPopover(page: Page, popover: Locator, trigger?: Locator): Promise<void> {
+        /** 閉じる操作が画面に反映されるまで待つ。
+         * @param timeout 反映を待つ時間 (ミリ秒)
+         * @returns パネルが閉じていれば true
+         */
+        async function waitForClosed(timeout: number): Promise<boolean> {
+            try {
+                await popover.waitFor({ state: 'hidden', timeout });
+                return true;
+            } catch (error) {
+                if (!(error instanceof errors.TimeoutError)) throw error;
+                // 時間切れの判定と同時にパネルが閉じた場合も成功として扱う
+                return !await popover.isVisible();
+            }
+        }
+
+        if (!await popover.isVisible()) return;
+        // React Aria の Dismiss ボタンはスクリーンリーダー用で、画面の座標に依存せず閉じられる
+        const dismiss = popover.getByRole('button', { name: 'Dismiss', exact: true, includeHidden: true }).last();
+        const hasDismissed = await dismiss.evaluateAll((buttons) => {
+            const button = buttons[0] as HTMLButtonElement | undefined;
+            button?.click();
+            return button !== undefined;
+        });
+        // React の状態更新や閉じるアニメーションが終わるまで待ってから、次の操作を試す
+        if (hasDismissed && await waitForClosed(2500)) return;
         if (!await popover.isVisible()) return;
         await page.keyboard.press('Escape');
-        try {
-            await popover.waitFor({ state: 'hidden', timeout: 1500 });
-        } catch (error) {
-            if (!(error instanceof errors.TimeoutError)) throw error;
-            // 最小化ウィンドウ等で Escape が届かない React Aria のポップオーバーは、枠外のクリックで閉じる
-            if (await popover.isVisible()) await page.mouse.click(1, 1);
-            await popover.waitFor({ state: 'hidden' });
+        if (await waitForClosed(2500)) return;
+        // 実際にクリックが届く枠外の要素を選び、リンクや生成ボタンを押さずに外側の操作を通知する
+        const outside = await popover.evaluateAll(([panel]) => {
+            if (!panel) return undefined;
+            const bounds = panel.getBoundingClientRect();
+            for (const y of [innerHeight / 2, innerHeight / 4, innerHeight * 3 / 4]) {
+                for (const x of [innerWidth / 2, innerWidth / 4, innerWidth * 3 / 4]) {
+                    if (x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom) continue;
+                    const target = document.elementFromPoint(x, y);
+                    if (target && !target.closest('a,button,input,select,textarea,label,video,[contenteditable],[role="button"],[role="link"],[role="menuitem"],[data-react-aria-top-layer]')) {
+                        return { x, y };
+                    }
+                }
+            }
+            return undefined;
+        });
+        if (outside && await popover.isVisible()) {
+            await page.mouse.click(outside.x, outside.y);
+            if (await waitForClosed(2500)) return;
         }
+        // 明示的に展開中のボタンは、枠外クリックを受け付けない場合も開閉の操作を行える
+        if (trigger && await popover.isVisible()) {
+            await trigger.evaluateAll(([button]) => {
+                if (button?.getAttribute('aria-expanded') === 'true') (button as HTMLButtonElement).click();
+            });
+        }
+        if (await waitForClosed(5000)) return;
+        throw new RunwayError('popover', 'Runway で開いたパネルが閉じません。画面でパネルを確認してください。');
     }
 
     /** 画面に表示されたクレジットまたは Unlimited の切替を開き、指定したモードを確認する。
@@ -171,7 +222,7 @@ export class RunwayBrowser {
         // メニューの名前は残高に応じて変わるため、ラジオボタンで選択状態を照合する
         if (shouldSelect && !await target.isChecked()) await target.click();
         await target.and(dialog.getByRole('radio', { checked: true })).waitFor();
-        await this.dismissPopover(page, dialog);
+        await this.dismissPopover(page, dialog, control);
     }
 
     /** Assets の現在のフォルダ内で、指定した名前の子フォルダを開くか作成する。
@@ -308,7 +359,7 @@ export class RunwayBrowser {
             asset!.name = await rename.getByRole('textbox').inputValue();
             await rename.getByRole('button', { name: 'Cancel', exact: true }).click();
             const options = page.getByRole('dialog', { name: 'Asset options', exact: true });
-            if (await options.isVisible()) await options.press('Escape');
+            await this.dismissPopover(page, options);
             delete asset!.previousAssetIDs;
             await serialize(cachePath, () => writeJSON(cachePath, assetsSchema, cache));
             await page.getByRole('button', { name: 'Close lightbox', exact: true }).click();
@@ -362,7 +413,7 @@ export class RunwayBrowser {
             await page.getByRole('button', { name: `Remove ${label}`, exact: true }).waitFor({ timeout: 120000 });
             references.push({ label: `@${label}`, assetID });
         }
-        await this.dismissPopover(page, panel);
+        await this.dismissPopover(page, panel, add);
         return references;
     }
 
@@ -386,29 +437,58 @@ export class RunwayBrowser {
             if (!scrollArea.asElement()) return false;
             // 直前の素材を探した位置より上にも目的の行があり得るため、先頭から調べる
             let shouldReset = true;
-            for (;;) {
+            const deadline = Date.now() + 120000;
+            while (Date.now() < deadline) {
                 signal.throwIfAborted();
-                const bottomHeight = await scrollArea.evaluate(async (element, reset) => {
-                    if (!element) return 0;
+                const position = await scrollArea.evaluate((element, reset) => {
+                    if (!element?.isConnected) throw new Error('Runway のアップロード一覧が閉じました。');
+                    const keys = Array.from(element.querySelectorAll('[role="row"],tr'), (row) => row.getAttribute('data-key') ?? row.textContent);
                     const previous = element.scrollTop;
-                    element.scrollTop = reset ? 0 : previous + Math.max(1, Math.floor(element.clientHeight * 0.75));
-                    // スクロールイベントを受けて行が再描画されてから、新しい表示範囲を調べる
-                    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-                    return !reset && element.scrollTop === previous ? element.scrollHeight : 0;
+                    element.scrollTop = reset ? 0 : previous + Math.max(1, Math.floor(element.clientHeight / 2));
+                    return { hasMoved: element.scrollTop !== previous, height: element.scrollHeight, keys };
                 }, shouldReset);
-                shouldReset = false;
+                // スクロール後に行の入れ替わりを確認し、描画が遅い場合も同じ位置で待つ
+                if (position.hasMoved) {
+                    const rendered = await page.waitForFunction(({ element, previousKeys }) => {
+                        if (!element?.isConnected) throw new Error('Runway のアップロード一覧が閉じました。');
+                        const mounted = Array.from(element.querySelectorAll('[role="row"],tr'));
+                        if (mounted.length === 0) return false;
+                        const keys = mounted.map((row) => row.getAttribute('data-key') ?? row.textContent);
+                        if (JSON.stringify(keys) !== JSON.stringify(previousKeys)) return true;
+                        // 仮想リストが全列の表示範囲を用意済みなら、行の入れ替わりを伴わない移動も確認できる
+                        const viewportTop = element.getBoundingClientRect().top + element.clientTop;
+                        const viewportBottom = viewportTop + element.clientHeight;
+                        const columns = new Map<number, { top: number; bottom: number }>();
+                        for (const row of mounted) {
+                            const bounds = row.getBoundingClientRect();
+                            if (bounds.height === 0) continue;
+                            const column = columns.get(bounds.left);
+                            columns.set(bounds.left, {
+                                top: Math.min(column?.top ?? bounds.top, bounds.top),
+                                bottom: Math.max(column?.bottom ?? bounds.bottom, bounds.bottom),
+                            });
+                        }
+                        return columns.size > 0 && Array.from(columns.values()).every(({ top, bottom }) => top <= viewportTop && bottom >= viewportBottom);
+                    }, { element: scrollArea, previousKeys: position.keys }, { polling: 100, timeout: 5000 });
+                    await rendered.dispose();
+                }
                 if (await candidate.count() > 0) return true;
-                if (bottomHeight === 0) continue;
+                // 先頭を確認してから、次の範囲の探索または末尾での追加読み込みへ進む
+                if (shouldReset || position.hasMoved) {
+                    shouldReset = false;
+                    continue;
+                }
                 // 末尾に着いたときは、後続ページの読み込みで一覧の高さが伸びるのを待つ
                 try {
                     const expanded = await page.waitForFunction(({ element, height }) => element !== null && element.scrollHeight > height,
-                        { element: scrollArea, height: bottomHeight }, { timeout: 3000 });
+                        { element: scrollArea, height: position.height }, { polling: 100, timeout: 3000 });
                     await expanded.dispose();
                 } catch (error) {
                     if (!(error instanceof errors.TimeoutError)) throw error;
                     return await candidate.count() > 0;
                 }
             }
+            throw new Error('Runway のアップロード一覧を確認するのに時間がかかっています。');
         } finally {
             await scrollArea.dispose();
         }
@@ -436,6 +516,15 @@ export class RunwayBrowser {
         if (!project || !this.operations) throw new Error('Runway に渡す作品とセッションの情報がありません。');
         const { session } = await this.operations.readSession(project.id, project.sessionID);
         if (session.runway?.pendingTakeID && session.runway.pendingTakeID !== take.id) throw new Error('このセッションには受付結果を確認中の投入があります。Runway の履歴を照合してから再開してください。');
+        // 同じモデルとプロンプトを続けて投入する場合は、前のテイクの生成 ID を確定してから新しい行を照合する
+        for (const previous of session.takes.filter((item) => item.id !== take.id && item.status === 'generating' &&
+            item.engine?.engineId.startsWith('runway-') && item.engine.model === engine.model && (item.sentPrompt ?? '') === (take.sentPrompt ?? ''))) {
+            const previousJob = await this.readJob(previous.id);
+            if (previousJob?.resultGenerationKey?.startsWith('client-')) {
+                setStep('ready');
+                throw new Error('同じプロンプトで先に投入した生成を Runway の履歴で確認中です。確認後に投入を再試行します。');
+            }
+        }
         setStep('login');
         await page.goto('https://app.runwayml.com/', { waitUntil: 'domcontentloaded' });
         const home = page.getByRole('link', { name: 'Home', exact: true });
@@ -458,12 +547,17 @@ export class RunwayBrowser {
         const title = page.getByRole('list', { name: 'Breadcrumb', exact: true }).locator('[data-current]');
         // 保存したセッションが削除されていたら、空の画面から別のセッションを作らず確認を求める
         if (sessionUrl) {
-            const expectedID = new URL(sessionUrl).searchParams.get('sessionId');
-            // 入力欄はセッションの情報より先に現れるため、タイトルの読み込みも待つ
-            await title.getByRole('button').waitFor();
-            if (!expectedID || new URL(page.url()).searchParams.get('sessionId') !== expectedID || await page.getByRole('button', { name: 'Session actions', exact: true }).isDisabled()) {
-                throw new Error('対応する Runway のセッションを開けません。Runway 側で削除されていないか確認してください。');
+            const expectedID = editorURL.searchParams.get('sessionId');
+            const message = '対応する Runway のセッションを開けません。Runway 側で削除されていないか確認してください。';
+            // 入力欄や仮のタイトルは先に表示されるため、セッションの操作が有効になってから対応を確認する
+            try {
+                await page.getByRole('button', { name: 'Session actions', exact: true, disabled: false }).waitFor({ timeout: 15000 });
+            } catch (error) {
+                if (!(error instanceof errors.TimeoutError)) throw error;
+                throw new Error(message, { cause: error });
             }
+            const current = new URL(page.url());
+            if (!expectedID || current.origin !== editorURL.origin || current.searchParams.get('sessionId') !== expectedID) throw new Error(message);
         }
         // 新規セッションは名前の確定で保存され、入力欄が作り直されるため、設定と参照は保存後に入れる
         const sessionName = `${project.name} / ${session.name}`;
@@ -497,18 +591,20 @@ export class RunwayBrowser {
         }
         // プロファイルに残った Draft の選択も解除し、通常の生成に揃える
         if (engine.model === 'seedance-2.5') {
-            await page.getByRole('button', { name: 'Generation quality', exact: true }).click();
+            const control = page.getByRole('button', { name: 'Generation quality', exact: true });
+            await control.click();
             const quality = page.getByRole('dialog', { name: 'Generation quality', exact: true });
             const full = quality.getByRole('menuitemradio', { name: /^Full quality/ });
             if (await full.getAttribute('aria-checked') !== 'true') await full.click();
-            await this.dismissPopover(page, quality);
+            await this.dismissPopover(page, quality, control);
         }
         setStep('settings');
         if (isImage) {
             await page.getByRole('button', { name: /^Number of images:/ }).click();
             await page.getByRole('menuitemradio', { name: String(engine.imageCount ?? 1), exact: true }).click();
             if (engine.model.startsWith('gpt-')) {
-                await page.getByRole('button', { name: 'More settings', exact: true }).click();
+                const moreSettings = page.getByRole('button', { name: 'More settings', exact: true });
+                await moreSettings.click();
                 const settings = page.getByRole('dialog', { name: 'Generation settings', exact: true });
                 const control = settings.getByRole('button', { name: 'Quality', exact: true });
                 await control.click();
@@ -517,10 +613,11 @@ export class RunwayBrowser {
                 await options.getByRole('option', { name: quality, exact: true }).click();
                 await options.waitFor({ state: 'hidden' });
                 if ((await control.innerText()).trim() !== quality) throw new Error('Runway の画像品質が指定値と一致しません。');
-                await this.dismissPopover(page, settings);
+                await this.dismissPopover(page, settings, moreSettings);
             }
         } else {
-            await page.getByRole('button', { name: /^Duration:/ }).click();
+            const control = page.getByRole('button', { name: /^Duration:/ });
+            await control.click();
             const dialog = page.getByRole('dialog', { name: 'Duration', exact: true });
             const manual = dialog.getByRole('radio', { name: 'Manual', exact: true });
             if (await manual.isVisible() && !await manual.isChecked()) await manual.click();
@@ -529,7 +626,7 @@ export class RunwayBrowser {
             const increment = engine.duration > current ? 'ArrowRight' : 'ArrowLeft';
             // 入力欄のスライダーを1秒ずつ動かし、Runway が受け付けた値を後で表示と照合する
             for (let offset = 0; offset < Math.abs(engine.duration - current); offset++) await duration.press(increment);
-            await this.dismissPopover(page, dialog);
+            await this.dismissPopover(page, dialog, control);
         }
         setStep('references');
         // 前のテイクの参照を外し、同じ画面でも今回の参照だけを指定した順番で追加する
@@ -538,12 +635,13 @@ export class RunwayBrowser {
             const count = await remove.count();
             await remove.first().click();
             await page.waitForFunction((previousCount) => Array.from(document.querySelectorAll('button[aria-label]'))
-                .filter((button) => /^Remove (Image|Video|Audio) \d+$/.test(button.getAttribute('aria-label') ?? '')).length < previousCount, count);
+                .filter((button) => /^Remove (Image|Video|Audio) \d+$/.test(button.getAttribute('aria-label') ?? '')).length < previousCount, count, { polling: 100 });
         }
         const inputReferences = await this.addReferences(page, take, signal);
         setStep('settings');
         // 参照を追加すると縦横比や音声が自動で変わるため、参照が揃った後に指定値を適用する
-        await page.getByRole('button', { name: 'Aspect ratio and resolution', exact: true }).click();
+        const sizeControl = page.getByRole('button', { name: 'Aspect ratio and resolution', exact: true });
+        await sizeControl.click();
         const size = page.getByRole('dialog', { name: 'Aspect ratio and resolution', exact: true });
         const aspectRatio = size.getByRole('radiogroup', { name: 'Aspect ratio', exact: true });
         await aspectRatio.getByRole('radio', { name: engine.ratio, exact: true }).click();
@@ -555,7 +653,7 @@ export class RunwayBrowser {
             await resolution.getByRole('radio', { name: engine.resolution, exact: true, checked: true }).waitFor();
         }
         await aspectRatio.getByRole('radio', { name: engine.ratio, exact: true, checked: true }).waitFor();
-        await this.dismissPopover(page, size);
+        await this.dismissPopover(page, size, sizeControl);
         // 参照が揃った状態で、動画の音声と出力形式を確定する
         if (!isImage) await this.applyVideoSettings(page, engine.model, ability.supportsAudio ? !!engine.generateAudio : undefined);
         setStep('prompt');
@@ -626,7 +724,7 @@ export class RunwayBrowser {
                 }
             }
         }
-        await this.dismissPopover(page, settings);
+        await this.dismissPopover(page, settings, moreSettings);
     }
 
     /** 承認済みのテイクを一度だけ投入する。受付不明時も再クリックしない。
@@ -639,10 +737,11 @@ export class RunwayBrowser {
         return this.operate(signal, async (page, setStep) => {
             const existing = await this.readJob(take.id);
             // サーバー再起動後や同じテイクの再呼び出しでは、履歴の照合だけを行う
+            if (existing?.state === 'accepted') return { engineJobId: take.id };
             if (existing && existing.state !== 'prepared') {
                 setStep('reconcile');
                 try {
-                    const result = await this.resultOnPage(page, existing);
+                    const result = await this.findRecordedResult(page, existing, signal);
                     if (!result) throw new Error('受付結果が画面に表示されませんでした。');
                     return await this.acceptResult(take.id, existing, result);
                 } catch (error) {
@@ -691,13 +790,15 @@ export class RunwayBrowser {
                 // 既存の行が表示済みでも、新しい結果が増えるまで受付済みと扱わない
                 if (job.previousGenerationKeys) {
                     await this.requireColumnView(page);
-                    await page.waitForFunction((previous) => Array.from(document.querySelectorAll('section[data-generation-key]'))
-                        .some((row) => !previous.includes(row.getAttribute('data-generation-key')!)), job.previousGenerationKeys, { timeout: 60000 });
+                    const appeared = await page.waitForFunction((previous) => Array.from(document.querySelectorAll('section[data-generation-key]'))
+                        .some((row) => !previous.includes(row.getAttribute('data-generation-key')!)), job.previousGenerationKeys, { polling: 100, timeout: 60000 });
+                    await appeared.dispose();
                 } else {
                     await this.requireFeedView(page);
                     await page.locator(`[data-item-index="${lastIndex + 1}"]`).first().waitFor({ timeout: 60000 });
                 }
-                const result = await this.resultOnPage(page, job);
+                // 投入タブで見えた新しい仮キーは、本キーへの差し替えを待ってから受付として記録する
+                const result = await this.resultOnPage(page, job, { signal, timeoutMs: 5000, canAcceptProvisionalKey: true });
                 if (!result) throw new Error('受付結果が画面に表示されませんでした。');
                 return await this.acceptResult(take.id, job, result);
             } catch (error) {
@@ -828,14 +929,25 @@ export class RunwayBrowser {
         // サムネイル一覧がない画面では、結果一覧から最後の行番号を読む
         if (await list.count() === 0) list = page.getByTestId('virtuoso-scroller').filter({ has: page.locator('[data-output-mode]') });
         if (await list.count() === 0) return -1;
-        // 仮想化された一覧はスクロール後に描き直されるため、描画を待ってから番号を読む
-        await list.evaluate(async (node) => {
-            node.scrollTop = node.scrollHeight;
-            await new Promise(requestAnimationFrame);
-            await new Promise(requestAnimationFrame);
-        });
-        const indexes = await list.locator('[data-item-index]').evaluateAll((nodes) => nodes.map((node) => Number(node.getAttribute('data-item-index'))));
-        return Math.max(-1, ...indexes);
+        // 仮想リストの末尾の余白がなくなるまで待ち、スクロール前の行を最新の結果として記録することを防ぐ
+        const scroller = await list.elementHandle();
+        try {
+            const result = await page.waitForFunction((node) => {
+                if (!node.isConnected) return false;
+                if (node.scrollHeight - node.clientHeight - node.scrollTop > 1) {
+                    node.scrollTop = node.scrollHeight;
+                    return false;
+                }
+                const items = node.querySelector<HTMLElement>('[data-testid="virtuoso-item-list"]');
+                if (items && Number.parseFloat(getComputedStyle(items).paddingBottom) > 1) return false;
+                const indexes = Array.from(node.querySelectorAll('[data-item-index]'), (item) => Number(item.getAttribute('data-item-index')));
+                return { index: Math.max(-1, ...indexes) };
+            }, scroller, { polling: 100, timeout: 15000 });
+            try { return (await result.jsonValue() as { index: number }).index; }
+            finally { await result.dispose(); }
+        } finally {
+            await scroller.dispose();
+        }
     }
 
     /** テイクと結果の対応を保存してから、同じセッションの次の投入を許可する。
@@ -859,13 +971,15 @@ export class RunwayBrowser {
     /** 記録したセッションと行だけを探し、古い結果を今回の結果として扱わない。
      * @param page 操作するページ
      * @param job 投入直前に残した記録
+     * @param wait Column view の履歴の反映を待つ条件
      * @returns 今回の結果の行 (未確認なら undefined)
      */
-    private async resultOnPage(page: Page, job: RunwayJob): Promise<Locator | undefined> {
+    private async resultOnPage(page: Page, job: RunwayJob, wait?: ColumnResultWait): Promise<Locator | undefined> {
         const sessionURL = new URL(job.sessionUrl);
         if (sessionURL.hostname === 'app.runwayml.com') sessionURL.searchParams.set('mode', 'tools');
         const current = new URL(page.url());
-        if (current.pathname !== sessionURL.pathname || current.searchParams.get('sessionId') !== sessionURL.searchParams.get('sessionId') || current.searchParams.get('mode') !== sessionURL.searchParams.get('mode')) {
+        if (current.origin !== sessionURL.origin || current.pathname !== sessionURL.pathname ||
+            ['sessionId', 'mode', 'tool'].some((parameter) => current.searchParams.get(parameter) !== sessionURL.searchParams.get(parameter))) {
             await page.goto(sessionURL.href, { waitUntil: 'domcontentloaded' });
             await this.requireEditor(page);
         }
@@ -873,7 +987,7 @@ export class RunwayBrowser {
         const feed = page.getByRole('button', { name: 'Feed view', exact: true });
         await column.or(feed).first().waitFor();
         if (await column.isVisible()) {
-            return this.columnResultOnPage(page, job);
+            return this.columnResultOnPage(page, job, wait);
         }
         if (job.recoveryId) throw new Error('Runway で Column view を開き、同じセッションの生成 ID またはアセット ID を指定してください。');
         await this.requireFeedView(page);
@@ -934,44 +1048,79 @@ export class RunwayBrowser {
         return result;
     }
 
+    /** 確認用のタブで結果が見えないときは、別タブからの新しい投入を読み込んで再確認する。
+     * @param page 操作するページ
+     * @param job 照合する生成の記録
+     * @param signal 終了通知
+     * @returns 照合できた結果
+     */
+    private async findRecordedResult(page: Page, job: RunwayJob, signal: AbortSignal): Promise<Locator | undefined> {
+        const wait = { signal, timeoutMs: 4000 };
+        try {
+            const result = await this.resultOnPage(page, job, wait);
+            if (result) return result;
+        } catch (error) {
+            // そのタブの履歴にまだ行がない場合も、再読み込みして最新のセッションを開く
+            if (!(error instanceof errors.TimeoutError) || !error.message.startsWith('locator.waitFor:')) throw error;
+        }
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await this.requireEditor(page);
+        return this.resultOnPage(page, job, wait);
+    }
+
     /** 生成 ID を使って履歴を照合し、旧記録はモデルとプロンプトが一致する1件に限って再開する。
      * @param page 操作するページ
      * @param job 投入直前に残した記録
+     * @param wait 履歴の反映を待つ時間と仮キーを受付に使えるかどうか
      * @returns 一意に照合できた結果
      */
-    private async columnResultOnPage(page: Page, job: RunwayJob): Promise<Locator | undefined> {
+    private async columnResultOnPage(page: Page, job: RunwayJob, wait: ColumnResultWait = {}): Promise<Locator | undefined> {
         await this.requireColumnView(page);
         const rows = page.locator('section[data-generation-key]');
-        await rows.first().waitFor();
-        const candidates = await rows.evaluateAll((nodes) => nodes.map((row) => ({
-            key: row.getAttribute('data-generation-key')!,
-            assets: [...row.querySelectorAll('[data-asset-id]')].map((asset) => asset.getAttribute('data-asset-id')),
-            model: row.querySelector('header span[aria-label]')?.getAttribute('aria-label'),
-            prompt: row.querySelector('header span[title]')?.getAttribute('title') ?? '',
-        })));
-        // 受付済みの ID を優先し、未確定または仮キーから本キーへ切り替わったときは増分と入力内容から照合する
-        let matching = candidates;
-        if (job.resultGenerationKey) {
-            const byKey = matching.filter((row) => row.key === job.resultGenerationKey);
-            if (byKey.length > 0) matching = byKey;
-            else if (job.previousGenerationKeys && job.inputPrompt !== undefined && job.expectedModel) {
-                matching = matching.filter((row) => !job.previousGenerationKeys!.includes(row.key)
-                    && this.matchesRecordedPrompt(row.prompt, job.inputPrompt!)
-                    && row.model === job.expectedModel);
-            } else {
-                matching = [];
+        const deadline = Date.now() + (wait.timeoutMs ?? 0);
+        const recordedKey = job.resultGenerationKey;
+        const hasConfirmedKey = recordedKey !== undefined && !recordedKey.startsWith('client-');
+        const previousKeys = new Set(job.previousGenerationKeys);
+        for (;;) {
+            wait.signal?.throwIfAborted();
+            const candidates = await rows.evaluateAll((nodes) => nodes.map((row) => ({
+                key: row.getAttribute('data-generation-key')!,
+                assets: [...row.querySelectorAll('[data-asset-id]')].map((asset) => asset.getAttribute('data-asset-id')),
+                model: row.querySelector('header span[aria-label]')?.getAttribute('aria-label'),
+                prompt: row.querySelector('header span[title]')?.getAttribute('title'),
+            })));
+            const matching = candidates.filter((row) => {
+                // 確定した ID を持つテイクは、同じ入力の別の生成が表示されても元の ID で追跡する
+                if (hasConfirmedKey) return row.key === recordedKey;
+                if (job.recoveryId) return row.key === job.recoveryId || row.assets.includes(job.recoveryId);
+                if (previousKeys.has(row.key) || (row.key.startsWith('client-') && !wait.canAcceptProvisionalKey)) return false;
+                // 仮キーの照合や旧記録の回収では、モデルと全文の両方を確認して結果を取り違えないようにする
+                if ((recordedKey || !job.previousGenerationKeys) && (!job.expectedModel || job.inputPrompt === undefined)) return false;
+                if (job.expectedModel && row.model !== job.expectedModel) return false;
+                return job.inputPrompt === undefined || (row.prompt != null && this.matchesRecordedPrompt(row.prompt, job.inputPrompt));
+            });
+            const confirmed = matching.filter((row) => !row.key.startsWith('client-'));
+            const selectable = confirmed.length > 0 ? confirmed : matching;
+            const remaining = deadline - Date.now();
+            const candidate = selectable.length === 1 ? selectable[0] : undefined;
+            // 履歴ヘッダは結果行の後に描画されることがあるので、記録と照合できる状態まで待つ
+            if (candidate && (confirmed.length === 1 || remaining <= 0) &&
+                (!job.expectedModel || candidate.model) && (job.inputPrompt === undefined || candidate.prompt != null)) {
+                const matchesModel = !job.expectedModel || candidate.model === job.expectedModel;
+                const matchesPrompt = job.inputPrompt === undefined || this.matchesRecordedPrompt(candidate.prompt!, job.inputPrompt);
+                if (matchesModel && matchesPrompt) {
+                    // 生成キーは UUID 形式に限らないため、セレクタに渡す前に引用符をエスケープする
+                    const key = z.string().min(1).parse(candidate.key).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+                    return rows.and(page.locator(`[data-generation-key="${key}"]`));
+                }
+                if (remaining <= 0) {
+                    if (!matchesModel) throw new Error('Runway の結果のモデルが、記録したモデルと一致しません。');
+                    throw new Error('Runway の結果のプロンプトが、記録した全文と一致しません。');
+                }
             }
-        } else if (job.recoveryId) matching = matching.filter((row) => row.key === job.recoveryId || row.assets.includes(job.recoveryId!));
-        else if (job.previousGenerationKeys) matching = matching.filter((row) => !job.previousGenerationKeys!.includes(row.key));
-        else if (job.inputPrompt === undefined || !job.expectedModel) return undefined;
-        else matching = matching.filter((row) => this.matchesRecordedPrompt(row.prompt, job.inputPrompt!) && row.model === job.expectedModel);
-        if (matching.length !== 1) return undefined;
-        const candidate = matching[0];
-        if (job.expectedModel && candidate.model !== job.expectedModel) throw new Error('Runway の結果のモデルが、記録したモデルと一致しません。');
-        if (job.inputPrompt !== undefined && !this.matchesRecordedPrompt(candidate.prompt, job.inputPrompt)) throw new Error('Runway の結果のプロンプトが、記録した全文と一致しません。');
-        // 生成直後は UUID 以外の仮キーが付くことがあるため、空でない文字列をエスケープしてセレクタへ渡す
-        const key = z.string().min(1).parse(candidate.key).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-        return rows.and(page.locator(`[data-generation-key="${key}"]`));
+            if (remaining <= 0) return undefined;
+            await delay(Math.min(remaining, 200), undefined, { signal: wait.signal });
+        }
     }
 
     /** Runway の履歴に表示されたプロンプトと記録済みの全文を照合する。
@@ -997,10 +1146,10 @@ export class RunwayBrowser {
         if (job.state === 'accepted') return { engineJobId: takeID };
         return this.operate(signal, async (page, setStep) => {
             setStep('reconcile');
-            const result = await this.resultOnPage(page, job);
+            const result = await this.findRecordedResult(page, job, signal);
             if (!result) return undefined;
             return this.acceptResult(takeID, job, result);
-        });
+        }, 'status');
     }
 
     /** 結果の行で完了・処理中・失敗を読み取る。
@@ -1019,15 +1168,22 @@ export class RunwayBrowser {
                 delete job.resultGenerationKey;
                 delete job.resultIndex;
                 delete job.resultAssetIDs;
-                const row = await this.resultOnPage(page, job);
+                const row = await this.findRecordedResult(page, job, signal);
                 if (!row) throw new Error('指定した生成 ID またはアセット ID が Runway のセッションにありません。');
                 await this.acceptResult(takeID, job, row);
             }
             // 取得不可の表示は再読み込みで消えることがあるため、同じ結果を1回だけ読み直す
             for (let attempt = 0; attempt < 2; attempt++) {
-                const row = await this.resultOnPage(page, job);
-                if (!row) throw new Error('記録した Runway の結果を見つけられません。セッションの履歴を確認してください。');
-                if (await row.getAttribute('data-generation-key')) return this.pollColumnResult(page, row, takeID, job);
+                const row = await this.findRecordedResult(page, job, signal);
+                if (!row) {
+                    // 別タブの履歴に生成が反映されるまで、受付済みのテイクを既存の再試行に回す
+                    if (job.resultGenerationKey || job.previousGenerationKeys) {
+                        throw new TransientPollError('Runway の履歴で記録した生成をまだ確認できません。この状態が続く場合は、同じセッションの生成履歴を確認してください。');
+                    }
+                    throw new Error('記録した Runway の結果を見つけられません。セッションの履歴を確認してください。');
+                }
+                const generationKey = await row.getAttribute('data-generation-key');
+                if (generationKey) return this.pollColumnResult(page, row, takeID, job, generationKey);
                 if (job.outputKind === 'image') {
                     const output = row.locator('[data-output-mode="image"]');
                     const images = row.locator('img[role="button"][aria-roledescription="draggable"]');
@@ -1073,7 +1229,7 @@ export class RunwayBrowser {
                 await this.requireEditor(page);
             }
             throw new TransientPollError('Runway の結果の表示を切り替え中です。同じ結果を再確認します。');
-        });
+        }, 'status');
     }
 
     /** Column view の出力を調べ、完成したアセット ID を表示順に記録する。
@@ -1081,9 +1237,15 @@ export class RunwayBrowser {
      * @param row 照合済みの生成グループ
      * @param takeID テイクの識別子
      * @param job 生成の記録
+     * @param generationKey 照合した行の確定キー
      * @returns 進行状況または取り込む結果の ID
      */
-    private async pollColumnResult(page: Page, row: Locator, takeID: string, job: RunwayJob): Promise<PollResult> {
+    private async pollColumnResult(page: Page, row: Locator, takeID: string, job: RunwayJob, generationKey: string): Promise<PollResult> {
+        // 生成中でも確定キーを保存し、次の確認からは同一入力の別の生成と区別する
+        if (job.resultGenerationKey !== generationKey) {
+            job.resultGenerationKey = generationKey;
+            await this.saveJob(takeID, job);
+        }
         // 画面外のグループは見出しだけを描画するため、出力を調べる前に行を表示する
         await row.scrollIntoViewIfNeeded();
         const assets = row.locator('[role="button"][data-asset-id]').filter({ has: page.locator(job.outputKind === 'image' ? 'img[src]' : 'video[src]') });
@@ -1121,7 +1283,6 @@ export class RunwayBrowser {
                     }
                 }
             }
-            job.resultGenerationKey = (await row.getAttribute('data-generation-key'))!;
             job.resultAssetIDs = ids;
             await this.saveJob(takeID, job);
             if (job.outputKind === 'image') return { status: 'succeeded', imageUrls: ids.map((_, index) => `runway:${takeID}:${index}`) };
@@ -1133,7 +1294,7 @@ export class RunwayBrowser {
         if (await unavailable.count()) throw new Error('この生成結果は Runway で取得できなくなっています。Runway の履歴を確認してください。');
         const failure = content.getByText(/^(?:Generation failed|Failed|Cancelled|Canceled)/i);
         if (await failure.count()) return { status: 'failed', error: await failure.first().innerText() };
-        return { status: 'running' };
+        return this.readProgress(content);
     }
 
     /** 対象の出力領域に表示された待ち状態とパーセンテージだけを読む。
@@ -1141,12 +1302,24 @@ export class RunwayBrowser {
      * @returns 状態と、パーセンテージが表示されている場合の割合
      */
     private async readProgress(output: Locator): Promise<PollResult> {
-        const text = await output.innerText();
-        const status = /queued|waiting/i.test(text) ? 'queued' : 'running';
-        // 同じ出力領域にパーセンテージが1つだけあるときに限り、表示値を採用する
-        const percentages = [...text.matchAll(/(?<![\d.+-])\b(\d{1,3}(?:\.\d+)?)\s*%/g)];
-        const percent = percentages.length === 1 ? Number(percentages[0][1]) : undefined;
-        return { status, progress: status === 'running' && percent !== undefined && percent <= 100 ? percent / 100 : undefined };
+        const { text, values } = await output.evaluateAll((nodes) => {
+            const visible = nodes.filter((node): node is HTMLElement => node instanceof HTMLElement && node.getClientRects().length > 0);
+            const progress = visible.flatMap((node) => [node, ...node.querySelectorAll('[role="progressbar"][aria-valuenow]')]);
+            return {
+                text: visible.map((node) => node.innerText).join('\n'),
+                values: progress.filter((node) => node.matches('[role="progressbar"][aria-valuenow]')).map((node) => {
+                    const value = Number(node.getAttribute('aria-valuenow'));
+                    const min = Number(node.getAttribute('aria-valuemin') ?? 0);
+                    const max = Number(node.getAttribute('aria-valuemax') ?? 100);
+                    return (value - min) * 100 / (max - min);
+                }),
+            };
+        });
+        if (/^(?:in queue|queued|waiting)(?:\s|$)/im.test(text)) return { status: 'queued' };
+        // 同じ出力領域に表示された値が1種類のときに限り、その進捗率を採用する
+        const percentages = new Set([...values, ...Array.from(text.matchAll(/(?<![\d.+-])\b(\d{1,3}(?:\.\d+)?)\s*%/g), (match) => Number(match[1]))]);
+        const percent = percentages.size === 1 ? [...percentages][0] : undefined;
+        return { status: 'running', progress: percent !== undefined && percent >= 0 && percent <= 100 ? percent / 100 : undefined };
     }
 
     /** Runway のダウンロードボタンから、同じ結果を一時ファイルへ保存する。
@@ -1156,13 +1329,31 @@ export class RunwayBrowser {
      * @returns 動画の場合はダウンロードしたファイルの拡張子
      */
     async download(url: string, destination: string, signal: AbortSignal): Promise<void | '.mp4' | '.mov'> {
+        /** ブラウザがダウンロードを開始した後も、通信が止まれば中断して取得を再試行できる状態に戻す。
+         * @param download Chrome が受け付けたダウンロード
+         */
+        async function save(download: Download): Promise<void> {
+            const transfer = AbortSignal.any([signal, AbortSignal.timeout(300000)]);
+            const cancel = () => { void download.cancel().catch((error) => console.error('Runway download cancellation failed', error)); };
+            transfer.addEventListener('abort', cancel, { once: true });
+            try {
+                if (transfer.aborted) cancel();
+                await download.saveAs(destination);
+                const failure = await download.failure();
+                if (failure) throw new Error(`Runway の結果を保存できませんでした。${failure}`);
+                transfer.throwIfAborted();
+            } finally {
+                transfer.removeEventListener('abort', cancel);
+            }
+        }
+
         return this.operate(signal, async (page, setStep) => {
             setStep('download');
             const [id, imageIndex] = url.replace(/^runway:/, '').split(':');
             const takeID = z.string().uuid().parse(id);
             const job = await this.readJob(takeID);
             if (!job) throw new Error('Runway のジョブ記録が見つかりません。');
-            const row = await this.resultOnPage(page, job);
+            const row = await this.findRecordedResult(page, job, signal);
             if (!row) throw new Error('ダウンロードする結果が見つかりません。');
             if (await row.getAttribute('data-generation-key')) {
                 const index = job.outputKind === 'image' ? z.coerce.number().int().nonnegative().parse(imageIndex) : 0;
@@ -1178,10 +1369,7 @@ export class RunwayBrowser {
                 const button = viewer.getByRole('button', { name: job.outputKind === 'image' ? 'Download asset' : /^Download(?: MOV| MP4)?$/, exact: true });
                 try {
                     const [download] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), button.click()]);
-                    await download.saveAs(destination);
-                    const failure = await download.failure();
-                    if (failure) throw new Error(`Runway の結果を保存できませんでした。${failure}`);
-                    signal.throwIfAborted();
+                    await save(download);
                     // Runway の元動画には MOV もあるので、ダウンロードした形式で取り込む
                     if (job.outputKind !== 'image') return z.enum(['.mp4', '.mov']).parse(path.extname(download.suggestedFilename()).toLowerCase());
                 } finally {
@@ -1196,21 +1384,16 @@ export class RunwayBrowser {
                 await image.hover();
                 const download = image.locator('..').getByRole('button').filter({ has: page.locator('svg.lucide-download') });
                 const downloads = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), download.click()]);
-                await downloads[0].saveAs(destination);
-                const failure = await downloads[0].failure();
-                if (failure) throw new Error(failure);
+                await save(downloads[0]);
                 return;
             }
             await row.hover();
             const download = page.waitForEvent('download', { timeout: 60000 });
             // クリック失敗時にも待機の Promise を扱い、未処理の Promise rejection を防ぐ
             const results = await Promise.all([download, row.getByRole('button', { name: 'Download', exact: true }).click()]);
-            await results[0].saveAs(destination);
-            const failure = await results[0].failure();
-            if (failure) throw new Error(`Runway の動画を保存できませんでした。${failure}`);
-            signal.throwIfAborted();
+            await save(results[0]);
             return z.enum(['.mp4', '.mov']).parse(path.extname(results[0].suggestedFilename()).toLowerCase());
-        });
+        }, 'download');
     }
 
     /** 結果行の画像を表示順で読み、期限つきの署名を除いた元のパスを返す。

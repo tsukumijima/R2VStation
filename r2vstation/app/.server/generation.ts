@@ -156,27 +156,29 @@ export class GenerationRunner {
             const adapter = this.operations.adapters.find((item) => item.id === take.engine?.engineId);
             return Boolean(adapter?.recoverSubmission);
         });
-        const queued = this.shouldYield ? [] : entries.filter(({ take }) => take.status === 'queued')
-            .sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? ''));
-        // 画像モデルごとの枠待ちで、投入できる別の画像モデルまで止めない
-        const available = queued.filter(({ take }) => take.engine?.engineId !== 'runway-unlimited' || !isImageEngine(take.engine) || Date.now() >= (this.pollRetryAt.get(take.id) ?? 0));
-        const selected = selectNextTakes(available.map(({ take }) => take), active.map(({ take }) => take));
-        // 作品ごとの読み書きに時間差があっても、2.5 の受付前に 2.0 の画面操作を始めない
-        const isStartingUnlimited25 = active.some(({ take }) => take.engine?.engineId === 'runway-unlimited' && take.engine.model === 'seedance-2.5' && ['preparing', 'submitting'].includes(take.status)) ||
-            selected.some((take) => take.engine?.engineId === 'runway-unlimited' && take.engine.model === 'seedance-2.5');
-        // 同じ Runway セッションでは受付を確定してから次を投入し、受付不明の間も後続を待たせる
-        const submittingSessions = new Set(active.filter(({ take }) => ['preparing', 'submitting'].includes(take.status) && take.engine?.engineId.startsWith('runway-'))
+        const now = Date.now();
+        // 同じ Runway セッションでは入力と新しい結果行の照合を共有するので、前の受付を確定してから次へ進む
+        const submittingSessions = new Set(entries.filter(({ take }) => take.engine?.engineId.startsWith('runway-') &&
+            (take.status === 'preparing' || take.status === 'submitting' ||
+            (take.status === 'queued' && this.running.has(take.id) && now >= (this.pollRetryAt.get(take.id) ?? 0))))
             .map((entry) => `${entry.projectID}/${entry.sessionID}`));
-        const candidates = [...running, ...queued.filter((entry) => {
-            const { take } = entry;
-            if (!selected.includes(take) || (isStartingUnlimited25 && take.engine?.engineId === 'runway-unlimited' && take.engine.model === 'seedance-2.0')) return false;
-            if (take.engine?.engineId.startsWith('runway-')) {
-                const sessionKey = `${entry.projectID}/${entry.sessionID}`;
-                if (submittingSessions.has(sessionKey)) return false;
-                submittingSessions.add(sessionKey);
-            }
-            return true;
-        })];
+        // 再試行時刻まで待つテイクや、同じセッションの受付を待つテイクは、空き枠の選択から外す
+        const available = this.shouldYield ? [] : entries.filter(({ take, projectID, sessionID }) =>
+            take.status === 'queued' && !this.running.has(take.id) && now >= (this.pollRetryAt.get(take.id) ?? 0) &&
+            (!take.engine?.engineId.startsWith('runway-') || !submittingSessions.has(`${projectID}/${sessionID}`)))
+            .sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? ''));
+        // 結果を取得できる状態になったテイクは、ダウンロードや取り込み中も生成枠を使わない
+        const occupying = active.filter(({ take }) => !take.job?.resultAvailableAt).map(({ take }) => take);
+        // 走査中に準備を開始したテイクが読み取り結果にまだ反映されていない場合も、その枠を数える
+        occupying.push(...entries.filter(({ take }) => take.status === 'queued' && this.running.has(take.id) && now >= (this.pollRetryAt.get(take.id) ?? 0))
+            .map(({ take }) => ({ ...take, status: 'preparing' as const })));
+        const entriesByTake = new Map(available.map((entry) => [entry.take, entry]));
+        const selected = selectNextTakes([...entriesByTake.keys()], occupying, (take) => {
+            if (!take.engine?.engineId.startsWith('runway-')) return undefined;
+            const { projectID, sessionID } = entriesByTake.get(take)!;
+            return `${projectID}/${sessionID}`;
+        });
+        const candidates = [...selected.map((take) => entriesByTake.get(take)!), ...running];
         for (const entry of candidates) {
             if (this.isStopping || this.running.has(entry.take.id)) continue;
             if (Date.now() < (this.pollRetryAt.get(entry.take.id) ?? 0)) continue;
@@ -560,7 +562,7 @@ export class GenerationRunner {
                     // ほかの準備中の失敗と、未受付確定の混雑制限 (429) は元の順番へ戻す
                     const isTransientSubmit = step === 'submit' && error instanceof TransientPollError;
                     const isPreparationFailure = isTransientSubmit || (error instanceof RunwayError && !error.isSubmissionUnknown &&
-                        ['browser', 'login', 'session', 'model', 'mode', 'settings', 'references', 'ready'].includes(error.step) && ['references', 'submit', 'reconcile'].includes(step));
+                        ['browser', 'login', 'session', 'model', 'mode', 'settings', 'references', 'popover', 'ready'].includes(error.step) && ['references', 'submit', 'reconcile'].includes(step));
                     const isUnknownSubmission = !isPreparationFailure && (['receipt', 'reconcile'].includes(step) || error instanceof SubmissionUnknownError || (error instanceof RunwayError && error.isSubmissionUnknown));
                     const preparationAttempts = isPreparationFailure ? (this.preparationFailures.get(take.id) ?? 0) + 1 : 0;
                     const shouldRetryPreparation = preparationAttempts > 0 && preparationAttempts < 10;
