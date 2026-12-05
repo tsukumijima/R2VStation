@@ -317,6 +317,26 @@ export const vconCutSchema = vconCutBaseSchema.transform((cut) => {
     };
 });
 
+/** カットへ紐づく独立した完成動画アイテム (キーフレームを持たず、切り出し区間とカット内配置位置を管理する) */
+export const vconVideoItemSchema = z.object({
+    id: z.string().min(1),
+    cutId: z.string().min(1),
+    // 所属カットの先頭からの配置開始オフセット (秒)
+    offsetInCutSec: z.number().nonnegative().default(0),
+    filePath: projectFileSchema,
+    identity: identitySchema.optional(),
+    // 元動画の切り出し開始・終了位置 (秒)
+    inSec: z.number().nonnegative(),
+    outSec: z.number().positive(),
+    // 元動画の総尺 (秒)。タイムライン上の右トリム上限の判定に使う
+    sourceDurationSec: z.number().positive().optional(),
+    muted: z.boolean().default(false),
+    // 音量 (%)。100 で元の音量
+    volume: z.number().nonnegative().max(400).default(100),
+    label: z.string().optional(),
+    takeRef: z.object({ sessionId: z.string().uuid(), takeId: z.string().uuid() }).optional(),
+}).refine((item) => item.outSec > item.inSec, '動画アイテムの終了位置は開始位置より後にしてください。');
+
 /** キャラクターの部分更新用スキーマ (省略した項目を既定値で上書きしないため default を持たない) */
 export const characterPatchSchema = z.object({
     heightCm: z.number().positive().max(400).optional(),
@@ -350,16 +370,19 @@ export const vconSchema = z.object({
         muted: z.boolean().default(false),
     }).refine((track) => track.outSec > track.inSec, '音声の終了位置は開始位置より後にしてください。')).default([]),
     cuts: z.array(vconCutSchema).default([]),
+    videoItems: z.array(vconVideoItemSchema).default([]),
     characterOverrides: z.record(z.string(), z.object({
         heightCm: z.number().positive().max(400).optional(),
         headRatio: z.number().positive().max(20).optional(),
         color: hexColorSchema.optional(),
         description: z.string().optional(),
     })).default({}),
-}).refine((vcon) => new Set(vcon.cuts.map((cut) => cut.id)).size === vcon.cuts.length, 'カットの ID が重複しています。');
+}).refine((vcon) => new Set(vcon.cuts.map((cut) => cut.id)).size === vcon.cuts.length, 'カットの ID が重複しています。')
+    .refine((vcon) => new Set(vcon.videoItems.map((item) => item.id)).size === vcon.videoItems.length, '動画アイテムの ID が重複しています。');
 
 export type Character = z.infer<typeof characterSchema>;
 export type World = z.infer<typeof worldSchema>;
 export type VCon = z.infer<typeof vconSchema>;
 export type VConCut = z.infer<typeof vconCutSchema>;
 export type VConFrame = z.infer<typeof vconFrameSchema>;
+export type VConVideoItem = z.infer<typeof vconVideoItemSchema>;

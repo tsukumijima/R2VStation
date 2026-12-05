@@ -13,6 +13,7 @@ import { audioExtensions, identify, imageExtensions, readJSON, replaceFile, reso
 import { characterPatchSchema, characterSchema, vconCutBaseSchema, vconCutSchema, vconSchema, worldSchema, type Character, type Composition, type FileIdentity, type VCon, type VConCut, type World } from '~/.server/schema';
 import { cutTimings, exportRangeVideo, type CutTiming, type ExportedVideo, type RenderedCutPiece } from '~/.server/vcon-export';
 import { exportVConToYmmp } from '~/.server/ymmp';
+import { accommodateCutsForVideoItems } from '~/utils/vconVideoItems';
 
 const execute = promisify(execFile);
 
@@ -229,7 +230,7 @@ export class VConStudio {
         return { vcon, cut };
     }
 
-    /** カットを削除する。紐づいていたセッションの linkedCutIds からもそのカットを外す。
+    /** カットを削除する。紐づいていたセッションの linkedCutIds からもそのカットを外し、所属する完成動画アイテムも削除する。
      * @param projectID 作品 ID
      * @param cutId カット ID
      * @returns 保存した Vコンテ
@@ -239,7 +240,11 @@ export class VConStudio {
         const vcon = await this.change(projectID, (current) => {
             if (!current.cuts.some((cut) => cut.id === cutId)) throw new Error('カットが見つかりません。Vコンテを読み直してください。');
             previousCuts = current.cuts;
-            return { ...current, cuts: current.cuts.filter((cut) => cut.id !== cutId) };
+            return {
+                ...current,
+                cuts: current.cuts.filter((cut) => cut.id !== cutId),
+                videoItems: current.videoItems.filter((item) => item.cutId !== cutId),
+            };
         });
         await this.syncSessionLinksFromDiff(projectID, previousCuts, vcon.cuts);
         return vcon;
@@ -307,7 +312,10 @@ export class VConStudio {
         const { directory } = await this.project(projectID);
         const filePath = await resolveInside(directory, vconPath);
         return serialize(filePath, async () => {
-            const next = vconSchema.parse(change(await this.readFile(filePath)));
+            const parsed = vconSchema.parse(change(await this.readFile(filePath)));
+            // 所属カットのない動画アイテムを取り除き、動画アイテムが所属カットより長い場合はカットの後ろを自動伸長する
+            const normalized = accommodateCutsForVideoItems(parsed.cuts, parsed.videoItems);
+            const next = vconSchema.parse({ ...parsed, cuts: normalized.cuts, videoItems: normalized.videoItems });
             await this.fillIdentities(directory, next);
             await writeJSON(filePath, vconSchema, next);
             this.operations.sync.notify();
@@ -334,6 +342,7 @@ export class VConStudio {
     private mediaSlots(vcon: VCon): { filePath: string; identity?: FileIdentity }[] {
         return [
             ...vcon.audioTracks,
+            ...vcon.videoItems,
             ...vcon.cuts.flatMap((cut) => [...(cut.videoSource ? [cut.videoSource] : []), ...cut.frames.flatMap((frame) => frame.layers2d ?? [])]),
         ];
     }
@@ -767,12 +776,12 @@ export class VConStudio {
         const updatedCutIds: string[] = [];
         await this.change(projectID, (current) => {
             updatedCutIds.length = 0;
-            // 範囲セッションは記録した区間を、それ以外は紐づくカットごとに先頭からカットの尺を当てる
+            // 範囲セッションは記録した区間を、それ以外は紐づくカットごとにテイク全体を完成動画アイテムとして配置する
             const spans = storedTimings?.length
                 ? storedTimings.map(({ cutId, inSec, outSec }) => ({ cutId, inSec, outSec }))
                 : linkedCutIds.flatMap((cutId) => {
                     const cut = current.cuts.find((item) => item.id === cutId);
-                    return cut ? [{ cutId, inSec: 0, outSec: cut.durationSec }] : [];
+                    return cut ? [{ cutId, inSec: 0, outSec: takeDuration }] : [];
                 });
             const assignments = new Map<string, { inSec: number; outSec: number }>();
             for (const span of spans) {
@@ -781,18 +790,37 @@ export class VConStudio {
                 if (outSec - span.inSec < 0.05) continue;
                 assignments.set(span.cutId, { inSec: span.inSec, outSec });
             }
+            const label = `${session.name} · Take${String(take.number).padStart(2, '0')}`;
             const cuts = current.cuts.map((cut) => {
                 const assignment = assignments.get(cut.id);
                 if (!assignment) return cut;
                 updatedCutIds.push(cut.id);
                 return {
-                    ...cut, mode: 'video' as const,
-                    videoSource: { filePath, inSec: assignment.inSec, outSec: assignment.outSec, muted: false },
+                    ...cut,
                     selectedTakeRef: { sessionId: session.id, takeId: take.id },
                 };
             });
             if (updatedCutIds.length === 0) throw new Error('当て込めるカットがありません。紐づいたカットが Vコンテから削除されたか、テイクが短すぎます。');
-            return { ...current, cuts };
+            const updatedCutSet = new Set(updatedCutIds);
+            // 当て込み先カットの既存完成動画アイテムを置き換え、他カットのアイテムはそのまま維持する
+            const remainingVideoItems = current.videoItems.filter((item) => !updatedCutSet.has(item.cutId));
+            const insertedVideoItems: VCon['videoItems'] = updatedCutIds.map((cutId) => {
+                const assignment = assignments.get(cutId)!;
+                return {
+                    id: randomUUID(),
+                    cutId,
+                    offsetInCutSec: 0,
+                    filePath,
+                    inSec: assignment.inSec,
+                    outSec: assignment.outSec,
+                    sourceDurationSec: takeDuration,
+                    muted: false,
+                    volume: 100,
+                    label,
+                    takeRef: { sessionId: session.id, takeId: take.id },
+                };
+            });
+            return { ...current, cuts, videoItems: [...remainingVideoItems, ...insertedVideoItems] };
         });
         return { updatedCutIds, firstCutId: updatedCutIds[0] };
     }

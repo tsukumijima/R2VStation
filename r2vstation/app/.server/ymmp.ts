@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { resolveInside } from '~/.server/fs';
 import { cutTimings, cutVideo } from '~/.server/vcon-export';
+import { splitCutIntervalsByVideoItems } from '~/utils/vconVideoItems';
 
 import type { VCon } from '~/.server/schema';
 
@@ -111,8 +112,27 @@ export async function exportVConToYmmp(options: { vcon: VCon; directory: string;
             ...placement(layer, frames(track.startSec), frames(track.outSec - track.inSec), track.muted),
         });
     }
-    const videoLayer = audioTracks.length;
     const timings = vcon.cuts.length ? cutTimings(vcon) : [];
+    const itemsByCutId = new Map<string, VCon['videoItems']>();
+    for (const item of vcon.videoItems) {
+        const list = itemsByCutId.get(item.cutId) ?? [];
+        list.push(item);
+        itemsByCutId.set(item.cutId, list);
+    }
+
+    // 下絵レイヤーが必要か (previsVideo 指定時、または完成動画アイテムで覆われていないカットが存在するとき) を判定する
+    const hasVideoItems = vcon.videoItems.length > 0;
+    const needsBaseCutLayer = timings.some(({ cut }) => {
+        if (options.previsVideo) return true;
+        const cutItems = itemsByCutId.get(cut.id) ?? [];
+        if (cutItems.length === 0) return true;
+        return splitCutIntervalsByVideoItems(cut.durationSec, cutItems).some((interval) => interval.item === null);
+    });
+    const baseCutLayer = audioTracks.length;
+    const videoItemBaseLayer = hasVideoItems && needsBaseCutLayer ? baseCutLayer + 1 : baseCutLayer;
+    // 完成動画アイテムが同一時刻で重なる場合だけ追加サブレイヤーへ逃がすため、レーンごとの終了フレームを追跡する
+    const videoLaneEndFrames: number[] = [];
+
     for (const { cut, startSec, index } of timings) {
         const startFrame = frames(startSec);
         const cutFrames = Math.max(1, frames(startSec + cut.durationSec) - startFrame);
@@ -121,28 +141,69 @@ export async function exportVConToYmmp(options: { vcon: VCon; directory: string;
             fadeIn: cut.transitionIn === 'cut' ? 0 : Math.min(cut.transitionDurationSec, cut.durationSec / 2),
             fadeOut: cut.transitionOut === 'cut' ? 0 : Math.min(cut.transitionDurationSec, cut.durationSec / 2),
         };
-        const video = await cutVideo(cut, options.directory, options.resolveTake);
-        const source = video ?? (options.previsVideo ? { filePath: options.previsVideo, inSec: startSec, maxDurationSec: undefined, isMuted: true } : undefined);
-        if (source) {
-            // 動画ソースに終了位置 (outSec) があるときは、指定区間を越えた映像や音声が入らないよう尺を収める
-            const itemLength = source.maxDurationSec !== undefined ? Math.max(1, Math.min(cutFrames, frames(source.maxDurationSec))) : cutFrames;
+        const cutItems = itemsByCutId.get(cut.id) ?? [];
+        const hasUncoveredGap = cutItems.length === 0
+            || splitCutIntervalsByVideoItems(cut.durationSec, cutItems).some((interval) => interval.item === null);
+
+        // 下絵レイヤー (プリビズ動画・レガシー動画ソース・未完成カットの仮テキスト) を配置する
+        if (needsBaseCutLayer && (options.previsVideo !== undefined || hasUncoveredGap)) {
+            const video = await cutVideo(cut, options.directory, options.resolveTake);
+            const source = video ?? (options.previsVideo ? { filePath: options.previsVideo, inSec: startSec, maxDurationSec: undefined, isMuted: true } : undefined);
+            if (source) {
+                // 動画ソースに終了位置 (outSec) があるときは、指定区間を越えた映像や音声が入らないよう尺を収める
+                const itemLength = source.maxDurationSec !== undefined ? Math.max(1, Math.min(cutFrames, frames(source.maxDurationSec))) : cutFrames;
+                items.push({
+                    $type: 'YukkuriMovieMaker.Project.Items.VideoItem, YukkuriMovieMaker',
+                    ...sound(source.filePath, source.isMuted ? 0 : 100, source.inSec),
+                    ...visual(fades.fadeIn, fades.fadeOut),
+                    ...placement(baseCutLayer, startFrame, itemLength),
+                });
+            } else {
+                const position = placement(baseCutLayer, startFrame, cutFrames);
+                const text = [cut.title, cut.sceneDescription].filter((part) => part.trim()).join('\n') || `カット${index + 1}`;
+                items.push(textItem(text, vcon, position, fades));
+            }
+        }
+
+        // カットへ属する完成動画アイテムを、切り出し開始 (ContentOffset) と表示尺 (Length) ごと YMM4 の VideoItem として配置する
+        for (const videoItem of cutItems) {
+            const clippedDurationSec = Math.min(
+                Math.max(0, cut.durationSec - videoItem.offsetInCutSec),
+                Math.max(0, videoItem.outSec - videoItem.inSec),
+            );
+            if (clippedDurationSec <= 1e-4) continue;
+            const itemStartSec = startSec + videoItem.offsetInCutSec;
+            const itemFrame = frames(itemStartSec);
+            const itemLength = Math.max(1, frames(itemStartSec + clippedDurationSec) - itemFrame);
+            let laneOffset = videoLaneEndFrames.findIndex((endFrame) => endFrame <= itemFrame);
+            if (laneOffset === -1) {
+                laneOffset = videoLaneEndFrames.length;
+                videoLaneEndFrames.push(itemFrame + itemLength);
+            } else {
+                videoLaneEndFrames[laneOffset] = itemFrame + itemLength;
+            }
+            const itemFadeIn = videoItem.offsetInCutSec <= 0.001 ? fades.fadeIn : 0;
+            const itemFadeOut = videoItem.offsetInCutSec + clippedDurationSec >= cut.durationSec - 0.001 ? fades.fadeOut : 0;
             items.push({
                 $type: 'YukkuriMovieMaker.Project.Items.VideoItem, YukkuriMovieMaker',
-                ...sound(source.filePath, source.isMuted ? 0 : 100, source.inSec),
-                ...visual(fades.fadeIn, fades.fadeOut),
-                ...placement(videoLayer, startFrame, itemLength),
+                ...sound(await resolveInside(options.directory, videoItem.filePath), videoItem.muted ? 0 : videoItem.volume, videoItem.inSec),
+                ...visual(itemFadeIn, itemFadeOut),
+                ...placement(videoItemBaseLayer + laneOffset, itemFrame, itemLength),
             });
-            continue;
         }
-        const position = placement(videoLayer, startFrame, cutFrames);
-        const text = [cut.title, cut.sceneDescription].filter((part) => part.trim()).join('\n') || `カット${index + 1}`;
-        items.push(textItem(text, vcon, position, fades));
     }
     const totalCutFrames = timings.length > 0 ? frames(timings.at(-1)!.endSec) : 1;
     const length = Math.max(1, totalCutFrames, ...items.map((item) => (item.Frame as number) + (item.Length as number)));
     const layerSettings = [
         ...audioTracks.map((track, layer) => ({ Layer: layer, Label: track.label || null, Color: '#00FFFFFF', IsHidden: false, Volume: 0 })),
-        ...(timings.length ? [{ Layer: videoLayer, Label: 'カット', Color: '#00FFFFFF', IsHidden: false, Volume: 0 }] : []),
+        ...(timings.length && needsBaseCutLayer ? [{ Layer: baseCutLayer, Label: hasVideoItems ? 'カット (下絵)' : 'カット', Color: '#00FFFFFF', IsHidden: false, Volume: 0 }] : []),
+        ...videoLaneEndFrames.map((_endFrame, laneOffset) => ({
+            Layer: videoItemBaseLayer + laneOffset,
+            Label: laneOffset === 0 ? '完成動画' : `完成動画 ${laneOffset + 1}`,
+            Color: '#00FFFFFF',
+            IsHidden: false,
+            Volume: 0,
+        })),
     ];
     const project = {
         FilePath: options.filePath,

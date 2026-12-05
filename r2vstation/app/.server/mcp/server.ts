@@ -403,7 +403,7 @@ export function createMcpServer(operations: Operations): McpServer {
     // ---- Vコンテ ----
 
     server.registerTool('get_vcon', {
-        description: 'Vコンテ (03_Previs/VCon.json) を返します。BGM などの音声トラック、カット列 (尺・字コンテ・仮セリフ・モード・動画ソース・紐づくセッション・採用テイク)、キャラクターの上書きを含みます。cutIds でカットを絞れます。キーフレーム (frames) は includeFrames: true のとき (cutIds 指定時の既定) だけ返し、それ以外は frameCount だけ返します。cutTimings は各カットの Vコンテ上の開始・終了秒、missingFiles は見つからない素材の作品内パスです。save_vcon に渡す vcon は、cutIds なし・includeFrames: true で取得してください。',
+        description: 'Vコンテ (03_Previs/VCon.json) を返します。BGM などの音声トラック、カット列 (尺・字コンテ・仮セリフ・モード・紐づくセッション・採用テイク)、カットへ紐づく完成動画アイテム (videoItems: cutId・offsetInCutSec・filePath・inSec・outSec)、キャラクターの上書きを含みます。cutIds でカットと所属動画アイテムを絞れます。キーフレーム (frames) は includeFrames: true のとき (cutIds 指定時の既定) だけ返し、それ以外は frameCount だけ返します。cutTimings は各カットの Vコンテ上の開始・終了秒、missingFiles は見つからない素材の作品内パスです。save_vcon に渡す vcon は、cutIds なし・includeFrames: true で取得してください。',
         inputSchema: { projectID: sessionInput.projectID, cutIds: z.array(z.string().min(1)).min(1).optional(), includeFrames: z.boolean().optional() }, annotations: readOnly,
     }, async ({ projectID, cutIds, includeFrames }) => {
         const view = await operations.vcon.read(projectID);
@@ -412,8 +412,9 @@ export function createMcpServer(operations: Operations): McpServer {
         const timings = view.vcon.cuts.length ? cutTimings(view.vcon).map(({ cut, startSec, endSec }) => ({ cutId: cut.id, title: cut.title, startSec, endSec })) : [];
         const shouldIncludeFrames = includeFrames ?? cutIds !== undefined;
         const cuts = view.vcon.cuts.filter((cut) => !cutIds || cutIds.includes(cut.id));
+        const videoItems = view.vcon.videoItems.filter((item) => !cutIds || cutIds.includes(item.cutId));
         return textResult({
-            ...view, vcon: { ...view.vcon, cuts: shouldIncludeFrames ? cuts : cuts.map(({ frames, ...cut }) => ({ ...cut, frameCount: frames.length })) },
+            ...view, vcon: { ...view.vcon, cuts: shouldIncludeFrames ? cuts : cuts.map(({ frames, ...cut }) => ({ ...cut, frameCount: frames.length })), videoItems },
             cutTimings: timings.filter((timing) => !cutIds || cutIds.includes(timing.cutId)), totalDurationSec: timings.at(-1)?.endSec ?? 0,
         });
     });
@@ -470,7 +471,7 @@ export function createMcpServer(operations: Operations): McpServer {
     });
 
     server.registerTool('assign_take_to_cuts', {
-        description: '完了した動画テイクを、そのセッションに紐づくカットの動画ソースとして当て込み、採用テイクにします。カットの範囲から作ったセッションは作成時の区間でテイクを切り分けて各カットへ、それ以外は各カットへテイクの先頭からカットの尺の分を当てます。',
+        description: '完了した動画テイクを、そのセッションに紐づくカットへ完成動画アイテム (videoItems) として当て込みます。カットの範囲から作ったセッションは作成時の区間でテイクを切り分けて各カットへ、それ以外は各カットへテイク全体を当て込み、アイテムがカットより長い場合は所属カットの後ろを自動で引き伸ばします。',
         inputSchema: { ...sessionInput, takeID: z.string().uuid() },
     }, async ({ projectID, sessionID, takeID }) => {
         const result = await operations.vcon.assignTakeToCuts(projectID, sessionID, takeID);

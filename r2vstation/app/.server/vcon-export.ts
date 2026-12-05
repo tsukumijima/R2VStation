@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { createCanvas, GlobalFonts, loadImage } from '@napi-rs/canvas';
 
 import { resolveInside } from '~/.server/fs';
+import { splitCutIntervalsByVideoItems } from '~/utils/vconVideoItems';
 
 import type { VCon, VConCut, VConFrame } from '~/.server/schema';
 
@@ -172,6 +173,46 @@ async function collectAudio(vcon: VCon, directory: string, rangeStart: number, r
         sources.push({ filePath: await resolveInside(directory, track.filePath), startSec: track.startSec, inSec: track.inSec, durationSec: track.outSec - track.inSec, volume: track.volume, fadeInSec: track.fadeInSec, fadeOutSec: track.fadeOutSec });
     }
     for (const { cut, startSec } of cutTimings(vcon)) {
+        const cutVideoItems = vcon.videoItems.filter((item) => item.cutId === cut.id);
+        if (cutVideoItems.length > 0) {
+            const intervals = splitCutIntervalsByVideoItems(cut.durationSec, cutVideoItems);
+            const fallbackVideo = await cutVideo(cut, directory, resolveTake);
+            for (const interval of intervals) {
+                const intervalStart = startSec + interval.startSec;
+                const intervalDuration = interval.endSec - interval.startSec;
+                if (intervalStart >= rangeEnd || intervalStart + intervalDuration <= rangeStart) continue;
+                if (interval.item !== null) {
+                    if (interval.item.muted || interval.item.volume <= 0) continue;
+                    const itemFilePath = await resolveInside(directory, interval.item.filePath);
+                    if (!await hasAudioStream(itemFilePath)) continue;
+                    sources.push({
+                        filePath: itemFilePath,
+                        startSec: intervalStart,
+                        inSec: interval.sourceInSec,
+                        durationSec: intervalDuration,
+                        volume: interval.item.volume,
+                        fadeInSec: 0,
+                        fadeOutSec: 0,
+                    });
+                } else if (fallbackVideo && !fallbackVideo.isMuted) {
+                    const playableSec = fallbackVideo.maxDurationSec !== undefined
+                        ? Math.max(0, Math.min(intervalDuration, fallbackVideo.maxDurationSec - interval.startSec))
+                        : intervalDuration;
+                    if (playableSec > 0.001 && await hasAudioStream(fallbackVideo.filePath)) {
+                        sources.push({
+                            filePath: fallbackVideo.filePath,
+                            startSec: intervalStart,
+                            inSec: fallbackVideo.inSec + interval.startSec,
+                            durationSec: playableSec,
+                            volume: 100,
+                            fadeInSec: 0,
+                            fadeOutSec: 0,
+                        });
+                    }
+                }
+            }
+            continue;
+        }
         const video = await cutVideo(cut, directory, resolveTake);
         const playableSec = video?.maxDurationSec !== undefined ? Math.min(cut.durationSec, video.maxDurationSec) : cut.durationSec;
         if (!video || video.isMuted || startSec >= rangeEnd || startSec + playableSec <= rangeStart || !await hasAudioStream(video.filePath)) continue;
@@ -307,23 +348,49 @@ export async function exportRangeVideo(options: {
             const dur = ((frameCount + 1) / vcon.fps).toFixed(3);
             return ['-loop', '1', '-framerate', String(vcon.fps), '-t', dur, '-i', filePath];
         };
-        for (const { cut } of range) {
-            const fadeInSec = cut.transitionIn === 'cut' ? 0 : Math.min(cut.transitionDurationSec, cut.durationSec / 2);
-            const fadeOutSec = cut.transitionOut === 'cut' ? 0 : Math.min(cut.transitionDurationSec, cut.durationSec / 2);
+        /**
+         * カットの指定区間に対して下絵 (レガシー動画・3D・2D・字コンテ・黒) のセグメントを追加する。
+         * @param cut 対象カット
+         * @param intervalStartSec カット内の区間開始秒
+         * @param intervalEndSec カット内の区間終了秒
+         * @param segFadeInSec この区間のフェードイン秒
+         * @param segFadeOutSec この区間のフェードアウト秒
+         */
+        const appendBaseCutInterval = async (
+            cut: VConCut,
+            intervalStartSec: number,
+            intervalEndSec: number,
+            segFadeInSec: number,
+            segFadeOutSec: number,
+        ): Promise<void> => {
+            const spanSec = intervalEndSec - intervalStartSec;
+            if (spanSec <= 1e-4) return;
             const video = await cutVideo(cut, directory, options.resolveTake);
             if (video) {
-                const frameCount = allocateFrames(cut.durationSec);
-                const inputLimit = video.maxDurationSec !== undefined ? Math.min(cut.durationSec, video.maxDurationSec) : cut.durationSec;
+                const frameCount = allocateFrames(spanSec);
+                const maxRemain = video.maxDurationSec !== undefined ? Math.max(0.05, video.maxDurationSec - intervalStartSec) : spanSec;
+                const inputLimit = Math.min(spanSec, maxRemain);
                 segments.push({
-                    args: ['-ss', video.inSec.toFixed(3), '-t', inputLimit.toFixed(3), '-i', video.filePath],
-                    frameCount, durationSec: frameCount / vcon.fps, fadeInSec, fadeOutSec,
+                    args: ['-ss', (video.inSec + intervalStartSec).toFixed(3), '-t', inputLimit.toFixed(3), '-i', video.filePath],
+                    frameCount, durationSec: frameCount / vcon.fps, fadeInSec: segFadeInSec, fadeOutSec: segFadeOutSec,
                 });
-                continue;
+                return;
             }
             const pieces: RenderedCutPiece[] = [];
             const preRendered = options.renderedCutPieces?.get(cut.id);
             if (preRendered && preRendered.length > 0) {
-                pieces.push(...preRendered);
+                // 画面で事前描画された 3D ピースのうち対象区間と重なる部分だけを切り出して並べる
+                let pieceCursor = 0;
+                for (const piece of preRendered) {
+                    const pieceStart = pieceCursor;
+                    const pieceEnd = pieceCursor + piece.durationSec;
+                    pieceCursor = pieceEnd;
+                    const overlapStart = Math.max(pieceStart, intervalStartSec);
+                    const overlapEnd = Math.min(pieceEnd, intervalEndSec);
+                    if (overlapEnd - overlapStart > 1e-4) {
+                        pieces.push({ image: piece.image, durationSec: overlapEnd - overlapStart });
+                    }
+                }
             } else if (cut.mode === '2d') {
                 // 2D はキーフレームごとに構成を描き、次のキーフレームまで同じ絵を保つ (画像のないキーフレームは直前の絵を保つ)
                 const keyframes = cut.frames.filter((frame) => frame.offsetSec < cut.durationSec);
@@ -331,19 +398,48 @@ export async function exportRangeVideo(options: {
                 for (const [index, frame] of keyframes.entries()) {
                     const end = keyframes[index + 1]?.offsetSec ?? cut.durationSec;
                     if (frame.layers2d || frame.canvasBg || !previous) previous = await renderStage2d(vcon, frame, directory);
-                    pieces.push({ image: previous, durationSec: end - frame.offsetSec });
+                    const overlapStart = Math.max(frame.offsetSec, intervalStartSec);
+                    const overlapEnd = Math.min(end, intervalEndSec);
+                    if (overlapEnd - overlapStart > 1e-4) {
+                        pieces.push({ image: previous, durationSec: overlapEnd - overlapStart });
+                    }
                 }
             } else {
                 const lines = cut.mode === 'blank' ? [] : cut.mode === '3d' ? [cut.title, cut.sceneDescription, '(3D プリビズは画面からの書き出しで描画されます)'] : [cut.title, cut.sceneDescription];
-                pieces.push({ image: await renderCard(vcon, lines), durationSec: cut.durationSec });
+                pieces.push({ image: await renderCard(vcon, lines), durationSec: spanSec });
             }
             for (const [index, piece] of pieces.entries()) {
                 const frameCount = allocateFrames(piece.durationSec);
                 segments.push({
                     args: await still(piece.image, frameCount),
                     frameCount, durationSec: frameCount / vcon.fps,
-                    fadeInSec: index === 0 ? fadeInSec : 0, fadeOutSec: index === pieces.length - 1 ? fadeOutSec : 0,
+                    fadeInSec: index === 0 ? segFadeInSec : 0, fadeOutSec: index === pieces.length - 1 ? segFadeOutSec : 0,
                 });
+            }
+        };
+        for (const { cut } of range) {
+            const fadeInSec = cut.transitionIn === 'cut' ? 0 : Math.min(cut.transitionDurationSec, cut.durationSec / 2);
+            const fadeOutSec = cut.transitionOut === 'cut' ? 0 : Math.min(cut.transitionDurationSec, cut.durationSec / 2);
+            const cutVideoItems = vcon.videoItems.filter((item) => item.cutId === cut.id);
+            if (cutVideoItems.length === 0) {
+                await appendBaseCutInterval(cut, 0, cut.durationSec, fadeInSec, fadeOutSec);
+                continue;
+            }
+            const intervals = splitCutIntervalsByVideoItems(cut.durationSec, cutVideoItems);
+            for (const [intervalIndex, interval] of intervals.entries()) {
+                const segFadeIn = intervalIndex === 0 ? fadeInSec : 0;
+                const segFadeOut = intervalIndex === intervals.length - 1 ? fadeOutSec : 0;
+                if (interval.item !== null) {
+                    const spanSec = interval.endSec - interval.startSec;
+                    const frameCount = allocateFrames(spanSec);
+                    const itemFilePath = await resolveInside(directory, interval.item.filePath);
+                    segments.push({
+                        args: ['-ss', interval.sourceInSec.toFixed(3), '-t', spanSec.toFixed(3), '-i', itemFilePath],
+                        frameCount, durationSec: frameCount / vcon.fps, fadeInSec: segFadeIn, fadeOutSec: segFadeOut,
+                    });
+                } else {
+                    await appendBaseCutInterval(cut, interval.startSec, interval.endSec, segFadeIn, segFadeOut);
+                }
             }
         }
         const durationSec = range.at(-1)!.endSec - range[0].startSec;
