@@ -10,7 +10,7 @@ import { computeGenerationDurationSeconds, formatGenerationDuration, formatJstDa
 import styles from './LinkedSessionDrawer.module.scss';
 
 import type { ContextMenuItem, ContextMenuPosition } from '~/components/ContextMenu';
-import type { VConCutItem } from '~/components/vcon/VConTimeline';
+import type { VConCutItem, VConVideoItem } from '~/components/vcon/VConTimeline';
 
 /**
  * テイクのファイル名から短い表示ラベル (Take01 など) を作る
@@ -92,16 +92,27 @@ export interface GeneralVideoOption {
 interface LinkedSessionDrawerProps {
     projectId: string;
     selectedCut: VConCutItem | null;
+    videoItems: VConVideoItem[];
+    selectedVideoItem: VConVideoItem | null;
     sessions: DrawerSessionSummary[];
     generalVideos: GeneralVideoOption[];
     onClose: () => void;
     onLinkSession: (cutId: string, sessionId: string) => void | Promise<void>;
     onUnlinkSession: (cutId: string, sessionId: string) => void | Promise<void>;
-    onAssignVideoToCut: (
+    onInsertVideoItem: (
         cutId: string,
-        source: { filePath: string; inSec: number; outSec: number; muted: boolean },
-        takeRef?: { sessionId: string; takeId: string },
+        source: {
+            filePath: string;
+            inSec: number;
+            outSec: number;
+            sourceDurationSec?: number;
+            label?: string;
+            takeRef?: { sessionId: string; takeId: string };
+        },
+        mode: 'replace' | 'append',
     ) => void;
+    onUpdateVideoItem: (itemId: string, patch: Partial<VConVideoItem>) => void;
+    onDeleteVideoItem: (itemId: string) => void;
     onOpenQuickMaterial: (filePath: string, currentSec: number) => void;
 }
 
@@ -114,43 +125,55 @@ interface LinkedSessionDrawerProps {
 export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
     projectId,
     selectedCut,
+    videoItems,
+    selectedVideoItem,
     sessions,
     generalVideos,
     onClose,
     onLinkSession,
     onUnlinkSession,
-    onAssignVideoToCut,
+    onInsertVideoItem,
+    onUpdateVideoItem,
+    onDeleteVideoItem,
     onOpenQuickMaterial,
 }: LinkedSessionDrawerProps) {
     const navigate = useNavigate();
     const activeTab = useSignal<'linked' | 'all' | 'general'>('linked');
-    const trimInSec = useSignal(selectedCut?.videoSource?.inSec ?? 0);
+    const trimInSec = useSignal(0);
+    const trimOutText = useSignal('');
     const busySessionId = useSignal<string | null>(null);
     const expandedSessionIds = useSignal<ReadonlySet<string>>(new Set());
     const showAllTakesSessionIds = useSignal<ReadonlySet<string>>(new Set());
     const contextMenu = useSignal<{ position: ContextMenuPosition; ariaLabel: string; items: ContextMenuItem[] } | null>(null);
 
-    // 選択中カットが動画を持つときは現在の当て込み開始秒を同期する
-    const currentVideoInSec = selectedCut?.videoSource?.inSec ?? 0;
+    // 選択中カットへ属する完成動画アイテム (選択中アイテムがあればそれを優先して編集対象にする)
+    const cutVideoItems = selectedCut !== null ? videoItems.filter((item) => item.cutId === selectedCut.id) : [];
+    const focusedVideoItem = (selectedVideoItem !== null && selectedCut !== null && selectedVideoItem.cutId === selectedCut.id)
+        ? selectedVideoItem
+        : (cutVideoItems[0] ?? null);
+
+    // 選択中カットが切り替わったら挿入用トリム入力欄を初期化する
+    const focusedInSec = focusedVideoItem?.inSec ?? selectedCut?.videoSource?.inSec ?? 0;
     useEffect(() => {
-        trimInSec.value = Math.round(currentVideoInSec * 100) / 100;
-    }, [selectedCut?.id, currentVideoInSec, trimInSec]);
+        trimInSec.value = Math.round(focusedInSec * 100) / 100;
+        trimOutText.value = '';
+    }, [selectedCut?.id, focusedInSec, trimInSec, trimOutText]);
 
     const linkedIds = new Set(selectedCut?.linkedSessionIds ?? []);
     const linkedSessions = sessions.filter((session) => (
         linkedIds.has(session.id) || (selectedCut !== null && session.linkedCutIds.includes(selectedCut.id))
     ));
-    // 現在カットへ当て込まれている動画がどのセッションのどのテイクかを ID またはファイルパス一致で特定する
+    // 現在カットへ配置中の動画アイテム (なければレガシー videoSource) がどのセッションのテイクかを特定する
     const assignedMatch = (() => {
-        if (selectedCut?.mode !== 'video') return null;
-        if (selectedCut.selectedTakeRef !== undefined) {
-            const matchedSession = sessions.find((item) => item.id === selectedCut.selectedTakeRef?.sessionId);
-            const matchedTake = matchedSession?.takes.find((item) => item.id === selectedCut.selectedTakeRef?.takeId);
+        const refTake = focusedVideoItem?.takeRef ?? (selectedCut?.mode === 'video' ? selectedCut.selectedTakeRef : undefined);
+        if (refTake !== undefined) {
+            const matchedSession = sessions.find((item) => item.id === refTake.sessionId);
+            const matchedTake = matchedSession?.takes.find((item) => item.id === refTake.takeId);
             if (matchedSession !== undefined && matchedTake !== undefined) {
                 return { session: matchedSession, take: matchedTake };
             }
         }
-        const sourcePath = selectedCut.videoSource?.filePath;
+        const sourcePath = focusedVideoItem?.filePath ?? (selectedCut?.mode === 'video' ? selectedCut.videoSource?.filePath : undefined);
         if (sourcePath !== undefined) {
             for (const session of sessions) {
                 const matchedTake = session.takes.find((item) => item.filePath === sourcePath);
@@ -163,11 +186,11 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
     })();
     const assignedSessionId = assignedMatch?.session.id ?? null;
     const displaySessions = activeTab.value === 'linked' ? linkedSessions : sessions;
-    // 「当て込み開始秒」は実際に動画を割り当て済みか、現在表示中のタブに候補があるときだけ見せる
+    // 「挿入時の切り出し範囲」は候補があるときだけ表示する
     const hasAssignableCandidates = (activeTab.value === 'general' && generalVideos.length > 0)
         || (activeTab.value === 'linked' && linkedSessions.length > 0)
         || (activeTab.value === 'all' && sessions.length > 0);
-    const shouldShowTrimBar = selectedCut !== null && (selectedCut.mode === 'video' || hasAssignableCandidates === true);
+    const shouldShowTrimBar = selectedCut !== null && (focusedVideoItem !== null || hasAssignableCandidates === true);
 
     /**
      * 「すべて」タブでセッションを展開しているか判定する (明示開閉がなければ当て込み中・紐づけ済み・先頭1件を開く)
@@ -216,31 +239,45 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
     };
 
     /**
-     * テイクまたは一般動画を現在のカットへ当て込む
-     *
+     * テイクまたは一般動画を現在のカットへ完成動画アイテムとして挿入する。
+     * 終了秒が未指定なら元動画の末尾までを挿入し、カット尺より長い場合は所属カットを自動伸長する。
      * @param filePath 作品相対パス
      * @param sourceDuration 元動画の長さ (秒)
+     * @param label 表示用ラベル
      * @param takeRef 生成テイク参照 (一般動画なら undefined)
+     * @param mode replace で既存アイテムを差し替え、append で末尾へ追加配置
      */
-    const assignWithCurrentRange = (
+    const insertWithCurrentRange = (
         filePath: string,
         sourceDuration?: number,
+        label?: string,
         takeRef?: { sessionId: string; takeId: string },
+        mode: 'replace' | 'append' = 'replace',
     ) => {
         if (selectedCut === null) return;
         const rawStart = Math.max(0, trimInSec.value);
-        // 短い素材に長い開始秒が残っていた場合は先頭へ戻し、終了秒も素材の尺へ収める
-        const safeStart = sourceDuration !== undefined && sourceDuration > 0 && rawStart >= Math.max(0, sourceDuration - 0.2)
+        const safeStart = sourceDuration !== undefined && sourceDuration > 0 && rawStart >= Math.max(0, sourceDuration - 0.1)
             ? 0
             : rawStart;
-        const desiredOut = safeStart + Math.max(selectedCut.durationSec, 0.5);
+        const parsedOut = trimOutText.value.trim() !== '' ? Number(trimOutText.value) : Number.NaN;
+        const defaultEnd = sourceDuration !== undefined && sourceDuration > safeStart + 0.05
+            ? sourceDuration
+            : safeStart + Math.max(selectedCut.durationSec, 1);
+        const desiredOut = Number.isFinite(parsedOut) && parsedOut > safeStart + 0.05 ? parsedOut : defaultEnd;
         const clampedOut = sourceDuration !== undefined && sourceDuration > 0
             ? Math.max(safeStart + 0.05, Math.min(desiredOut, sourceDuration))
-            : desiredOut;
-        onAssignVideoToCut(
+            : Math.max(safeStart + 0.05, desiredOut);
+        onInsertVideoItem(
             selectedCut.id,
-            { filePath, inSec: safeStart, outSec: clampedOut, muted: false },
-            takeRef,
+            {
+                filePath,
+                inSec: Math.round(safeStart * 240) / 240,
+                outSec: Math.round(clampedOut * 240) / 240,
+                sourceDurationSec: sourceDuration !== undefined && sourceDuration > 0 ? sourceDuration : undefined,
+                label,
+                takeRef,
+            },
+            mode,
         );
     };
 
@@ -275,14 +312,24 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
     const openTakeMenu = (position: ContextMenuPosition, session: DrawerSessionSummary, take: DrawerTakeSummary, isLinked: boolean) => {
         const isVideoTake = session.kind === 'video' && /\.(mp4|mov|webm|mkv|avi)$/i.test(take.filePath);
         const sessionUrl = `/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(session.id)}/takes/${encodeURIComponent(take.id)}`;
+        const takeLabel = `${session.name} · ${formatTakeShortLabel(take.fileName)}`;
         const items: ContextMenuItem[] = [
-            ...(isVideoTake === true ? [{
-                key: 'assign',
-                label: '選択中のカットへ当て込む',
-                icon: 'material-symbols:check',
-                isDisabled: selectedCut === null,
-                onAction: () => assignWithCurrentRange(take.filePath, take.durationSec, { sessionId: session.id, takeId: take.id }),
-            }] : []),
+            ...(isVideoTake === true ? [
+                {
+                    key: 'assign-replace',
+                    label: cutVideoItems.length > 0 ? '選択中カットの完成動画を差し替え' : '選択中カットへ完成動画として挿入',
+                    icon: 'material-symbols:check',
+                    isDisabled: selectedCut === null,
+                    onAction: () => insertWithCurrentRange(take.filePath, take.durationSec, takeLabel, { sessionId: session.id, takeId: take.id }, 'replace'),
+                },
+                ...(cutVideoItems.length > 0 ? [{
+                    key: 'assign-append',
+                    label: '選択中カットへ追加配置',
+                    icon: 'material-symbols:add',
+                    isDisabled: selectedCut === null,
+                    onAction: () => insertWithCurrentRange(take.filePath, take.durationSec, takeLabel, { sessionId: session.id, takeId: take.id }, 'append'),
+                }] : []),
+            ] : []),
             {
                 key: 'quick-material',
                 label: 'フレーム切り出し・背景除去',
@@ -355,31 +402,111 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
 
             {shouldShowTrimBar === true && selectedCut !== null && (
                 <div className={styles['session-drawer__trim-bar']}>
-                    <span>当て込み開始秒</span>
+                    <span>挿入範囲</span>
                     <input
                         type="number"
                         min={0}
-                        max={120}
+                        max={600}
                         step={0.1}
+                        aria-label="挿入開始秒"
                         value={trimInSec.value}
                         onChange={(e) => { trimInSec.value = Math.max(0, Number(e.target.value) || 0); }}
                     />
-                    <span>s 〜 (+{selectedCut.durationSec.toFixed(1)}s)</span>
+                    <span>〜</span>
+                    <input
+                        type="number"
+                        min={0}
+                        max={600}
+                        step={0.1}
+                        aria-label="挿入終了秒 (空欄で末尾まで)"
+                        placeholder="末尾"
+                        value={trimOutText.value}
+                        onChange={(e) => { trimOutText.value = e.target.value; }}
+                    />
+                    <span>s</span>
                 </div>
             )}
-            {selectedCut?.mode === 'video' && selectedCut.videoSource !== undefined && (
-                <div className={styles['session-drawer__current']}>
-                    <Icon icon="solar:videocamera-record-linear" width={14} className="shrink-0 text-success" />
-                    <Tooltip content={selectedCut.videoSource.filePath} delay={350}>
-                        <span className="min-w-0 flex-1 truncate">
-                            {assignedMatch !== null
-                                ? `${assignedMatch.session.name} · ${formatTakeShortLabel(assignedMatch.take.fileName)}`
-                                : (selectedCut.videoSource.filePath.split('/').pop() ?? selectedCut.videoSource.filePath)}
-                        </span>
-                    </Tooltip>
-                    <span className="shrink-0 tabular-nums text-app-placeholder">
-                        {selectedCut.videoSource.inSec.toFixed(1)}s–{selectedCut.videoSource.outSec.toFixed(1)}s
-                    </span>
+            {focusedVideoItem !== null && (
+                <div className={styles['session-drawer__current-card']}>
+                    <div className={styles['session-drawer__current-head']}>
+                        <Icon icon="solar:videocamera-record-linear" width={14} className="shrink-0 text-success" />
+                        <Tooltip content={focusedVideoItem.filePath} delay={350}>
+                            <span className="min-w-0 flex-1 truncate font-bold">
+                                {focusedVideoItem.label
+                                    ?? (assignedMatch !== null
+                                        ? `${assignedMatch.session.name} · ${formatTakeShortLabel(assignedMatch.take.fileName)}`
+                                        : (focusedVideoItem.filePath.split('/').pop() ?? focusedVideoItem.filePath))}
+                            </span>
+                        </Tooltip>
+                        <Tooltip content={focusedVideoItem.muted === true ? '音声ミュート解除' : '音声ミュート'}>
+                            <button
+                                type="button"
+                                className={styles['session-drawer__mini-btn']}
+                                aria-label={focusedVideoItem.muted === true ? '音声ミュート解除' : '音声ミュート'}
+                                onClick={() => onUpdateVideoItem(focusedVideoItem.id, { muted: !focusedVideoItem.muted })}
+                            >
+                                <Icon icon={focusedVideoItem.muted === true ? 'material-symbols:volume-off' : 'material-symbols:volume-up'} width={13} />
+                            </button>
+                        </Tooltip>
+                        <Tooltip content="この完成動画アイテムを削除">
+                            <button
+                                type="button"
+                                className={styles['session-drawer__mini-btn']}
+                                aria-label="完成動画アイテムを削除"
+                                onClick={() => onDeleteVideoItem(focusedVideoItem.id)}
+                            >
+                                <Icon icon="solar:trash-bin-trash-linear" width={13} />
+                            </button>
+                        </Tooltip>
+                    </div>
+                    <div className={styles['session-drawer__current-inputs']}>
+                        <label>
+                            <span>開始</span>
+                            <input
+                                type="number"
+                                min={0}
+                                max={Math.max(0, focusedVideoItem.outSec - 0.05)}
+                                step={0.05}
+                                value={Math.round(focusedVideoItem.inSec * 100) / 100}
+                                onChange={(e) => {
+                                    const nextIn = Math.max(0, Math.min(focusedVideoItem.outSec - 0.05, Number(e.target.value) || 0));
+                                    onUpdateVideoItem(focusedVideoItem.id, { inSec: Math.round(nextIn * 240) / 240 });
+                                }}
+                            />
+                        </label>
+                        <label>
+                            <span>終了</span>
+                            <input
+                                type="number"
+                                min={focusedVideoItem.inSec + 0.05}
+                                max={focusedVideoItem.sourceDurationSec ?? 600}
+                                step={0.05}
+                                value={Math.round(focusedVideoItem.outSec * 100) / 100}
+                                onChange={(e) => {
+                                    const rawOut = Number(e.target.value) || (focusedVideoItem.inSec + 0.5);
+                                    const capped = focusedVideoItem.sourceDurationSec !== undefined
+                                        ? Math.min(focusedVideoItem.sourceDurationSec, rawOut)
+                                        : rawOut;
+                                    const nextOut = Math.max(focusedVideoItem.inSec + 0.05, capped);
+                                    onUpdateVideoItem(focusedVideoItem.id, { outSec: Math.round(nextOut * 240) / 240 });
+                                }}
+                            />
+                        </label>
+                        <label>
+                            <span>位置</span>
+                            <input
+                                type="number"
+                                min={0}
+                                max={600}
+                                step={0.05}
+                                value={Math.round(focusedVideoItem.offsetInCutSec * 100) / 100}
+                                onChange={(e) => {
+                                    const nextOffset = Math.max(0, Number(e.target.value) || 0);
+                                    onUpdateVideoItem(focusedVideoItem.id, { offsetInCutSec: Math.round(nextOffset * 240) / 240 });
+                                }}
+                            />
+                        </label>
+                    </div>
                 </div>
             )}
 
@@ -403,11 +530,18 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
                                         items: [
                                             {
                                                 key: 'assign',
-                                                label: '選択中のカットへ当て込む',
+                                                label: cutVideoItems.length > 0 ? '選択中カットの完成動画を差し替え' : '選択中カットへ完成動画として挿入',
                                                 icon: 'material-symbols:check',
                                                 isDisabled: selectedCut === null,
-                                                onAction: () => assignWithCurrentRange(video.filePath, video.durationSec),
+                                                onAction: () => insertWithCurrentRange(video.filePath, video.durationSec, video.label, undefined, 'replace'),
                                             },
+                                            ...(cutVideoItems.length > 0 ? [{
+                                                key: 'assign-append',
+                                                label: '選択中カットへ追加配置',
+                                                icon: 'material-symbols:add',
+                                                isDisabled: selectedCut === null,
+                                                onAction: () => insertWithCurrentRange(video.filePath, video.durationSec, video.label, undefined, 'append'),
+                                            }] : []),
                                             {
                                                 key: 'quick-material',
                                                 label: 'フレーム切り出し・背景除去',
@@ -429,10 +563,10 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
                                         type="button"
                                         className={styles['session-drawer__btn']}
                                         disabled={selectedCut === null}
-                                        onClick={() => assignWithCurrentRange(video.filePath, video.durationSec)}
+                                        onClick={() => insertWithCurrentRange(video.filePath, video.durationSec, video.label, undefined, 'replace')}
                                     >
                                         <Icon icon="material-symbols:check" width={14} />
-                                        <span>カットへ当て込む</span>
+                                        <span>{cutVideoItems.length > 0 ? '差し替え' : 'カットへ挿入'}</span>
                                     </button>
                                 </div>
                             </div>
@@ -505,9 +639,11 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
                                         <>
                                             <div className={styles['session-drawer__takes']}>
                                                 {visibleTakes.map((take) => {
-                                                    const isCurrentAssigned = selectedCut?.selectedTakeRef?.takeId === take.id
+                                                    const isCurrentAssigned = cutVideoItems.some((item) => item.takeRef?.takeId === take.id || item.filePath === take.filePath)
+                                                        || selectedCut?.selectedTakeRef?.takeId === take.id
                                                         || (selectedCut?.mode === 'video' && selectedCut.videoSource?.filePath === take.filePath);
                                                     const isVideoTake = session.kind === 'video' && /\.(mp4|mov|webm|mkv|avi)$/i.test(take.filePath);
+                                                    const takeLabel = `${session.name} · ${formatTakeShortLabel(take.fileName)}`;
                                                     return (
                                                         <div
                                                             key={take.id}
@@ -547,10 +683,10 @@ export const LinkedSessionDrawer = memo(function LinkedSessionDrawer({
                                                                         type="button"
                                                                         className={styles['session-drawer__btn']}
                                                                         disabled={selectedCut === null}
-                                                                        onClick={() => assignWithCurrentRange(take.filePath, take.durationSec, { sessionId: session.id, takeId: take.id })}
+                                                                        onClick={() => insertWithCurrentRange(take.filePath, take.durationSec, takeLabel, { sessionId: session.id, takeId: take.id }, 'replace')}
                                                                     >
                                                                         <Icon icon="material-symbols:check" width={13} />
-                                                                        <span>{isCurrentAssigned === true ? '当て込み中' : '当て込む'}</span>
+                                                                        <span>{isCurrentAssigned === true ? '挿入中' : 'カットへ挿入'}</span>
                                                                     </button>
                                                                 ) : (
                                                                     <span className={styles['session-drawer__meta']}>画像テイク</span>

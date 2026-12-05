@@ -196,6 +196,7 @@
         flex-direction: column;
         min-width: 0;
         min-height: 0;
+        container-type: inline-size;
     }
 
     &__stage {
@@ -409,6 +410,125 @@
         right: 12px;
         bottom: 12px;
         gap: 6px;
+    }
+
+    // プレビュー直下の YMM4 準拠トランスポートバー (狭い中央カラムでも二次要素を畳んで見切れを防ぐ)
+    &__transport {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: 6px;
+        height: 34px;
+        padding: 0 10px;
+        border-top: 1px solid rgb(var(--color-border));
+        background: rgb(var(--background-normal));
+
+        @container (max-width: 580px) {
+            gap: 4px;
+            padding: 0 6px;
+        }
+    }
+
+    &__transport-group {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: 3px;
+    }
+
+    &__transport-sep {
+        flex-shrink: 0;
+        width: 1px;
+        height: 16px;
+        background: rgb(var(--color-border-light) / 0.6);
+
+        @container (max-width: 540px) {
+            display: none;
+        }
+    }
+
+    &__transport-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        border: 1px solid rgb(var(--color-border));
+        border-radius: 5px;
+        background: rgb(var(--background-light) / 0.4);
+        color: rgb(var(--text-light));
+        cursor: pointer;
+        transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+
+        &:hover:not(:disabled) {
+            background: rgb(var(--background-light-hover));
+            color: rgb(var(--text-normal));
+        }
+
+        &--primary {
+            width: 28px;
+            border-color: rgb(var(--color-primary));
+            background: rgb(var(--color-primary));
+            color: rgb(var(--text-normal));
+
+            &:hover:not(:disabled) {
+                background: rgb(var(--color-primary-light));
+            }
+        }
+
+        &--on {
+            border-color: rgb(var(--color-primary));
+            background: rgb(var(--color-primary) / 0.24);
+            color: rgb(var(--color-primary-light));
+        }
+    }
+
+    &__rate-select {
+        height: 24px;
+        padding: 0 4px;
+        border: 1px solid rgb(var(--color-border-light));
+        border-radius: 5px;
+        background: rgb(var(--background-dark));
+        color: rgb(var(--text-normal));
+        font-size: 11px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        cursor: pointer;
+    }
+
+    &__seek {
+        flex: 1 1 48px;
+        min-width: 40px;
+        cursor: pointer;
+    }
+
+    &__volume {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: 4px;
+    }
+
+    &__volume-slider {
+        width: 54px;
+        cursor: pointer;
+
+        @container (max-width: 580px) {
+            display: none;
+        }
+    }
+
+    &__volume-label {
+        min-width: 32px;
+        color: rgb(var(--text-light));
+        font-size: 10.5px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        text-align: right;
+
+        @container (max-width: 580px) {
+            display: none;
+        }
     }
 
     &__edit-banner {

@@ -27,7 +27,7 @@ import styles from './StoryboardPane.module.scss';
 
 import type { DragEndEvent } from '@dnd-kit/core';
 import type { ContextMenuPosition } from '~/components/ContextMenu';
-import type { VConCutItem } from '~/components/vcon/VConTimeline';
+import type { VConCutItem, VConVideoItem } from '~/components/vcon/VConTimeline';
 import type { PrevisWorldData } from '~/previs/previs-engine';
 
 const CUT_MODES: { value: VConCutItem['mode']; label: string; icon: string }[] = [
@@ -41,6 +41,7 @@ const CUT_MODES: { value: VConCutItem['mode']; label: string; icon: string }[] =
 interface StoryboardPaneProps {
     projectFolderPath: string;
     cuts: VConCutItem[];
+    videoItems?: VConVideoItem[];
     worlds: PrevisWorldData[];
     cutThumbnails: Record<string, string>;
     selectedCutId: string | null;
@@ -65,6 +66,7 @@ interface StoryboardPaneProps {
 export const StoryboardPane = memo(function StoryboardPane({
     projectFolderPath,
     cuts,
+    videoItems = [],
     worlds,
     cutThumbnails,
     selectedCutId,
@@ -178,6 +180,7 @@ export const StoryboardPane = memo(function StoryboardPane({
                             <SortableCutCard
                                 key={cut.id}
                                 cut={cut}
+                                videoItem={videoItems.find((item) => item.cutId === cut.id) ?? null}
                                 index={index}
                                 worlds={worlds}
                                 thumb3DUrl={cutThumbnails[cut.id] ?? null}
@@ -250,6 +253,7 @@ export const StoryboardPane = memo(function StoryboardPane({
 
 interface SortableCutCardProps {
     cut: VConCutItem;
+    videoItem: VConVideoItem | null;
     index: number;
     worlds: PrevisWorldData[];
     thumb3DUrl: string | null;
@@ -268,6 +272,7 @@ interface SortableCutCardProps {
  */
 function SortableCutCard({
     cut,
+    videoItem,
     index,
     worlds,
     thumb3DUrl,
@@ -324,7 +329,9 @@ function SortableCutCard({
             {/* コンパクト一覧行 (カード本体の上部をドラッグで順番入れ替え可能) */}
             <div className={styles['storyboard__summary']} {...dragAttributes} {...listeners}>
                 <div className={styles['storyboard__thumb']}>
-                    {cut.mode === 'video' && cut.videoSource ? (
+                    {videoItem !== null ? (
+                        <img src={thumbUrl(videoItem.filePath)} alt="" loading="lazy" decoding="async" draggable={false} />
+                    ) : cut.mode === 'video' && cut.videoSource ? (
                         <img src={thumbUrl(cut.videoSource.filePath)} alt="" loading="lazy" decoding="async" draggable={false} />
                     ) : cut.mode === '2d' && first2D ? (
                         <img src={thumbUrl(first2D.filePath)} alt="" loading="lazy" decoding="async" draggable={false} />

@@ -32,6 +32,12 @@ import {
     getCachedCutThumbnails,
     setCachedCutThumbnail,
 } from '~/stores/vconThumbCache';
+import {
+    MIN_VIDEO_ITEM_DURATION_SEC,
+    accommodateCutsForVideoItems,
+    findActiveVideoItemAtLocalSec,
+    splitVideoItemAtLocalSec,
+} from '~/utils/vconVideoItems';
 
 import styles from './VConStudio.module.scss';
 
@@ -40,7 +46,7 @@ import type { CanvasImageOption } from '~/components/vcon/Canvas2DEditor';
 import type { DrawerSessionSummary, GeneralVideoOption } from '~/components/vcon/LinkedSessionDrawer';
 import type { PrevisGuidesState, PrevisReferenceOverlayState } from '~/components/vcon/PrevisFinderOverlay';
 import type { VConAspectPreset } from '~/components/vcon/VConProjectSettingsModal';
-import type { AudioFileOption, VConAudioTrackItem, VConCutItem } from '~/components/vcon/VConTimeline';
+import type { AudioFileOption, VConAudioTrackItem, VConCutItem, VConVideoItem } from '~/components/vcon/VConTimeline';
 import type { PrevisCameraState } from '~/previs/camera-rig';
 import type { FrameEasing, Layer2D, SerializedObjectPose, VConFrameData } from '~/previs/interpolation';
 import type { FinderFrameRect, PrevisReadout, PrevisWorldData, ResolvedCharacterConfig } from '~/previs/previs-engine';
@@ -68,7 +74,10 @@ function worldRevisionKey(world: PrevisWorldData | null): string {
 /** 各ペインの既定サイズ (px) */
 const DEFAULT_STORYBOARD_WIDTH_PX = 316;
 const DEFAULT_DRAWER_WIDTH_PX = 340;
-const DEFAULT_TIMELINE_HEIGHT_PX = 248;
+const DEFAULT_TIMELINE_HEIGHT_PX = 286;
+
+/** トランスポートバーで切り替え可能な再生速度プリセット */
+const PLAYBACK_RATE_PRESETS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
 
 /** スマホ向けカット一覧で使う自然な日本語の種別ラベル */
 const MOBILE_MODE_LABELS: Record<VConCutItem['mode'], string> = {
@@ -88,7 +97,20 @@ export interface VConDocument {
     bpmOffsetSec: number;
     audioTracks: VConAudioTrackItem[];
     cuts: VConCutItem[];
+    videoItems?: VConVideoItem[];
     characterOverrides: Record<string, Partial<ResolvedCharacterConfig>>;
+}
+
+/**
+ * 読み込み済み VConDocument に videoItems 配列を必ず補完する。
+ * @param doc 対象の VConDocument
+ * @returns videoItems を持つ VConDocument
+ */
+function ensureVConDocument(doc: VConDocument): VConDocument & { videoItems: VConVideoItem[] } {
+    return {
+        ...doc,
+        videoItems: doc.videoItems ?? [],
+    };
 }
 
 interface VConStudioProps {
@@ -265,9 +287,9 @@ export function VConStudio({
     const isDesktop = useMediaQuery(DESKTOP_MEDIA_QUERY);
 
     // ローカルの正本ドキュメントと Undo / Redo スタック
-    const vcon = useSignal<VConDocument>(initialVCon);
-    const undoStack = useSignal<VConDocument[]>([]);
-    const redoStack = useSignal<VConDocument[]>([]);
+    const vcon = useSignal<VConDocument & { videoItems: VConVideoItem[] }>(ensureVConDocument(initialVCon));
+    const undoStack = useSignal<(VConDocument & { videoItems: VConVideoItem[] })[]>([]);
+    const redoStack = useSignal<(VConDocument & { videoItems: VConVideoItem[] })[]>([]);
 
     /**
      * 作品フォルダ内の相対パスを配信 URL へ変換する
@@ -292,7 +314,12 @@ export function VConStudio({
     })();
     const currentSec = useSignal(initialCutStartSec);
     const isPlaying = useSignal(false);
+    const playbackRate = useSignal(1.0);
+    const isRepeatEnabled = useSignal(false);
+    const masterVolume = useSignal(100);
+    const isMasterMuted = useSignal(false);
     const selectedCutId = useSignal<string | null>(initialCut?.id ?? null);
+    const selectedVideoItemId = useSignal<string | null>(null);
     const rangeCutIds = useSignal<string[]>(initialCut ? [initialCut.id] : []);
     const selectedFrameId = useSignal<string | null>(initialCut?.frames[0]?.id ?? null);
     const isStoryboardOpen = useSignal(true);
@@ -353,6 +380,12 @@ export function VConStudio({
     const onSaveVConRef = useRef(onSaveVCon);
     onSaveVConRef.current = onSaveVCon;
     const audioElementsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+    const playStartSecRef = useRef(initialCutStartSec);
+    const clipboardRef = useRef<
+    | { kind: 'videoItem'; item: VConVideoItem }
+    | { kind: 'cut'; cut: VConCutItem; videoItems: VConVideoItem[] }
+    | null
+    >(null);
 
     /**
      * 現在のローカル VCon をサーバーへ即時保存する (保存成功まで dirty 状態を維持し、失敗時も再試行できる)
@@ -392,7 +425,7 @@ export function VConStudio({
     const currentEditMode = editMode.value;
     useEffect(() => {
         if (currentEditMode !== 'none' || savedRevisionRef.current < localRevisionRef.current || inFlightSaveCountRef.current > 0) return;
-        vcon.value = initialVCon;
+        vcon.value = ensureVConDocument(initialVCon);
         if (selectedCutId.peek() === null && initialVCon.cuts[0]) {
             selectedCutId.value = initialVCon.cuts[0].id;
             rangeCutIds.value = [initialVCon.cuts[0].id];
@@ -417,9 +450,18 @@ export function VConStudio({
      * @param updater 更新関数
      * @param shouldRecordUndo Undo 履歴へ残すか
      */
-    const commitVConChange = useCallback((updater: (prev: VConDocument) => VConDocument, shouldRecordUndo = true) => {
+    const commitVConChange = useCallback((
+        updater: (prev: VConDocument & { videoItems: VConVideoItem[] }) => VConDocument & { videoItems: VConVideoItem[] },
+        shouldRecordUndo = true,
+    ) => {
         const prev = vcon.peek();
-        const next = updater(prev);
+        const rawNext = updater(prev);
+        const normalized = accommodateCutsForVideoItems(rawNext.cuts, rawNext.videoItems);
+        const next: VConDocument & { videoItems: VConVideoItem[] } = {
+            ...rawNext,
+            cuts: normalized.cuts,
+            videoItems: normalized.videoItems,
+        };
         if (shouldRecordUndo === true) {
             undoStack.value = [...undoStack.peek().slice(-39), prev];
             redoStack.value = [];
@@ -668,15 +710,58 @@ export function VConStudio({
         return () => observer.disconnect();
     }, [editMode, editMode.value, draftCamera, draftCamera.value.aspect, projectAspect, finderRect]);
 
-    // 動画モードカットの <video> 同期 (指定された outSec を越えた部分は最終フレームで停止して保持する)
+    const projectFps = Math.max(1, vcon.value.fps || 24);
+    const selectedVideoItem = useMemo(
+        () => vcon.value.videoItems.find((item) => item.id === selectedVideoItemId.value) ?? null,
+        [vcon.value.videoItems, selectedVideoItemId.value],
+    );
+
+    // 現在再生位置に重なる完成動画アイテム、またはレガシー動画ソースを解決する
+    const activeVideoPlayback = useMemo(() => {
+        if (editMode.value !== 'none' || activePlayback === null) return null;
+        const cutItems = vcon.value.videoItems.filter((item) => item.cutId === activePlayback.cut.id);
+        const match = findActiveVideoItemAtLocalSec(cutItems, activePlayback.localSec);
+        if (match !== null) {
+            return {
+                kind: 'videoItem' as const,
+                item: match.item,
+                filePath: match.item.filePath,
+                sourceTimeSec: match.sourceTimeSec,
+                outSec: match.item.outSec,
+                muted: match.item.muted,
+                volume: match.item.volume,
+            };
+        }
+        if (activePlayback.cut.mode === 'video' && activePlayback.cut.videoSource !== undefined) {
+            return {
+                kind: 'legacy' as const,
+                item: null,
+                filePath: activePlayback.cut.videoSource.filePath,
+                sourceTimeSec: activePlayback.cut.videoSource.inSec + activePlayback.localSec,
+                outSec: activePlayback.cut.videoSource.outSec,
+                muted: activePlayback.cut.videoSource.muted,
+                volume: 100,
+            };
+        }
+        return null;
+    }, [editMode.value, activePlayback, vcon.value.videoItems]);
+
+    // 完成動画アイテムまたは動画モードカットの <video> 同期 (停止中の1フレーム移動でも確実に描画を更新する)
     useEffect(() => {
         const video = videoRef.current;
-        if (video === null || activeCut?.mode !== 'video' || !activeCut.videoSource) return;
-        const { inSec, outSec } = activeCut.videoSource;
-        const rawTarget = inSec + activeLocalSec;
-        const isPastOut = rawTarget >= outSec - 0.02;
-        const targetTime = Math.min(rawTarget, outSec);
-        if (Math.abs(video.currentTime - targetTime) > 0.12) {
+        if (video === null || activeVideoPlayback === null) return;
+        const { sourceTimeSec, outSec, muted, volume } = activeVideoPlayback;
+        const isPastOut = sourceTimeSec >= outSec - 0.015;
+        const targetTime = Math.min(sourceTimeSec, outSec);
+        const effectiveRate = playbackRate.value;
+        if (Math.abs(video.playbackRate - effectiveRate) > 0.001) {
+            video.playbackRate = effectiveRate;
+        }
+        const effectiveMuted = muted === true || isMasterMuted.value === true || masterVolume.value <= 0;
+        video.muted = effectiveMuted;
+        video.volume = Math.min(1, Math.max(0, (volume / 100) * (masterVolume.value / 100)));
+        const seekTolerance = isPlaying.value === true ? 0.14 : 0.01;
+        if (Math.abs(video.currentTime - targetTime) > seekTolerance) {
             video.currentTime = targetTime;
         }
         if (isPlaying.value === true && isPastOut === false && video.paused === true) {
@@ -684,9 +769,9 @@ export function VConStudio({
         } else if ((isPlaying.value === false || isPastOut === true) && video.paused === false) {
             video.pause();
         }
-    }, [activeCut, activeLocalSec, isPlaying.value]);
+    }, [activeVideoPlayback, isPlaying.value, playbackRate.value, masterVolume.value, isMasterMuted.value]);
 
-    // BGM トラックの同期再生と REAPER 風フェード音量適用
+    // BGM トラックの同期再生と REAPER 風フェード音量・再生速度・マスター音量の適用
     useEffect(() => {
         const map = audioElementsRef.current;
         const activeIds = new Set(vcon.value.audioTracks.map((t) => t.id));
@@ -697,6 +782,8 @@ export function VConStudio({
                 map.delete(id);
             }
         }
+        const rate = playbackRate.value;
+        const masterScale = isMasterMuted.value === true ? 0 : Math.min(Math.max(masterVolume.value / 100, 0), 1);
         for (const track of vcon.value.audioTracks) {
             const src = toProjectFileUrl(track.filePath);
             let el = map.get(track.id);
@@ -707,17 +794,20 @@ export function VConStudio({
             } else if (el.getAttribute('src') !== src) {
                 el.src = src;
             }
+            if (Math.abs(el.playbackRate - rate) > 0.001) {
+                el.playbackRate = rate;
+            }
             const t = currentSec.value;
             const itemLen = Math.max(track.outSec - track.inSec, 0.2);
             const rel = t - track.startSec;
-            const isInside = rel >= 0 && rel <= itemLen && track.muted === false;
+            const isInside = rel >= 0 && rel <= itemLen && track.muted === false && masterScale > 0;
             if (isPlaying.value === true && isInside === true) {
                 const desired = track.inSec + rel;
                 if (Math.abs(el.currentTime - desired) > 0.25) {
                     el.currentTime = desired;
                 }
                 // VCon.json の volume は 0〜400 (%) 基準のため 0〜1 へ正規化する
-                let gain = Math.min(Math.max(track.volume / 100, 0), 1);
+                let gain = Math.min(Math.max(track.volume / 100, 0), 1) * masterScale;
                 if (track.fadeInSec > 0 && rel < track.fadeInSec) {
                     gain *= rel / track.fadeInSec;
                 }
@@ -732,7 +822,7 @@ export function VConStudio({
                 el.pause();
             }
         }
-    }, [vcon.value.audioTracks, currentSec.value, isPlaying.value, toProjectFileUrl]);
+    }, [vcon.value.audioTracks, currentSec.value, isPlaying.value, playbackRate.value, masterVolume.value, isMasterMuted.value, toProjectFileUrl]);
 
     // アンマウント時に BGM 再生を停止する
     useEffect(() => () => {
@@ -742,7 +832,7 @@ export function VConStudio({
         audioElementsRef.current.clear();
     }, []);
 
-    // タイムライン再生のフレームループ
+    // タイムライン再生のフレームループ (再生速度とリピート設定を反映する)
     useEffect(() => {
         if (isPlaying.value === false) return;
         let rafId = 0;
@@ -750,11 +840,17 @@ export function VConStudio({
         const step = (now: number) => {
             // 一時停止から React の Effect が片付くまでに予約済みのフレームが実行されることがある
             if (isPlaying.peek() === false) return;
-            const dt = Math.min((now - prev) / 1000, 0.1);
+            const dt = Math.min((now - prev) / 1000, 0.1) * playbackRate.peek();
             prev = now;
+            const total = Math.max(cutTimeline.totalSec, 0.2);
             const next = currentSec.peek() + dt;
-            if (next >= Math.max(cutTimeline.totalSec, 0.2)) {
-                currentSec.value = 0;
+            if (next >= total) {
+                if (isRepeatEnabled.peek() === true) {
+                    currentSec.value = 0;
+                    rafId = requestAnimationFrame(step);
+                    return;
+                }
+                currentSec.value = total;
                 isPlaying.value = false;
                 return;
             }
@@ -763,7 +859,7 @@ export function VConStudio({
         };
         rafId = requestAnimationFrame(step);
         return () => cancelAnimationFrame(rafId);
-    }, [isPlaying.value, cutTimeline.totalSec, currentSec, isPlaying]);
+    }, [isPlaying.value, cutTimeline.totalSec, currentSec, isPlaying, playbackRate, isRepeatEnabled]);
 
     /**
      * Undo を実行する
@@ -1024,17 +1120,472 @@ export function VConStudio({
         });
     };
 
-    // グローバルキーボードショートカット
+    /**
+     * 再生と一時停止を切り替える (再生開始時の位置を記憶して Ctrl+Space 停止で戻れるようにする)。
+     */
+    const handleTogglePlay = useCallback(() => {
+        if (isPlaying.peek() === false) {
+            const total = Math.max(cutTimeline.totalSec, 0.2);
+            if (currentSec.peek() >= total - 0.01) {
+                currentSec.value = 0;
+            }
+            playStartSecRef.current = currentSec.peek();
+            isPlaying.value = true;
+        } else {
+            isPlaying.value = false;
+        }
+    }, [isPlaying, currentSec, cutTimeline.totalSec]);
+
+    /**
+     * 再生を停止して再生開始位置へ戻る (すでに停止して開始位置にある場合は先頭へ戻る)。
+     */
+    const handleStopPlayback = useCallback(() => {
+        const wasPlaying = isPlaying.peek();
+        isPlaying.value = false;
+        const start = Math.min(Math.max(0, playStartSecRef.current), cutTimeline.totalSec);
+        if (wasPlaying === true || Math.abs(currentSec.peek() - start) > 0.01) {
+            currentSec.value = start;
+        } else {
+            currentSec.value = 0;
+            playStartSecRef.current = 0;
+        }
+    }, [isPlaying, currentSec, cutTimeline.totalSec]);
+
+    /**
+     * 現在のプロジェクト fps に従って指定フレーム数だけ移動する。
+     * @param deltaFrames 移動するフレーム数 (正で前進、負で後退)
+     */
+    const handleStepFrames = useCallback((deltaFrames: number) => {
+        if (isPlaying.peek() === true) {
+            isPlaying.value = false;
+        }
+        const curFrame = Math.round(currentSec.peek() * projectFps);
+        const maxFrame = Math.max(0, Math.round(cutTimeline.totalSec * projectFps));
+        const nextFrame = Math.min(maxFrame, Math.max(0, curFrame + deltaFrames));
+        currentSec.value = nextFrame / projectFps;
+    }, [isPlaying, currentSec, projectFps, cutTimeline.totalSec]);
+
+    /**
+     * 前または次の編集点 (カット境界・完成動画アイテム端・キーフレーム・先頭/末尾) へ移動する。
+     * @param direction -1 で前、1 で次
+     */
+    const handleSeekEditPoint = useCallback((direction: -1 | 1) => {
+        const doc = vcon.peek();
+        const points = new Set<number>([0, cutTimeline.totalSec]);
+        const startByCutId = new Map<string, number>();
+        for (const entry of cutTimeline.list) {
+            points.add(entry.startSec);
+            points.add(entry.endSec);
+            startByCutId.set(entry.cut.id, entry.startSec);
+            for (const frame of entry.cut.frames) {
+                points.add(entry.startSec + frame.offsetSec);
+            }
+        }
+        for (const item of doc.videoItems) {
+            const cutStart = startByCutId.get(item.cutId);
+            if (cutStart === undefined) continue;
+            const itemStart = cutStart + item.offsetInCutSec;
+            const itemEnd = itemStart + Math.max(0, item.outSec - item.inSec);
+            points.add(itemStart);
+            points.add(itemEnd);
+        }
+        const sorted = [...points].sort((left, right) => left - right);
+        const now = currentSec.peek();
+        const epsilon = 0.005;
+        if (direction < 0) {
+            for (let idx = sorted.length - 1; idx >= 0; idx -= 1) {
+                if (sorted[idx] < now - epsilon) {
+                    currentSec.value = sorted[idx];
+                    return;
+                }
+            }
+            currentSec.value = 0;
+        } else {
+            for (const point of sorted) {
+                if (point > now + epsilon) {
+                    currentSec.value = point;
+                    return;
+                }
+            }
+            currentSec.value = cutTimeline.totalSec;
+        }
+    }, [vcon, cutTimeline, currentSec]);
+
+    /**
+     * 再生速度をプリセットの1段階上げ下げする。
+     * @param delta -1 で減速、1 で加速
+     */
+    const handleAdjustPlaybackRate = useCallback((delta: -1 | 1) => {
+        const cur = playbackRate.peek();
+        let idx = PLAYBACK_RATE_PRESETS.findIndex((preset) => Math.abs(preset - cur) < 0.01);
+        if (idx === -1) idx = 3;
+        const nextIdx = Math.min(PLAYBACK_RATE_PRESETS.length - 1, Math.max(0, idx + delta));
+        const nextRate = PLAYBACK_RATE_PRESETS[nextIdx];
+        if (nextRate !== cur) {
+            playbackRate.value = nextRate;
+            onNotify(`再生速度を x${nextRate.toFixed(2).replace(/\.?0+$/, '')} にしました。`);
+        }
+    }, [playbackRate, onNotify]);
+
+    /**
+     * 指定カットへ完成動画アイテムを挿入する (アイテムがカットより長ければ所属カットを自動伸長する)。
+     * @param cutId 所属先のカット ID
+     * @param source 挿入する動画の情報
+     * @param mode replace で既存アイテムを差し替え、append で末尾へ追加配置
+     */
+    const handleInsertVideoItem = useCallback((
+        cutId: string,
+        source: {
+            filePath: string;
+            inSec: number;
+            outSec: number;
+            sourceDurationSec?: number;
+            label?: string;
+            takeRef?: { sessionId: string; takeId: string };
+        },
+        mode: 'replace' | 'append' = 'replace',
+    ) => {
+        const prevDoc = vcon.peek();
+        const targetCut = prevDoc.cuts.find((cut) => cut.id === cutId);
+        if (targetCut === undefined) return;
+        const existingInCut = prevDoc.videoItems.filter((item) => item.cutId === cutId);
+        const replaceTarget = mode === 'replace'
+            ? (existingInCut.find((item) => item.id === selectedVideoItemId.peek()) ?? existingInCut[0] ?? null)
+            : null;
+        const offsetInCutSec = replaceTarget !== null
+            ? replaceTarget.offsetInCutSec
+            : existingInCut.reduce((maxEnd, item) => Math.max(maxEnd, item.offsetInCutSec + (item.outSec - item.inSec)), 0);
+        const newItem: VConVideoItem = {
+            id: replaceTarget?.id ?? `vid_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            cutId,
+            offsetInCutSec: Math.round(offsetInCutSec * 240) / 240,
+            filePath: source.filePath,
+            inSec: source.inSec,
+            outSec: source.outSec,
+            sourceDurationSec: source.sourceDurationSec,
+            muted: false,
+            volume: 100,
+            label: source.label,
+            takeRef: source.takeRef,
+        };
+        const requiredEnd = newItem.offsetInCutSec + (newItem.outSec - newItem.inSec);
+        const isExtended = requiredEnd > targetCut.durationSec + 1e-4;
+        commitVConChange((prev) => {
+            const nextItems = replaceTarget !== null
+                ? prev.videoItems.map((item) => (item.id === replaceTarget.id ? newItem : item))
+                : [...prev.videoItems, newItem];
+            const nextCuts = prev.cuts.map((cut) => (
+                cut.id === cutId
+                    ? {
+                        ...cut,
+                        selectedTakeRef: source.takeRef ?? cut.selectedTakeRef,
+                        linkedSessionIds: source.takeRef
+                            ? [...new Set([...cut.linkedSessionIds, source.takeRef.sessionId])]
+                            : cut.linkedSessionIds,
+                    }
+                    : cut
+            ));
+            return { ...prev, cuts: nextCuts, videoItems: nextItems };
+        });
+        selectedVideoItemId.value = newItem.id;
+        selectedCutId.value = cutId;
+        const rangeText = `${source.inSec.toFixed(1)}s〜${source.outSec.toFixed(1)}s`;
+        if (isExtended === true) {
+            onNotify(`完成動画を挿入し、所属カットを ${requiredEnd.toFixed(1)}s へ自動延長しました (${rangeText})。`);
+        } else {
+            onNotify(`完成動画をカットへ挿入しました (${rangeText})。`);
+        }
+    }, [vcon, selectedVideoItemId, selectedCutId, commitVConChange, onNotify]);
+
+    /**
+     * 完成動画アイテムの切り出し位置・所属カット・配置位置・ミュートを更新する (伸長時はカットを自動延長する)。
+     * @param itemId 対象アイテム ID
+     * @param patch 変更する項目
+     */
+    const handleUpdateVideoItem = useCallback((itemId: string, patch: Partial<VConVideoItem>) => {
+        commitVConChange((prev) => ({
+            ...prev,
+            videoItems: prev.videoItems.map((item) => (item.id === itemId ? { ...item, ...patch } : item)),
+        }));
+    }, [commitVConChange]);
+
+    /**
+     * 完成動画アイテムを削除する (isRipple が true なら同カット内の後続アイテムとカット末尾も左寄せする)。
+     * @param itemId 削除するアイテム ID
+     * @param isRipple 左寄せ削除か
+     */
+    const handleDeleteVideoItem = useCallback((itemId: string, isRipple = false) => {
+        const doc = vcon.peek();
+        const target = doc.videoItems.find((item) => item.id === itemId);
+        if (target === undefined) return;
+        const removedLength = Math.max(0, target.outSec - target.inSec);
+        const label = target.label ?? (target.filePath.split('/').pop() ?? '完成動画');
+        commitVConChange((prev) => {
+            const remaining = prev.videoItems
+                .filter((item) => item.id !== itemId)
+                .map((item) => {
+                    if (isRipple === false || item.cutId !== target.cutId || item.offsetInCutSec < target.offsetInCutSec) {
+                        return item;
+                    }
+                    return { ...item, offsetInCutSec: Math.max(0, Math.round((item.offsetInCutSec - removedLength) * 240) / 240) };
+                });
+            const nextCuts = isRipple === true
+                ? prev.cuts.map((cut) => {
+                    if (cut.id !== target.cutId) return cut;
+                    const maxItemEnd = remaining
+                        .filter((item) => item.cutId === cut.id)
+                        .reduce((maxVal, item) => Math.max(maxVal, item.offsetInCutSec + (item.outSec - item.inSec)), 0);
+                    const nextDur = Math.max(0.25, maxItemEnd, Math.round((cut.durationSec - removedLength) * 240) / 240);
+                    return { ...cut, durationSec: nextDur };
+                })
+                : prev.cuts;
+            return { ...prev, cuts: nextCuts, videoItems: remaining };
+        });
+        if (selectedVideoItemId.peek() === itemId) {
+            selectedVideoItemId.value = null;
+        }
+        void showSnackbar('info', isRipple === true ? `「${label}」を削除して左寄せしました。` : `完成動画「${label}」を削除しました。`, {
+            timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+            actions: [{
+                label: '元に戻す',
+                icon: 'material-symbols:undo',
+                onPress: handleUndo,
+            }],
+        });
+    }, [vcon, commitVConChange, selectedVideoItemId, handleUndo]);
+
+    /**
+     * 所属カットの末尾を、そのカットに属する完成動画アイテムの末尾へ合わせる。
+     * @param itemId 基準にするアイテム ID
+     */
+    const handleFitCutToVideoItem = useCallback((itemId: string) => {
+        const doc = vcon.peek();
+        const target = doc.videoItems.find((item) => item.id === itemId);
+        if (target === undefined) return;
+        const maxEnd = doc.videoItems
+            .filter((item) => item.cutId === target.cutId)
+            .reduce((acc, item) => Math.max(acc, item.offsetInCutSec + (item.outSec - item.inSec)), 0);
+        const nextDur = Math.max(0.25, Math.round(maxEnd * 240) / 240);
+        commitVConChange((prev) => ({
+            ...prev,
+            cuts: prev.cuts.map((cut) => (cut.id === target.cutId ? { ...cut, durationSec: nextDur } : cut)),
+        }));
+        onNotify(`所属カットの尺を完成動画の末尾 (${nextDur.toFixed(2)}s) に合わせました。`);
+    }, [vcon, commitVConChange, onNotify]);
+
+    /**
+     * 再生位置でカットを前後2つへ分割する (所属する完成動画アイテムも前後カットへ適切に振り分け・分割する)。
+     */
+    const handleSplitCutAtPlayhead = useCallback(() => {
+        if (activePlayback === null) return;
+        const orig = activePlayback.cut;
+        const splitAt = Math.round(activePlayback.localSec * projectFps) / projectFps;
+        if (splitAt < 0.25 || orig.durationSec - splitAt < 0.25) {
+            onNotify('分割するにはカットの端から 0.25 秒以上離してください。');
+            return;
+        }
+        const secondDuration = Math.round((orig.durationSec - splitAt) * projectFps) / projectFps;
+        const cutWorld = worlds.find((w) => w.id === orig.worldId) ?? worlds[0] ?? null;
+        const evalSplit = evaluateCutFramesAtTime(orig.frames, splitAt, buildWorldDefaultPoses(cutWorld));
+        const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const secondCutId = `cut_${suffix}`;
+
+        const priorFrames = orig.frames.filter((f) => f.offsetSec < splitAt - 1e-4);
+        const hasTrailingKey = orig.frames.some((f) => f.offsetSec > splitAt + 1e-4);
+        const firstEndFrame: VConFrameData = {
+            id: `frm_split_end_${suffix}`,
+            offsetSec: splitAt,
+            easing: 'linear',
+            camera: previsCameraToSerialized(evalSplit.camera),
+            objects: evalSplit.objects,
+            layers2d: evalSplit.layers2d.map((layer) => ({ ...layer })),
+            canvasBg: evalSplit.canvasBg,
+        };
+        const firstFrames = hasTrailingKey === true
+            ? [...(priorFrames.length > 0 ? priorFrames : [orig.frames[0]]), firstEndFrame]
+            : (priorFrames.length > 0 ? priorFrames : [orig.frames[0]]);
+        const firstVideoSource = orig.videoSource
+            ? {
+                ...orig.videoSource,
+                outSec: Math.max(orig.videoSource.inSec + 0.05, Math.min(orig.videoSource.outSec, orig.videoSource.inSec + splitAt)),
+            }
+            : undefined;
+
+        const secondStartFrame: VConFrameData = {
+            id: `frm_split_${suffix}`,
+            offsetSec: 0,
+            easing: 'linear',
+            camera: previsCameraToSerialized(evalSplit.camera),
+            objects: evalSplit.objects,
+            layers2d: evalSplit.layers2d.map((layer) => ({ ...layer })),
+            canvasBg: evalSplit.canvasBg,
+        };
+        const trailingFrames: VConFrameData[] = orig.frames
+            .filter((f) => f.offsetSec > splitAt + 1e-4)
+            .map((f, idx) => ({
+                ...f,
+                id: `frm_s${idx}_${suffix}`,
+                offsetSec: Math.round((f.offsetSec - splitAt) * projectFps) / projectFps,
+            }));
+        const secondVideoSource = orig.videoSource
+            ? {
+                ...orig.videoSource,
+                inSec: Math.min(
+                    Math.max(orig.videoSource.inSec, orig.videoSource.outSec - 0.05),
+                    orig.videoSource.inSec + splitAt,
+                ),
+            }
+            : undefined;
+        const secondDialogues = orig.dialogues
+            .filter((d) => d.offsetSec + d.durationSec > splitAt)
+            .map((d, idx) => {
+                const nextOffset = Math.max(0, d.offsetSec - splitAt);
+                const nextDur = Math.max(0.1, Math.min(secondDuration - nextOffset, d.offsetSec + d.durationSec - Math.max(d.offsetSec, splitAt)));
+                return { ...d, id: `dlg_s${idx}_${suffix}`, offsetSec: nextOffset, durationSec: nextDur };
+            });
+
+        const second: VConCutItem = {
+            ...orig,
+            id: secondCutId,
+            title: `${orig.title} (後半)`,
+            durationSec: secondDuration,
+            frames: [secondStartFrame, ...trailingFrames],
+            videoSource: secondVideoSource,
+            dialogues: secondDialogues,
+            linkedSessionIds: [...orig.linkedSessionIds],
+        };
+
+        commitVConChange((prev) => {
+            const idx = prev.cuts.findIndex((c) => c.id === orig.id);
+            if (idx === -1) return prev;
+            const copy = [...prev.cuts];
+            copy[idx] = {
+                ...copy[idx],
+                durationSec: splitAt,
+                frames: firstFrames.length > 0 ? firstFrames : [orig.frames[0]],
+                videoSource: firstVideoSource,
+            };
+            copy.splice(idx + 1, 0, second);
+            // 分割元カットに属する完成動画アイテムも、前半・後半・跨ぎ分割へ振り分ける
+            const nextVideoItems: VConVideoItem[] = [];
+            prev.videoItems.forEach((item, itemIdx) => {
+                if (item.cutId !== orig.id) {
+                    nextVideoItems.push(item);
+                    return;
+                }
+                const itemEnd = item.offsetInCutSec + (item.outSec - item.inSec);
+                if (itemEnd <= splitAt + 1e-4) {
+                    nextVideoItems.push(item);
+                } else if (item.offsetInCutSec >= splitAt - 1e-4) {
+                    nextVideoItems.push({
+                        ...item,
+                        cutId: secondCutId,
+                        offsetInCutSec: Math.max(0, Math.round((item.offsetInCutSec - splitAt) * 240) / 240),
+                    });
+                } else {
+                    const splitRes = splitVideoItemAtLocalSec(item, splitAt, `vid_s${itemIdx}_${suffix}`, MIN_VIDEO_ITEM_DURATION_SEC);
+                    if (splitRes !== null) {
+                        nextVideoItems.push(splitRes.first);
+                        nextVideoItems.push({ ...splitRes.second, cutId: secondCutId, offsetInCutSec: 0 });
+                    } else {
+                        nextVideoItems.push(item);
+                    }
+                }
+            });
+            return { ...prev, cuts: copy, videoItems: nextVideoItems };
+        });
+        onNotify('再生位置でカットを2つに分割し、後半へ状態を引き継ぎました。');
+    }, [activePlayback, projectFps, worlds, commitVConChange, onNotify]);
+
+    /**
+     * 再生位置で選択中の完成動画アイテム (または再生位置にある完成動画アイテム・カット) を分割する (S キー)。
+     */
+    const handleSplitSelectedAtPlayhead = useCallback(() => {
+        if (activePlayback === null) return;
+        const doc = vcon.peek();
+        const cutItems = doc.videoItems.filter((item) => item.cutId === activePlayback.cut.id);
+        const preferredItem = cutItems.find((item) => item.id === selectedVideoItemId.peek())
+            ?? findActiveVideoItemAtLocalSec(cutItems, activePlayback.localSec)?.item
+            ?? null;
+        if (preferredItem !== null) {
+            const localSplitSec = Math.round(activePlayback.localSec * projectFps) / projectFps;
+            const secondId = `vid_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+            const splitRes = splitVideoItemAtLocalSec(
+                preferredItem,
+                localSplitSec,
+                secondId,
+                Math.max(MIN_VIDEO_ITEM_DURATION_SEC, 1 / projectFps),
+            );
+            if (splitRes !== null) {
+                commitVConChange((prev) => ({
+                    ...prev,
+                    videoItems: prev.videoItems.flatMap((item) => (
+                        item.id === preferredItem.id ? [splitRes.first, splitRes.second] : [item]
+                    )),
+                }));
+                selectedVideoItemId.value = splitRes.second.id;
+                onNotify('再生位置で完成動画アイテムを2つに分割しました。');
+                return;
+            }
+            if (selectedVideoItemId.peek() === preferredItem.id) {
+                onNotify('完成動画アイテムの端から離した位置に再生ヘッドを置いて分割してください。');
+                return;
+            }
+        }
+        handleSplitCutAtPlayhead();
+    }, [activePlayback, vcon, selectedVideoItemId, projectFps, commitVConChange, onNotify, handleSplitCutAtPlayhead]);
+
+    /**
+     * 指定カットを削除する (最後の1件は残し、所属する完成動画アイテムも削除してスナックバーから元に戻せるようにする)。
+     * @param cutId 削除するカット ID
+     */
+    const handleDeleteCut = useCallback((cutId: string) => {
+        const currentCuts = vcon.peek().cuts;
+        if (currentCuts.length <= 1) return;
+        const target = currentCuts.find((c) => c.id === cutId);
+        const targetIndex = currentCuts.findIndex((c) => c.id === cutId);
+        const targetLabel = target ? `C${String(targetIndex + 1).padStart(2, '0')} ${target.title || '無題カット'}` : 'カット';
+        const selVideo = vcon.peek().videoItems.find((item) => item.id === selectedVideoItemId.peek());
+        commitVConChange((prev) => {
+            if (prev.cuts.length <= 1) return prev;
+            return {
+                ...prev,
+                cuts: prev.cuts.filter((c) => c.id !== cutId),
+                videoItems: prev.videoItems.filter((item) => item.cutId !== cutId),
+            };
+        });
+        if (selVideo !== undefined && selVideo.cutId === cutId) {
+            selectedVideoItemId.value = null;
+        }
+        void showSnackbar('info', `「${targetLabel}」を削除しました。`, {
+            timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+            actions: [{
+                label: '元に戻す',
+                icon: 'material-symbols:undo',
+                onPress: handleUndo,
+            }],
+        });
+    }, [vcon, selectedVideoItemId, commitVConChange, handleUndo]);
+
+    // グローバルキーボードショートカット (YMM4 互換操作系)
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
             const target = event.target;
             // 入力欄・モーダル・メニュー操作中はスタジオ側のショートカットを奪わない
             if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]')) return;
 
-            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+            const hasModifier = event.ctrlKey || event.metaKey;
+            const lowerKey = event.key.toLowerCase();
+
+            if (hasModifier === true && lowerKey === 'z') {
                 event.preventDefault();
-                if (event.shiftKey) handleRedo();
+                if (event.shiftKey === true) handleRedo();
                 else handleUndo();
+                return;
+            }
+            if (hasModifier === true && lowerKey === 'y') {
+                event.preventDefault();
+                handleRedo();
                 return;
             }
             if (editMode.peek() !== 'none') {
@@ -1042,35 +1593,142 @@ export function VConStudio({
                     // 3D/2D 編集中の誤打鍵で作業が消えないよう、Escape 単体では破棄せず操作先を案内する
                     event.preventDefault();
                     onNotify('編集中です。変更を破棄するには下の「破棄」ボタンを押してください。');
-                } else if (editMode.peek() === '3d' && event.key.toLowerCase() === 'w') {
+                } else if (editMode.peek() === '3d' && lowerKey === 'w') {
                     transformMode.value = 'translate';
                     engineRef.current?.setTransformMode('translate');
-                } else if (editMode.peek() === '3d' && event.key.toLowerCase() === 'e') {
+                } else if (editMode.peek() === '3d' && lowerKey === 'e') {
                     transformMode.value = 'rotate';
                     engineRef.current?.setTransformMode('rotate');
                 }
                 return;
             }
+
             if (event.code === 'Space') {
+                if (hasModifier === true) {
+                    event.preventDefault();
+                    handleStopPlayback();
+                    return;
+                }
                 // ボタンやリンクにフォーカスがあるときはキーボード操作を優先する
                 if (target instanceof Element && target.closest('button, a, [role="button"]')) return;
                 event.preventDefault();
-                isPlaying.value = !isPlaying.peek();
+                handleTogglePlay();
             } else if (event.code === 'Home') {
                 event.preventDefault();
                 currentSec.value = 0;
+            } else if (event.code === 'End') {
+                event.preventDefault();
+                currentSec.value = cutTimeline.totalSec;
             } else if (event.code === 'ArrowRight') {
                 event.preventDefault();
-                currentSec.value = Math.min(cutTimeline.totalSec, Math.round((currentSec.peek() + 1 / 24) * 24) / 24);
+                if (hasModifier === true) handleSeekEditPoint(1);
+                else handleStepFrames(1);
             } else if (event.code === 'ArrowLeft') {
                 event.preventDefault();
-                currentSec.value = Math.max(0, Math.round((currentSec.peek() - 1 / 24) * 24) / 24);
-            } else if (event.code === 'KeyJ') {
+                if (hasModifier === true) handleSeekEditPoint(-1);
+                else handleStepFrames(-1);
+            } else if (hasModifier === true && (event.code === 'Comma' || event.key === ',')) {
                 event.preventDefault();
-                currentSec.value = Math.max(0, Math.round((currentSec.peek() - 5) * 24) / 24);
-            } else if (event.code === 'KeyL') {
+                handleAdjustPlaybackRate(-1);
+            } else if (hasModifier === true && (event.code === 'Period' || event.key === '.')) {
                 event.preventDefault();
-                currentSec.value = Math.min(cutTimeline.totalSec, Math.round((currentSec.peek() + 5) * 24) / 24);
+                handleAdjustPlaybackRate(1);
+            } else if (hasModifier === false && event.altKey === false && event.code === 'KeyS') {
+                event.preventDefault();
+                handleSplitSelectedAtPlayhead();
+            } else if (event.key === 'Delete') {
+                event.preventDefault();
+                const selItem = selectedVideoItemId.peek();
+                if (selItem !== null) {
+                    handleDeleteVideoItem(selItem, event.shiftKey);
+                } else if (selectedCutId.peek() !== null) {
+                    handleDeleteCut(selectedCutId.peek()!);
+                }
+            } else if (hasModifier === true && lowerKey === 'a') {
+                event.preventDefault();
+                const allIds = vcon.peek().cuts.map((c) => c.id);
+                rangeCutIds.value = allIds;
+                if (allIds.length > 0) {
+                    onNotify(`全 ${allIds.length} カットを選択しました。`);
+                }
+            } else if (hasModifier === true && (lowerKey === 'c' || lowerKey === 'x')) {
+                const doc = vcon.peek();
+                const selItem = doc.videoItems.find((item) => item.id === selectedVideoItemId.peek()) ?? null;
+                if (selItem !== null) {
+                    event.preventDefault();
+                    clipboardRef.current = { kind: 'videoItem', item: { ...selItem } };
+                    if (lowerKey === 'x') {
+                        handleDeleteVideoItem(selItem.id, false);
+                    } else {
+                        onNotify('完成動画アイテムをコピーしました。');
+                    }
+                    return;
+                }
+                const selCut = doc.cuts.find((cut) => cut.id === selectedCutId.peek()) ?? null;
+                if (selCut !== null) {
+                    event.preventDefault();
+                    const attached = doc.videoItems.filter((item) => item.cutId === selCut.id).map((item) => ({ ...item }));
+                    clipboardRef.current = { kind: 'cut', cut: structuredClone(selCut), videoItems: attached };
+                    if (lowerKey === 'x' && doc.cuts.length > 1) {
+                        handleDeleteCut(selCut.id);
+                    } else {
+                        onNotify(`カット「${selCut.title || '無題カット'}」をコピーしました。`);
+                    }
+                }
+            } else if (hasModifier === true && lowerKey === 'v') {
+                const clip = clipboardRef.current;
+                if (clip === null) return;
+                event.preventDefault();
+                const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+                if (clip.kind === 'videoItem') {
+                    const targetCutId = activePlayback?.cut.id ?? selectedCutId.peek() ?? vcon.peek().cuts[0]?.id;
+                    if (targetCutId === undefined) return;
+                    const offset = activePlayback !== null && activePlayback.cut.id === targetCutId
+                        ? Math.max(0, Math.round(activePlayback.localSec * projectFps) / projectFps)
+                        : 0;
+                    const pasted: VConVideoItem = {
+                        ...clip.item,
+                        id: `vid_${suffix}`,
+                        cutId: targetCutId,
+                        offsetInCutSec: offset,
+                    };
+                    commitVConChange((prev) => ({
+                        ...prev,
+                        videoItems: [...prev.videoItems, pasted],
+                    }));
+                    selectedVideoItemId.value = pasted.id;
+                    selectedCutId.value = targetCutId;
+                    onNotify('完成動画アイテムを現在の位置へ貼り付けました。');
+                } else {
+                    const pastedCutId = `cut_${suffix}`;
+                    const pastedCut: VConCutItem = {
+                        ...structuredClone(clip.cut),
+                        id: pastedCutId,
+                        title: `${clip.cut.title} (複製)`,
+                        frames: clip.cut.frames.map((f, idx) => ({ ...f, id: `frm_p${idx}_${suffix}` })),
+                    };
+                    const pastedVideos: VConVideoItem[] = clip.videoItems.map((item, idx) => ({
+                        ...item,
+                        id: `vid_p${idx}_${suffix}`,
+                        cutId: pastedCutId,
+                    }));
+                    commitVConChange((prev) => {
+                        const curIdx = prev.cuts.findIndex((c) => c.id === selectedCutId.peek());
+                        const insertAt = curIdx >= 0 ? curIdx + 1 : prev.cuts.length;
+                        const copy = [...prev.cuts];
+                        copy.splice(insertAt, 0, pastedCut);
+                        return { ...prev, cuts: copy, videoItems: [...prev.videoItems, ...pastedVideos] };
+                    });
+                    selectedCutId.value = pastedCutId;
+                    rangeCutIds.value = [pastedCutId];
+                    onNotify('カットを貼り付けました。');
+                }
+            } else if (hasModifier === false && event.code === 'KeyJ') {
+                event.preventDefault();
+                currentSec.value = Math.max(0, Math.round((currentSec.peek() - 5) * projectFps) / projectFps);
+            } else if (hasModifier === false && event.code === 'KeyL') {
+                event.preventDefault();
+                currentSec.value = Math.min(cutTimeline.totalSec, Math.round((currentSec.peek() + 5) * projectFps) / projectFps);
             }
         };
         window.addEventListener('keydown', onKeyDown);
@@ -1221,8 +1879,7 @@ export function VConStudio({
     }, [commitVConChange]);
 
     /**
-     * 指定カットを直後に複製する
-     *
+     * 指定カットを直後に複製する (所属する完成動画アイテムも複製先カットへ引き継ぐ)。
      * @param cutId 複製元のカット ID
      */
     const handleDuplicateCut = useCallback((cutId: string) => {
@@ -1230,42 +1887,26 @@ export function VConStudio({
             const idx = prev.cuts.findIndex((c) => c.id === cutId);
             if (idx === -1) return prev;
             const orig = prev.cuts[idx];
+            const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+            const dupCutId = `cut_${suffix}`;
             const dup: VConCutItem = {
                 ...orig,
-                id: `cut_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                id: dupCutId,
                 title: `${orig.title} (複製)`,
                 frames: orig.frames.map((f) => ({ ...f, id: `frm_${Math.random().toString(36).slice(2, 8)}` })),
             };
+            const dupVideos: VConVideoItem[] = prev.videoItems
+                .filter((item) => item.cutId === cutId)
+                .map((item, itemIdx) => ({
+                    ...item,
+                    id: `vid_dup${itemIdx}_${suffix}`,
+                    cutId: dupCutId,
+                }));
             const copy = [...prev.cuts];
             copy.splice(idx + 1, 0, dup);
-            return { ...prev, cuts: copy };
+            return { ...prev, cuts: copy, videoItems: [...prev.videoItems, ...dupVideos] };
         });
     }, [commitVConChange]);
-
-    /**
-     * 指定カットを削除する (最後の1件は残し、スナックバーから元に戻せるようにする)
-     *
-     * @param cutId 削除するカット ID
-     */
-    const handleDeleteCut = useCallback((cutId: string) => {
-        const currentCuts = vcon.peek().cuts;
-        if (currentCuts.length <= 1) return;
-        const target = currentCuts.find((c) => c.id === cutId);
-        const targetIndex = currentCuts.findIndex((c) => c.id === cutId);
-        const targetLabel = target ? `C${String(targetIndex + 1).padStart(2, '0')} ${target.title || '無題カット'}` : 'カット';
-        commitVConChange((prev) => {
-            if (prev.cuts.length <= 1) return prev;
-            return { ...prev, cuts: prev.cuts.filter((c) => c.id !== cutId) };
-        });
-        void showSnackbar('info', `「${targetLabel}」を削除しました。`, {
-            timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
-            actions: [{
-                label: '元に戻す',
-                icon: 'material-symbols:undo',
-                onPress: handleUndo,
-            }],
-        });
-    }, [vcon, commitVConChange, handleUndo]);
 
     /**
      * プロジェクトのアスペクト比を変更し、3D カメラと 2D キャンバスへ即時反映する (FPS は常に 24fps 固定)
@@ -1332,14 +1973,14 @@ export function VConStudio({
             isDisabled: isExporting.value === true,
             onAction: () => { void handleCaptureCurrentStageSnapshot(); },
         }] : []),
-        ...(activeCut?.mode === 'video' && activeCut.videoSource !== undefined ? [{
+        ...(activeVideoPlayback !== null ? [{
             key: 'quick-mat',
             label: 'このフレームを切り出し・加工',
             icon: 'solar:magic-stick-3-linear',
             onAction: () => {
                 quickMaterialTarget.value = {
-                    filePath: activeCut.videoSource!.filePath,
-                    sec: activeCut.videoSource!.inSec + activeLocalSec,
+                    filePath: activeVideoPlayback.filePath,
+                    sec: activeVideoPlayback.sourceTimeSec,
                 };
             },
         }] : []),
@@ -1519,6 +2160,7 @@ export function VConStudio({
                             <StoryboardPane
                                 projectFolderPath={projectFolderPath}
                                 cuts={vcon.value.cuts}
+                                videoItems={vcon.value.videoItems}
                                 worlds={worlds}
                                 cutThumbnails={cutThumbnails.value}
                                 selectedCutId={selectedCutId.value}
@@ -1593,16 +2235,16 @@ export function VConStudio({
                             ref={canvasRef}
                             className={[
                                 styles['vcon-studio__canvas'],
-                                activeCut?.mode === '3d' ? '' : styles['vcon-studio__canvas--hidden'],
-                                editMode.value === 'none' && activeCut?.mode === '3d' ? styles['vcon-studio__canvas--framed'] : '',
+                                activeCut?.mode === '3d' && activeVideoPlayback === null ? '' : styles['vcon-studio__canvas--hidden'],
+                                editMode.value === 'none' && activeCut?.mode === '3d' && activeVideoPlayback === null ? styles['vcon-studio__canvas--framed'] : '',
                             ].join(' ')}
-                            style={editMode.value === 'none' && activeCut?.mode === '3d'
+                            style={editMode.value === 'none' && activeCut?.mode === '3d' && activeVideoPlayback === null
                                 ? { width: `${finderRect.value.width}px`, height: `${finderRect.value.height}px` }
                                 : undefined}
                         />
 
                         {/* 3D ファインダーオーバーレイ */}
-                        {activeCut?.mode === '3d' && (
+                        {activeCut?.mode === '3d' && activeVideoPlayback === null && (
                             <PrevisFinderOverlay
                                 camera={editMode.value === '3d' ? draftCamera.value : evaluatedState.camera}
                                 frame={finderRect.value}
@@ -1614,7 +2256,7 @@ export function VConStudio({
                         )}
 
                         {/* 2D コンテキャンバス */}
-                        {activeCut?.mode === '2d' && (
+                        {activeCut?.mode === '2d' && activeVideoPlayback === null && (
                             <Canvas2DEditor
                                 projectFolderPath={projectFolderPath}
                                 layers={editMode.value === '2d' ? draftLayers2D.value : evaluatedState.layers2d}
@@ -1629,20 +2271,20 @@ export function VConStudio({
                             />
                         )}
 
-                        {/* 動画カット再生 */}
-                        {activeCut?.mode === 'video' && activeCut.videoSource && (
+                        {/* 完成動画アイテムまたはレガシー動画カット再生 */}
+                        {activeVideoPlayback !== null && (
                             <video
                                 ref={videoRef}
                                 className={styles['vcon-studio__video']}
-                                src={toProjectFileUrl(activeCut.videoSource.filePath)}
-                                muted={activeCut.videoSource.muted}
+                                src={toProjectFileUrl(activeVideoPlayback.filePath)}
+                                muted={activeVideoPlayback.muted || isMasterMuted.value}
                                 playsInline
                                 disableRemotePlayback
                             />
                         )}
 
                         {/* 字コンテ / 黒カット / カット 0 件ガイド */}
-                        {(activeCut?.mode === 'text' || activeCut?.mode === 'blank' || activeCut === null) && (
+                        {activeVideoPlayback === null && (activeCut?.mode === 'text' || activeCut?.mode === 'blank' || activeCut === null) && (
                             <div className={styles['vcon-studio__text-stage']}>
                                 {activeCut?.mode === 'text' && (
                                     <div className={styles['vcon-studio__text-card']}>
@@ -1758,14 +2400,14 @@ export function VConStudio({
                                             <span>{selectedCut.mode === '3d' ? '3D 編集モードを開く' : '2D 配置を編集'}</span>
                                         </button>
                                     )}
-                                    {activeCut?.mode === 'video' && activeCut.videoSource && (
+                                    {activeVideoPlayback !== null && (
                                         <button
                                             type="button"
                                             className={styles['vcon-studio__btn']}
                                             onClick={() => {
                                                 quickMaterialTarget.value = {
-                                                    filePath: activeCut.videoSource!.filePath,
-                                                    sec: activeCut.videoSource!.inSec + activeLocalSec,
+                                                    filePath: activeVideoPlayback.filePath,
+                                                    sec: activeVideoPlayback.sourceTimeSec,
                                                 };
                                             }}
                                         >
@@ -1879,13 +2521,193 @@ export function VConStudio({
                         )}
                     </div>
 
-                    {/* 下段: PC は上下ドラッグリサイズ付き2層タイムライン、スマホは軽量通し再生＆カット確認リスト */}
+                    {/* プレビュー直下のトランスポートバー (YMM4 準拠: 再生・停止・速度・リピート・編集点移動・1フレーム移動・シークバー・音量) */}
+                    {isDesktop === true && editMode.value === 'none' && (() => {
+                        const totalTransportFrames = Math.max(1, Math.round(cutTimeline.totalSec * projectFps));
+                        const currentTransportFrame = Math.min(totalTransportFrames, Math.max(0, Math.round(currentSec.value * projectFps)));
+                        return (
+                            <div className={styles['vcon-studio__transport']} aria-label="プレビュー再生操作">
+                                <div className={styles['vcon-studio__transport-group']}>
+                                    <Tooltip content={isPlaying.value === true ? '一時停止 (Space)' : '再生 (Space)'}>
+                                        <button
+                                            type="button"
+                                            className={[
+                                                styles['vcon-studio__transport-btn'],
+                                                styles['vcon-studio__transport-btn--primary'],
+                                            ].join(' ')}
+                                            aria-label={isPlaying.value === true ? '一時停止' : '再生'}
+                                            onClick={handleTogglePlay}
+                                        >
+                                            <Icon icon={isPlaying.value === true ? 'material-symbols:pause' : 'material-symbols:play-arrow'} width={18} />
+                                        </button>
+                                    </Tooltip>
+                                    <Tooltip content="停止して再生開始位置へ戻る (Ctrl+Space)">
+                                        <button
+                                            type="button"
+                                            className={styles['vcon-studio__transport-btn']}
+                                            aria-label="停止"
+                                            onClick={handleStopPlayback}
+                                        >
+                                            <Icon icon="material-symbols:stop" width={17} />
+                                        </button>
+                                    </Tooltip>
+                                    <Tooltip content="再生速度 (Ctrl+, / Ctrl+.)">
+                                        <select
+                                            className={[styles['vcon-studio__rate-select'], 'tabular-nums'].join(' ')}
+                                            aria-label="再生速度"
+                                            value={playbackRate.value}
+                                            onChange={(e) => { playbackRate.value = Number(e.target.value) || 1; }}
+                                        >
+                                            {PLAYBACK_RATE_PRESETS.map((rate) => (
+                                                <option key={rate} value={rate}>x {rate.toFixed(2).replace(/\.?0+$/, '')}</option>
+                                            ))}
+                                        </select>
+                                    </Tooltip>
+                                    <Tooltip content={isRepeatEnabled.value === true ? 'リピート再生 ON' : 'リピート再生 OFF'}>
+                                        <button
+                                            type="button"
+                                            className={[
+                                                styles['vcon-studio__transport-btn'],
+                                                isRepeatEnabled.value === true ? styles['vcon-studio__transport-btn--on'] : '',
+                                            ].join(' ')}
+                                            aria-label="リピート再生"
+                                            aria-pressed={isRepeatEnabled.value}
+                                            onClick={() => { isRepeatEnabled.value = !isRepeatEnabled.peek(); }}
+                                        >
+                                            <Icon icon="material-symbols:repeat" width={16} />
+                                        </button>
+                                    </Tooltip>
+                                </div>
+
+                                <span className={styles['vcon-studio__transport-sep']} aria-hidden="true" />
+
+                                <div className={styles['vcon-studio__transport-group']}>
+                                    <Tooltip content="先頭へ移動 (Home)">
+                                        <button
+                                            type="button"
+                                            className={styles['vcon-studio__transport-btn']}
+                                            aria-label="先頭へ移動"
+                                            onClick={() => { currentSec.value = 0; }}
+                                        >
+                                            <Icon icon="material-symbols:skip-previous" width={17} />
+                                        </button>
+                                    </Tooltip>
+                                    <Tooltip content="前の編集点へ移動 (Ctrl+Left)">
+                                        <button
+                                            type="button"
+                                            className={styles['vcon-studio__transport-btn']}
+                                            aria-label="前の編集点へ移動"
+                                            onClick={() => handleSeekEditPoint(-1)}
+                                        >
+                                            <Icon icon="material-symbols:fast-rewind" width={16} />
+                                        </button>
+                                    </Tooltip>
+                                    <Tooltip content="1フレーム前へ移動 (Left)">
+                                        <button
+                                            type="button"
+                                            className={styles['vcon-studio__transport-btn']}
+                                            aria-label="1フレーム前へ移動"
+                                            onClick={() => handleStepFrames(-1)}
+                                        >
+                                            <Icon icon="material-symbols:chevron-left" width={18} />
+                                        </button>
+                                    </Tooltip>
+                                </div>
+
+                                <input
+                                    type="range"
+                                    min={0}
+                                    max={totalTransportFrames}
+                                    step={1}
+                                    value={currentTransportFrame}
+                                    aria-label="再生位置シークバー"
+                                    className={styles['vcon-studio__seek']}
+                                    onChange={(e) => {
+                                        const targetFrame = Number(e.target.value);
+                                        currentSec.value = Math.min(cutTimeline.totalSec, Math.max(0, targetFrame / projectFps));
+                                    }}
+                                />
+
+                                <div className={styles['vcon-studio__transport-group']}>
+                                    <Tooltip content="1フレーム次へ移動 (Right)">
+                                        <button
+                                            type="button"
+                                            className={styles['vcon-studio__transport-btn']}
+                                            aria-label="1フレーム次へ移動"
+                                            onClick={() => handleStepFrames(1)}
+                                        >
+                                            <Icon icon="material-symbols:chevron-right" width={18} />
+                                        </button>
+                                    </Tooltip>
+                                    <Tooltip content="次の編集点へ移動 (Ctrl+Right)">
+                                        <button
+                                            type="button"
+                                            className={styles['vcon-studio__transport-btn']}
+                                            aria-label="次の編集点へ移動"
+                                            onClick={() => handleSeekEditPoint(1)}
+                                        >
+                                            <Icon icon="material-symbols:fast-forward" width={16} />
+                                        </button>
+                                    </Tooltip>
+                                    <Tooltip content="末尾へ移動 (End)">
+                                        <button
+                                            type="button"
+                                            className={styles['vcon-studio__transport-btn']}
+                                            aria-label="末尾へ移動"
+                                            onClick={() => { currentSec.value = cutTimeline.totalSec; }}
+                                        >
+                                            <Icon icon="material-symbols:skip-next" width={17} />
+                                        </button>
+                                    </Tooltip>
+                                </div>
+
+                                <span className={styles['vcon-studio__transport-sep']} aria-hidden="true" />
+
+                                <div className={styles['vcon-studio__volume']}>
+                                    <Tooltip content={isMasterMuted.value === true ? 'ミュートを解除' : 'ミュート'}>
+                                        <button
+                                            type="button"
+                                            className={styles['vcon-studio__transport-btn']}
+                                            aria-label={isMasterMuted.value === true ? 'ミュートを解除' : 'ミュート'}
+                                            onClick={() => { isMasterMuted.value = !isMasterMuted.peek(); }}
+                                        >
+                                            <Icon
+                                                icon={isMasterMuted.value === true || masterVolume.value === 0 ? 'material-symbols:volume-off' : 'material-symbols:volume-up'}
+                                                width={16}
+                                            />
+                                        </button>
+                                    </Tooltip>
+                                    <input
+                                        type="range"
+                                        min={0}
+                                        max={100}
+                                        step={1}
+                                        value={isMasterMuted.value === true ? 0 : masterVolume.value}
+                                        aria-label="マスター音量"
+                                        className={styles['vcon-studio__volume-slider']}
+                                        onChange={(e) => {
+                                            const nextVol = Number(e.target.value);
+                                            masterVolume.value = nextVol;
+                                            if (nextVol > 0 && isMasterMuted.peek() === true) {
+                                                isMasterMuted.value = false;
+                                            }
+                                        }}
+                                    />
+                                    <span className={[styles['vcon-studio__volume-label'], 'tabular-nums'].join(' ')}>
+                                        {isMasterMuted.value === true ? '0%' : `${masterVolume.value}%`}
+                                    </span>
+                                </div>
+                            </div>
+                        );
+                    })()}
+
+                    {/* 下段: PC は上下ドラッグリサイズ付き3層タイムライン、スマホは軽量通し再生＆カット確認リスト */}
                     {isDesktop === true ? (
                         <>
                             <VerticalResizeHandle
                                 heightPx={timelineHeight.value}
-                                minHeightPx={180}
-                                maxHeightPx={480}
+                                minHeightPx={200}
+                                maxHeightPx={520}
                                 edge="top"
                                 ariaLabel="タイムラインの高さを調整"
                                 onHeightChange={(heightPx) => { timelineHeight.value = heightPx; }}
@@ -1893,20 +2715,23 @@ export function VConStudio({
                             />
                             <VConTimeline
                                 cuts={vcon.value.cuts}
+                                videoItems={vcon.value.videoItems}
                                 audioTracks={vcon.value.audioTracks}
                                 availableAudios={availableAudios}
+                                fps={projectFps}
+                                resolution={vcon.value.resolution}
                                 bpm={vcon.value.bpm}
                                 bpmOffsetSec={vcon.value.bpmOffsetSec}
                                 currentSec={currentSec.value}
-                                isPlaying={isPlaying.value}
                                 isExporting={isExporting.value}
                                 heightPx={timelineHeight.value}
                                 selectedCutId={selectedCutId.value}
+                                selectedVideoItemId={selectedVideoItemId.value}
                                 rangeCutIds={rangeCutIds.value}
                                 selectedFrameId={selectedFrameId.value}
                                 onSeek={(sec) => { currentSec.value = sec; }}
-                                onTogglePlay={() => { isPlaying.value = !isPlaying.peek(); }}
                                 onSelectCut={handleSelectCut}
+                                onSelectVideoItem={(itemId) => { selectedVideoItemId.value = itemId; }}
                                 onSelectFrame={(cutId, frameId) => {
                                     selectedCutId.value = cutId;
                                     selectedFrameId.value = frameId;
@@ -1941,7 +2766,7 @@ export function VConStudio({
                                 onEnterEditMode={(cutId) => enterEditMode(cutId)}
                                 onAddFrameAtPlayhead={() => {
                                     if (activePlayback === null) return;
-                                    const offset = Math.round(activePlayback.localSec * 24) / 24;
+                                    const offset = Math.round(activePlayback.localSec * projectFps) / projectFps;
                                     if (offset < 0.08) {
                                         onNotify('先頭フレームの直上には追加できません。少し後ろへ再生位置を動かしてください。');
                                         return;
@@ -2002,104 +2827,19 @@ export function VConStudio({
                                         )),
                                     }));
                                 }}
-                                onSplitCutAtPlayhead={() => {
-                                    if (activePlayback === null) return;
-                                    const orig = activePlayback.cut;
-                                    const splitAt = Math.round(activePlayback.localSec * 24) / 24;
-                                    if (splitAt < 0.25 || orig.durationSec - splitAt < 0.25) {
-                                        onNotify('分割するにはカットの端から 0.25 秒以上離してください。');
-                                        return;
+                                onSplitCutAtPlayhead={handleSplitCutAtPlayhead}
+                                onSplitSelectedAtPlayhead={handleSplitSelectedAtPlayhead}
+                                onDeleteSelected={() => {
+                                    const selItem = selectedVideoItemId.peek();
+                                    if (selItem !== null) {
+                                        handleDeleteVideoItem(selItem, false);
+                                    } else if (selectedCutId.peek() !== null) {
+                                        handleDeleteCut(selectedCutId.peek()!);
                                     }
-                                    const secondDuration = Math.round((orig.durationSec - splitAt) * 24) / 24;
-                                    const cutWorld = worlds.find((w) => w.id === orig.worldId) ?? worlds[0] ?? null;
-                                    const evalSplit = evaluateCutFramesAtTime(orig.frames, splitAt, buildWorldDefaultPoses(cutWorld));
-                                    const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-
-                                    // 前半のキーフレーム・動画ソース・セリフを分割点までに収め、途中の補間が止まらないよう分割点の終端キーも残す
-                                    const priorFrames = orig.frames.filter((f) => f.offsetSec < splitAt - 1e-4);
-                                    const hasTrailingKey = orig.frames.some((f) => f.offsetSec > splitAt + 1e-4);
-                                    const firstEndFrame: VConFrameData = {
-                                        id: `frm_split_end_${suffix}`,
-                                        offsetSec: splitAt,
-                                        easing: 'linear',
-                                        camera: previsCameraToSerialized(evalSplit.camera),
-                                        objects: evalSplit.objects,
-                                        layers2d: evalSplit.layers2d.map((layer) => ({ ...layer })),
-                                        canvasBg: evalSplit.canvasBg,
-                                    };
-                                    const firstFrames = hasTrailingKey === true
-                                        ? [...(priorFrames.length > 0 ? priorFrames : [orig.frames[0]]), firstEndFrame]
-                                        : (priorFrames.length > 0 ? priorFrames : [orig.frames[0]]);
-                                    const firstVideoSource = orig.videoSource
-                                        ? {
-                                            ...orig.videoSource,
-                                            outSec: Math.max(orig.videoSource.inSec + 0.05, Math.min(orig.videoSource.outSec, orig.videoSource.inSec + splitAt)),
-                                        }
-                                        : undefined;
-
-                                    // 後半は分割点の状態を先頭キーフレームへ据え、残りのキーフレーム・動画・セリフ・説明を引き継ぐ
-                                    const secondStartFrame: VConFrameData = {
-                                        id: `frm_split_${suffix}`,
-                                        offsetSec: 0,
-                                        easing: 'linear',
-                                        camera: previsCameraToSerialized(evalSplit.camera),
-                                        objects: evalSplit.objects,
-                                        layers2d: evalSplit.layers2d.map((layer) => ({ ...layer })),
-                                        canvasBg: evalSplit.canvasBg,
-                                    };
-                                    const trailingFrames: VConFrameData[] = orig.frames
-                                        .filter((f) => f.offsetSec > splitAt + 1e-4)
-                                        .map((f, idx) => ({
-                                            ...f,
-                                            id: `frm_s${idx}_${suffix}`,
-                                            offsetSec: Math.round((f.offsetSec - splitAt) * 24) / 24,
-                                        }));
-                                    const secondVideoSource = orig.videoSource
-                                        ? {
-                                            ...orig.videoSource,
-                                            inSec: Math.min(
-                                                Math.max(orig.videoSource.inSec, orig.videoSource.outSec - 0.05),
-                                                orig.videoSource.inSec + splitAt,
-                                            ),
-                                        }
-                                        : undefined;
-                                    const secondDialogues = orig.dialogues
-                                        .filter((d) => d.offsetSec + d.durationSec > splitAt)
-                                        .map((d, idx) => {
-                                            const nextOffset = Math.max(0, d.offsetSec - splitAt);
-                                            const nextDur = Math.max(0.1, Math.min(secondDuration - nextOffset, d.offsetSec + d.durationSec - Math.max(d.offsetSec, splitAt)));
-                                            return { ...d, id: `dlg_s${idx}_${suffix}`, offsetSec: nextOffset, durationSec: nextDur };
-                                        });
-
-                                    const second: VConCutItem = {
-                                        ...orig,
-                                        id: `cut_${suffix}`,
-                                        title: `${orig.title} (後半)`,
-                                        durationSec: secondDuration,
-                                        frames: [secondStartFrame, ...trailingFrames],
-                                        videoSource: secondVideoSource,
-                                        dialogues: secondDialogues,
-                                        linkedSessionIds: [...orig.linkedSessionIds],
-                                    };
-
-                                    commitVConChange((prev) => {
-                                        const idx = prev.cuts.findIndex((c) => c.id === orig.id);
-                                        if (idx === -1) return prev;
-                                        const copy = [...prev.cuts];
-                                        copy[idx] = {
-                                            ...copy[idx],
-                                            durationSec: splitAt,
-                                            frames: firstFrames.length > 0 ? firstFrames : [orig.frames[0]],
-                                            videoSource: firstVideoSource,
-                                        };
-                                        copy.splice(idx + 1, 0, second);
-                                        return { ...prev, cuts: copy };
-                                    });
-                                    onNotify('再生位置でカットを2つに分割し、後半へ状態を引き継ぎました。');
                                 }}
                                 onTrimCutToPlayhead={() => {
                                     if (activePlayback === null) return;
-                                    const nextDur = Math.max(0.25, Math.round(activePlayback.localSec * 24) / 24);
+                                    const nextDur = Math.max(0.25, Math.round(activePlayback.localSec * projectFps) / projectFps);
                                     commitVConChange((prev) => ({
                                         ...prev,
                                         cuts: prev.cuts.map((c) => (c.id === activePlayback.cut.id ? { ...c, durationSec: nextDur } : c)),
@@ -2112,6 +2852,13 @@ export function VConStudio({
                                     selectedCutId.value = created.id;
                                     rangeCutIds.value = [created.id];
                                 }}
+                                onUpdateVideoItem={handleUpdateVideoItem}
+                                onDeleteVideoItem={(itemId) => handleDeleteVideoItem(itemId, false)}
+                                onFitCutToVideoItem={handleFitCutToVideoItem}
+                                onOpenQuickMaterial={(filePath, sec) => {
+                                    quickMaterialTarget.value = { filePath, sec };
+                                }}
+                                onOpenVideoDrawer={() => { isSessionDrawerOpen.value = true; }}
                                 onAddAudioTrack={(audio) => {
                                     const item: VConAudioTrackItem = {
                                         id: `aud_${Date.now().toString(36)}`,
@@ -2247,6 +2994,8 @@ export function VConStudio({
                             <LinkedSessionDrawer
                                 projectId={projectId}
                                 selectedCut={selectedCut}
+                                videoItems={vcon.value.videoItems}
+                                selectedVideoItem={selectedVideoItem}
                                 sessions={sessions}
                                 generalVideos={generalVideos}
                                 onClose={() => { isSessionDrawerOpen.value = false; }}
@@ -2274,25 +3023,9 @@ export function VConStudio({
                                     await flushPendingSave();
                                     await onUnlinkSession(cutId, sessionId);
                                 }}
-                                onAssignVideoToCut={(cutId, source, takeRef) => {
-                                    commitVConChange((prev) => ({
-                                        ...prev,
-                                        cuts: prev.cuts.map((c) => (
-                                            c.id === cutId
-                                                ? {
-                                                    ...c,
-                                                    mode: 'video',
-                                                    videoSource: source,
-                                                    selectedTakeRef: takeRef,
-                                                    linkedSessionIds: takeRef
-                                                        ? [...new Set([...c.linkedSessionIds, takeRef.sessionId])]
-                                                        : c.linkedSessionIds,
-                                                }
-                                                : c
-                                        )),
-                                    }));
-                                    onNotify(`動画をカットへ当て込みました (${source.inSec.toFixed(1)}s〜${source.outSec.toFixed(1)}s)。`);
-                                }}
+                                onInsertVideoItem={handleInsertVideoItem}
+                                onUpdateVideoItem={handleUpdateVideoItem}
+                                onDeleteVideoItem={(itemId) => handleDeleteVideoItem(itemId, false)}
                                 onOpenQuickMaterial={(filePath, sec) => {
                                     quickMaterialTarget.value = { filePath, sec };
                                 }}
