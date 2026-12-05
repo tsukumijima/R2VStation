@@ -46,10 +46,12 @@ export class HeadlessBrowser {
                 // シグナルは server.js の終了処理が受け持ち、Chrome は close() で順に閉じる
                 const isMinimized = this.options.isMinimized ?? true;
                 const context = await chromium.launchPersistentContext(this.profileDirectory, {
-                    channel: 'chrome', headless: false, chromiumSandbox: true, colorScheme: 'dark', viewport: null,
+                    channel: 'chrome', headless: false, chromiumSandbox: true, colorScheme: 'dark',
+                    // 最小化起動ではウィンドウの復元幅が小さくなりレスポンシブ折りたたみが起きるため、デスクトップ幅を固定する
+                    viewport: isMinimized ? { width: 1440, height: 900 } : null,
                     // 最小化中もタイマー・描画・入力を処理できるよう、バックグラウンドの制限を無効化する
                     args: [
-                        isMinimized ? '--start-minimized' : '--start-maximized',
+                        ...(isMinimized ? ['--start-minimized', '--window-size=1440,900'] : ['--start-maximized']),
                         '--disable-background-timer-throttling',
                         '--disable-backgrounding-occluded-windows',
                         '--disable-renderer-backgrounding',

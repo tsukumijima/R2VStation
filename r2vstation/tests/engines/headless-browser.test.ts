@@ -43,8 +43,10 @@ describe('HeadlessBrowser', () => {
 
         expect(launch).toHaveBeenCalledWith(browser.profileDirectory, expect.objectContaining({
             headless: false,
+            viewport: { width: 1440, height: 900 },
             args: [
                 '--start-minimized',
+                '--window-size=1440,900',
                 '--disable-background-timer-throttling',
                 '--disable-backgrounding-occluded-windows',
                 '--disable-renderer-backgrounding',
