@@ -261,6 +261,7 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
             (isRetrievalFailure(take) && engine?.engineId.startsWith('runway-') && take.job?.engineJobId?.includes(':'))
             ? 'attach' : isRetrievalFailure(take) ? 'resume' : undefined,
         isRejected: take.isRejected,
+        isUnviewed: take.isUnviewed === true,
         fileUrl: take.path !== undefined ? mediaUrl('files', take.path) : null,
         thumbnailUrl: take.path !== undefined ? mediaUrl('thumbnails', take.path) : null,
         // 元のタイル画像は 7680px 幅まであり重いので、フレームの記録があるものはカードの幅の縮小版を出す (記録のない古いタイルは、格子を寸法から割り出すため元の画像)

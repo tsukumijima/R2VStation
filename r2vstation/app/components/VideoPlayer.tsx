@@ -31,6 +31,8 @@ interface VideoPlayerProps {
     className?: string;
     /** メタデータ読み込み完了時のコールバック */
     onLoadedMetadata?: (video: HTMLVideoElement) => void;
+    /** 再生開始時のコールバック */
+    onPlay?: () => void;
 }
 
 
@@ -68,12 +70,15 @@ export function VideoPlayer({
     compact = false,
     className,
     onLoadedMetadata,
+    onPlay,
 }: VideoPlayerProps) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const internalVideoRef = useRef<HTMLVideoElement | null>(null);
     const trackRef = useRef<HTMLDivElement | null>(null);
     const onLoadedMetadataRef = useRef(onLoadedMetadata);
     onLoadedMetadataRef.current = onLoadedMetadata;
+    const onPlayRef = useRef(onPlay);
+    onPlayRef.current = onPlay;
 
     const isPlaying = useSignal(autoPlay);
     const currentTime = useSignal(0);
@@ -297,6 +302,7 @@ export function VideoPlayer({
                     }}
                     onPlay={() => {
                         isPlaying.value = true;
+                        onPlayRef.current?.();
                     }}
                     onPause={() => {
                         isPlaying.value = false;

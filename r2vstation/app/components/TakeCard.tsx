@@ -97,6 +97,8 @@ interface TakeCardProps {
     onFinalize: (resolution: string) => void | Promise<void>;
     onApprove: () => void | Promise<void>;
     onCancel: () => void | Promise<void>;
+    /** 人間がテイクを確認したときに未確認状態を解除する */
+    onMarkViewed?: (takeIds: string[]) => void;
 }
 
 
@@ -627,7 +629,7 @@ function RatingStars({ take, axis, label, countSuffix, isDisabled, onRate }: { t
  *
  * プレイヤーは画面に入っているカードだけが動画を読み込み、画面の外では縮小画像に戻す。
  */
-function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approval, onModeChange, onSeekDone }: TakeCardProps) {
+function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approval, onModeChange, onSeekDone, onMarkViewed }: TakeCardProps) {
     const videoRef = useRef<HTMLVideoElement | null>(null);
 
     // タイルのフレームを押してプレイヤーに切り替えたときは、読み込めたらその時刻で止めて見せる
@@ -669,6 +671,9 @@ function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approva
                         draggable={false}
                         className={`${styles['take-card__media']} ${styles['take-card__media--tile']}`}
                         onClick={(event) => {
+                            if (take.isUnviewed === true) {
+                                onMarkViewed?.([take.takeId]);
+                            }
                             // フレームの位置と時刻の記録があればそれを使い、古いタイルは格子を割り出して近似する
                             if (take.tile !== null && take.tile.frames !== null) {
                                 const seconds = tileSecondsAt(event.currentTarget, event.clientX, event.clientY, take.tile.frames);
@@ -692,7 +697,12 @@ function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approva
                         decoding="async"
                         draggable={false}
                         className={`${styles['take-card__media']} ${styles['take-card__media--tile']}`}
-                        onClick={() => onModeChange('player', { seconds: 0 })}
+                        onClick={() => {
+                            if (take.isUnviewed === true) {
+                                onMarkViewed?.([take.takeId]);
+                            }
+                            onModeChange('player', { seconds: 0 });
+                        }}
                     />
                 </Tooltip>
             );
@@ -710,6 +720,11 @@ function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approva
             videoRef={videoRef}
             dataTakeVideo={take.takeId}
             preload="metadata"
+            onPlay={() => {
+                if (take.isUnviewed === true) {
+                    onMarkViewed?.([take.takeId]);
+                }
+            }}
         />
     );
 }

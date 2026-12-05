@@ -1090,13 +1090,16 @@ export class Operations {
      * @param ratings 映像・音声の評価
      * @returns 更新したセッション
      */
-    async rateTakes(projectID: string, sessionID: string, takeIDs: string[], ratings: Partial<Take['ratings']>): Promise<SessionView> {
+    async rateTakes(projectID: string, sessionID: string, takeIDs: string[], ratings: Partial<Take['ratings']>, options?: { markViewed?: boolean }): Promise<SessionView> {
         const valid = ratingChangeSchema.parse(ratings);
         const operationId = randomUUID();
         const result = await this.changeSession(projectID, sessionID, (session) => {
             const takes = this.selectTakes(session, takeIDs);
             this.captureUndo(session, takes, 'ratings', operationId, valid);
-            for (const take of takes) take.ratings = { ...take.ratings, ...valid };
+            for (const take of takes) {
+                take.ratings = { ...take.ratings, ...valid };
+                if (options?.markViewed) delete take.isUnviewed;
+            }
         });
         return { ...result, operationId };
     }
@@ -1107,13 +1110,15 @@ export class Operations {
      * @param takeID テイク ID
      * @param memo メモ
      * @param field 保存する感想欄
+     * @param options 画面からの人間操作時に未確認状態を解除するか
      * @returns 更新したセッション
      */
-    async saveTakeMemo(projectID: string, sessionID: string, takeID: string, memo: string, field: 'memo' | 'agentMemo' = 'memo'): Promise<SessionView> {
+    async saveTakeMemo(projectID: string, sessionID: string, takeID: string, memo: string, field: 'memo' | 'agentMemo' = 'memo', options?: { markViewed?: boolean }): Promise<SessionView> {
         z.string().parse(memo);
         return this.changeSession(projectID, sessionID, (session) => {
             const takes = this.selectTakes(session, [takeID]);
             takes[0][field] = memo;
+            if (options?.markViewed && field === 'memo') delete takes[0].isUnviewed;
         });
     }
 
@@ -1122,9 +1127,10 @@ export class Operations {
      * @param sessionID セッション ID
      * @param takeIDs 対象の ID 一覧
      * @param isRejected 不採用にするか
+     * @param options 画面からの人間操作時に未確認状態を解除するか
      * @returns 更新したセッション
      */
-    async setRejected(projectID: string, sessionID: string, takeIDs: string[], isRejected: boolean): Promise<SessionView> {
+    async setRejected(projectID: string, sessionID: string, takeIDs: string[], isRejected: boolean, options?: { markViewed?: boolean }): Promise<SessionView> {
         z.boolean().parse(isRejected);
         const operationId = randomUUID();
         const result = await this.changeSession(projectID, sessionID, async (session, directory) => {
@@ -1144,9 +1150,30 @@ export class Operations {
                 for (const file of [take.file, take.tile]) {
                     if (file) file.name = (isRejected ? 'Rejected/' : '') + path.basename(file.name);
                 }
+                if (options?.markViewed) delete take.isUnviewed;
             }
         });
         return { ...result, operationId };
+    }
+
+    /** 人間が画面で確認したテイクの未確認フラグを外す。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param takeIDs 確認したテイク ID の一覧
+     * @returns 更新したセッション
+     */
+    async markTakesViewed(projectID: string, sessionID: string, takeIDs: string[]): Promise<SessionView> {
+        const ids = z.array(z.string().uuid()).min(1).parse(takeIDs);
+        const current = await this.readSession(projectID, sessionID);
+        // すでに確認済みのテイクだけなら書き込まずに返し、不要なファイル更新と通知を防ぐ
+        const hasUnviewed = ids.some((id) => current.session.takes.some((take) => take.id === id && take.isUnviewed === true));
+        if (!hasUnviewed) return current.session;
+        return this.changeSession(projectID, sessionID, (session) => {
+            for (const id of ids) {
+                const take = session.takes.find((item) => item.id === id);
+                if (take?.isUnviewed) delete take.isUnviewed;
+            }
+        });
     }
 
     /** 指定した評価・採否を取り消す。省略時は直前の操作を対象にする。

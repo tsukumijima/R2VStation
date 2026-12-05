@@ -106,8 +106,23 @@ export function SessionScreen() {
 
     const projectId = data.project.id;
     const projectPath = `/projects/${projectId}`;
+    // 再生や評価で人間が確認したテイクを即座にサイドバーの未確認バッジへ反映する
+    const optimisticViewedIds = useSignal<ReadonlySet<string>>(new Set());
+    const currentSession = data.session;
     // 新しく作ったセッションが上に来るよう、作成日時の新しい順に並べる
-    const sessions = [...data.sessions].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    const sessions = [...data.sessions]
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+        .map((entry) => {
+            if (currentSession === undefined || entry.id !== currentSession.id || entry.unviewedTakeCount === 0 || optimisticViewedIds.value.size === 0) {
+                return entry;
+            }
+            const remainingUnviewed = new Set(
+                currentSession.takes
+                    .filter(take => take.status === 'completed' && take.isUnviewed === true && optimisticViewedIds.value.has(take.id) === false)
+                    .map(take => take.groupID ?? take.id),
+            ).size;
+            return remainingUnviewed === entry.unviewedTakeCount ? entry : { ...entry, unviewedTakeCount: remainingUnviewed };
+        });
 
     /**
      * 新しいセッションを作って開く
@@ -193,6 +208,13 @@ export function SessionScreen() {
             shellLayout={shellLayout}
             onRememberUpload={(destination) => {
                 saveUIState({ lastUploadDestination: rememberUploadDestination(destination, projectId) });
+            }}
+            onMarkTakesViewedOptimistic={(takeIds) => {
+                const next = new Set(optimisticViewedIds.value);
+                for (const id of takeIds) {
+                    next.add(id);
+                }
+                optimisticViewedIds.value = next;
             }}
         />
     );
@@ -305,6 +327,8 @@ interface SessionWorkspaceProps {
     };
     /** アップロードで選んだ保存先を UI ステートに覚える */
     onRememberUpload: (destination: UploadDestination) => void;
+    /** 確認済みにしたテイクを左サイドバーの未確認バッジへ即時反映する */
+    onMarkTakesViewedOptimistic: (takeIds: string[]) => void;
 }
 
 /** 置き場所を選んでから切り出すフレーム */
@@ -322,7 +346,7 @@ interface PendingFrame {
  * 下書き (参照・プロンプト・生成の設定) は手元に持って即座に描き、少し待ってからまとめて保存する。
  * 読み直した下書きが手元の保存済みの内容と違うとき (エクスプローラーや MCP での変更) だけ、手元を置き換える。
  */
-function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: SessionWorkspaceProps) {
+function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, onMarkTakesViewedOptimistic }: SessionWorkspaceProps) {
     const { session, project } = data;
     const sessionTakes = session.takes;
     const navigate = useNavigate();
@@ -344,6 +368,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
     const materialOperation = useOperation(editingSessionPath);
     const libraryOperation = useOperation('/library');
     const editorHandleRef = useRef<PromptEditorHandle | null>(null);
+    const viewedSentRef = useRef<Set<string>>(new Set());
 
     const draft = useSignal<Composition>(session.draft);
     const recoveryTarget = useSignal<TakeItem | null>(null);
@@ -1564,7 +1589,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 // 音声には3段階の評価だけを適用する
                 const ratings = axis === 'video' ? { video: value } : value === 4 || value === 5 ? null : { audio: value };
                 if (ratings === null) return;
-                overrideTakes(takeIds, take => ({ ratings: { ...take.ratings, ...ratings } }));
+                overrideTakes(takeIds, take => ({ ratings: { ...take.ratings, ...ratings }, isUnviewed: false }));
+                onMarkTakesViewedOptimistic(takeIds);
                 const result = await runTakeOperation({ intent: 'rateTakes', takeIDs: takeIds, ratings });
                 if (isSucceeded(result) === true) {
                     // 画像は評価が1つだけなので、映像と音声を言い分けない
@@ -1587,7 +1613,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
                 }
             }}
             onSetRejected={async (takeIds, isRejected) => {
-                overrideTakes(takeIds, () => ({ isRejected }));
+                overrideTakes(takeIds, () => ({ isRejected, isUnviewed: false }));
+                onMarkTakesViewedOptimistic(takeIds);
                 const result = await runTakeOperation({ intent: 'setRejected', takeIDs: takeIds, isRejected });
                 if (isSucceeded(result) === true) {
                     void showSnackbar('success', isRejected === true
@@ -1602,6 +1629,10 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             }}
             onUndo={() => void undoTakeOperation()}
             onMemoChange={async (takeId, memo, field) => {
+                if (field === 'memo') {
+                    overrideTakes([takeId], () => ({ isUnviewed: false }));
+                    onMarkTakesViewedOptimistic([takeId]);
+                }
                 const result = await runTakeOperation({ intent: 'saveTakeMemo', takeID: takeId, memo, field });
                 if (result.ok === false) {
                     void showSnackbar('error', `感想を保存できませんでした。${result.error}`);
@@ -1638,6 +1669,27 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload }: 
             }}
             isTakeMatchingDraft={isTakeMatchingDraft}
             onAssignToVCon={session.kind === 'video' && hasLinkedCuts === true ? assignTakeToVCon : undefined}
+            onMarkViewed={(takeIds) => {
+                const unviewedIds = takeIds.filter(id =>
+                    viewedSentRef.current.has(id) === false
+                    && takes.some(take => take.takeId === id && take.isUnviewed === true),
+                );
+                if (unviewedIds.length === 0) {
+                    return;
+                }
+                for (const id of unviewedIds) {
+                    viewedSentRef.current.add(id);
+                }
+                overrideTakes(unviewedIds, () => ({ isUnviewed: false }));
+                onMarkTakesViewedOptimistic(unviewedIds);
+                void runTakeOperation({ intent: 'markTakesViewed', takeIDs: unviewedIds }).then((result) => {
+                    if (isSucceeded(result) === false) {
+                        for (const id of unviewedIds) {
+                            viewedSentRef.current.delete(id);
+                        }
+                    }
+                });
+            }}
             onOpenInMaterials={(takeId) => {
                 const take = sessionTakes.find(item => item.id === takeId);
                 navigate(`${projectPath}/materials${take?.path !== undefined ? `?path=${encodeURIComponent(take.path)}` : ''}`);

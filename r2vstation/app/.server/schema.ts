@@ -99,6 +99,8 @@ export const takeSchema = z.object({
     }).optional(),
     // isAutoPolicy は、人の都度の承認ではなくセッションの自律生成ポリシーの枠内で投入したことを表す
     approval: z.object({ approvedAt: z.string(), estimateJpy: z.number(), via: z.enum(['ui', 'mcp']), isAutoPolicy: z.boolean().optional() }).optional(),
+    // 生成完了後に画面で人間がまだ一度も確認していないテイクか (確認後に削除する)
+    isUnviewed: z.boolean().optional(),
     draftOf: z.string().uuid().optional(), ratings: ratingsSchema, memo: z.string(), agentMemo: z.string().default(''), createdAt: z.string(),
 }).refine((take) => take.origin === 'manual' || take.engine !== undefined, '生成テイクのエンジン設定がありません。')
     .transform((take) => {

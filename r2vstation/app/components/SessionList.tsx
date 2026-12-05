@@ -267,15 +267,27 @@ function SessionRow({ projectId, session, isCurrent, onOpenMenu }: SessionRowPro
                 <span className={styles['session-list__item-meta']}>
                     <span>{dayjs(session.createdAt).format('M/D HH:mm')}</span>
                     <span>{session.takeCount} テイク</span>
-                    {/* 生成中・待ち行列・承認待ちのテイクがあるセッションに印を付ける */}
-                    {/* 既定の列幅では文言まで入らず文字の途中で切れるため、印は動くアイコンだけにして文言は読み上げとツールチップで伝える */}
-                    {session.hasActiveTakes === true && (
-                        <Tooltip content="生成中または承認待ちのテイクがあります" placement="right">
-                            <span className={styles['session-list__item-active']}>
-                                <Icon icon="svg-spinners:pulse-2" width="14" />
-                                <span className="sr-only">生成中または承認待ち</span>
-                            </span>
-                        </Tooltip>
+                    {(session.activeTakeCount > 0 || session.unviewedTakeCount > 0) && (
+                        <span className={styles['session-list__badges']}>
+                            {/* 生成中・待ち行列・承認待ちのタスク件数を静止バッジで示す */}
+                            {session.activeTakeCount > 0 && (
+                                <Tooltip content={`生成中または待機中のタスクが ${session.activeTakeCount} 件あります`} placement="right">
+                                    <span className={`${styles['session-list__badge']} ${styles['session-list__badge--active']}`}>
+                                        {session.activeTakeCount}
+                                        <span className="sr-only">生成中または待機中 {session.activeTakeCount} 件</span>
+                                    </span>
+                                </Tooltip>
+                            )}
+                            {/* 生成完了後に人間が一度も確認していないテイク件数を黄緑 (success 色) で隣に示す */}
+                            {session.unviewedTakeCount > 0 && (
+                                <Tooltip content={`生成完了後に未確認のテイクが ${session.unviewedTakeCount} 件あります`} placement="right">
+                                    <span className={`${styles['session-list__badge']} ${styles['session-list__badge--unviewed']}`}>
+                                        {session.unviewedTakeCount}
+                                        <span className="sr-only">未確認の完成テイク {session.unviewedTakeCount} 件</span>
+                                    </span>
+                                </Tooltip>
+                            )}
+                        </span>
                     )}
                 </span>
             </Link>

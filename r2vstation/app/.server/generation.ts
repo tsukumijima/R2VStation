@@ -255,6 +255,7 @@ export class GenerationRunner {
             if (current.size !== scheduled.size || current.sha256 !== scheduled.sha256) throw new Error('同じ名前のファイルがあり、取得した結果と内容が異なります。ファイル名を確認してください。');
             take.file = { name: scheduled.name, identity: await identify(destination) };
             take.status = 'completed';
+            take.isUnviewed = true;
             take.job = { ...take.job, completedAt: take.job?.completedAt ?? new Date().toISOString(), error: undefined };
             delete take.pendingImport;
             delete take.queueKey;
@@ -443,6 +444,7 @@ export class GenerationRunner {
                         // 旧バージョンで画像だけ保存済みのテイクも、取り込み直さずに完了へ進める
                         if (result.imageUrls && member.file && member.status === 'generating') {
                             member.status = 'completed';
+                            member.isUnviewed = true;
                             member.job.completedAt ??= new Date().toISOString();
                             delete member.queueKey;
                         }

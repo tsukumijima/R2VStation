@@ -123,6 +123,8 @@ interface TakePanelProps {
     onCancel: (takeId: string) => void | Promise<void>;
     /** セッションが Vコンテのカットへ紐づいているとき、選んだテイクを直接カットへ当て込む */
     onAssignToVCon?: (takeId: string) => void | Promise<void>;
+    /** 人間がテイクを確認したときに未確認状態を解除する */
+    onMarkViewed?: (takeIds: string[]) => void;
 }
 
 
@@ -385,6 +387,14 @@ export function TakePanel(props: TakePanelProps) {
             applySelection(EntryListSelection.selectSingle(ids, snapshot(), takeId), shouldReveal);
         } else if (shouldReveal === true) {
             revealCard(takeId);
+        }
+        // 画像セッションでは選択して見比べた時点で確認済みにする
+        if (kind === 'image') {
+            const card = cardOf(takeId);
+            const unviewedIds = card?.takes.filter(take => take.isUnviewed === true).map(take => take.takeId) ?? [];
+            if (unviewedIds.length > 0) {
+                propsRef.current.onMarkViewed?.(unviewedIds);
+            }
         }
     };
 
@@ -940,6 +950,10 @@ export function TakePanel(props: TakePanelProps) {
                             const next = new Set(singleImageCards.value);
                             if (isSingle === true) {
                                 next.add(card.id);
+                                const unviewedIds = card.takes.filter(take => take.isUnviewed === true).map(take => take.takeId);
+                                if (unviewedIds.length > 0) {
+                                    propsRef.current.onMarkViewed?.(unviewedIds);
+                                }
                             } else {
                                 next.delete(card.id);
                             }
@@ -961,6 +975,7 @@ export function TakePanel(props: TakePanelProps) {
                         onFinalize={resolution => propsRef.current.onFinalize(focusTake.takeId, resolution)}
                         onApprove={() => propsRef.current.onApprove(card.takes[0].takeId)}
                         onCancel={() => propsRef.current.onCancel(card.takes[0].takeId)}
+                        onMarkViewed={takeIds => propsRef.current.onMarkViewed?.(takeIds)}
                     />
                 );
             })}
@@ -1011,6 +1026,7 @@ export function TakePanel(props: TakePanelProps) {
                         onOpenMenu={(position) => {
                             menu.value = { takeId: take.takeId, position };
                         }}
+                        onMarkViewed={takeIds => propsRef.current.onMarkViewed?.(takeIds)}
                     />
                 );
             })}
@@ -1137,12 +1153,13 @@ interface GridItemProps {
     onRate: (value: RatingValue) => void;
     onToggleRejected: () => void;
     onOpenMenu: (position: ContextMenuPosition) => void;
+    onMarkViewed?: (takeIds: string[]) => void;
 }
 
 /**
  * 格子の表示の1件 (タイルモード時はタイル画像、プレイヤーモード時は代表サムネイルを出し、再生ボタンまたは Space キーで同時に1本だけ消音再生できる)
  */
-function GridItem({ take, kind, displayMode, isPlaying, isOnScreen, now, isSelected, isCurrent, onClick, onTogglePlay, onOpen, onRate, onToggleRejected, onOpenMenu }: GridItemProps) {
+function GridItem({ take, kind, displayMode, isPlaying, isOnScreen, now, isSelected, isCurrent, onClick, onTogglePlay, onOpen, onRate, onToggleRejected, onOpenMenu, onMarkViewed }: GridItemProps) {
     const longPressHandlers = useLongPress(onOpenMenu);
     const statusBadge = takeStatusBadge(take, now);
     const isShowingVideo = kind === 'video' && isPlaying === true && isOnScreen === true && take.fileUrl !== null;
@@ -1180,6 +1197,11 @@ function GridItem({ take, kind, displayMode, isPlaying, isOnScreen, now, isSelec
                         autoPlay
                         defaultMuted
                         compact
+                        onPlay={() => {
+                            if (take.isUnviewed === true) {
+                                onMarkViewed?.([take.takeId]);
+                            }
+                        }}
                     />
                 ) : imageSrc !== null ? (
                     <img

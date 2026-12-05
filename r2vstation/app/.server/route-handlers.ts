@@ -52,14 +52,16 @@ export async function projectsLoader({ context }: LoaderFunctionArgs) {
 export type ProjectsLoaderData = Awaited<ReturnType<typeof projectsLoader>>;
 
 /** セッション一覧の1行。
- * 一覧は名前・種類・作成日時とテイクの件数・生成中かどうかだけを出すので、それ以外の項目 (下書き・版の履歴・テイクの中身) は持たない。
+ * 一覧は名前・種類・作成日時とテイクの件数・進行中と未確認の件数だけを出すので、それ以外の項目 (下書き・版の履歴・テイクの中身) は持たない。
  * 開いているセッションの全項目は sessionLoader の session から読む。
  */
 export type SessionListEntry = Pick<SessionView, 'id' | 'name' | 'kind' | 'createdAt'> & {
     /** 削除済みを除いたテイクの件数 (画像のセッションは1回の生成の組を1件と数える) */
     takeCount: number;
-    /** 承認待ち・待ち行列・投入中・生成中のテイクがあるか (投入できたか分からずに止まったテイクは数えない) */
-    hasActiveTakes: boolean;
+    /** 承認待ち・待ち行列・投入中・生成中のタスク件数 (投入できたか分からずに止まったテイクは数えない) */
+    activeTakeCount: number;
+    /** 生成完了後に一度も人間が確認していないテイクの件数 (画像のセッションは1回の生成の組を1件と数える) */
+    unviewedTakeCount: number;
 };
 
 /** セッションを一覧の1行にする。
@@ -70,7 +72,16 @@ function toSessionListEntry(session: SessionView): SessionListEntry {
     return {
         id: session.id, name: session.name, kind: session.kind, createdAt: session.createdAt,
         takeCount: new Set(session.takes.filter((take) => take.status !== 'deleted').map((take) => take.groupID ?? take.id)).size,
-        hasActiveTakes: session.takes.some((take) => ['reserved', 'queued', 'preparing', 'submitting', 'generating'].includes(take.status) && !isSubmissionUnknown(take)),
+        activeTakeCount: new Set(
+            session.takes
+                .filter((take) => ['reserved', 'queued', 'preparing', 'submitting', 'generating'].includes(take.status) && !isSubmissionUnknown(take))
+                .map((take) => take.groupID ?? take.id),
+        ).size,
+        unviewedTakeCount: new Set(
+            session.takes
+                .filter((take) => take.status === 'completed' && take.isUnviewed === true)
+                .map((take) => take.groupID ?? take.id),
+        ).size,
     };
 }
 
@@ -301,11 +312,17 @@ export async function operationsAction({ context, params, request }: ActionFunct
             case 'recordVersion':
                 result = await operations.recordVersion(projectID, sessionID, compositionSchema.parse(body.composition)); message = '版を記録しました。'; break;
             case 'rateTakes':
-                result = await operations.rateTakes(projectID, sessionID, z.array(z.string().uuid()).parse(body.takeIDs), ratingChangeSchema.parse(body.ratings)); message = 'テイクの評価を変更しました。'; break;
-            case 'saveTakeMemo':
-                result = await operations.saveTakeMemo(projectID, sessionID, z.string().uuid().parse(body.takeID), z.string().parse(body.memo), z.enum(['memo', 'agentMemo']).default('memo').parse(body.field)); message = 'テイクの感想を保存しました。'; break;
+                result = await operations.rateTakes(projectID, sessionID, z.array(z.string().uuid()).parse(body.takeIDs), ratingChangeSchema.parse(body.ratings), { markViewed: true }); message = 'テイクの評価を変更しました。'; break;
+            case 'saveTakeMemo': {
+                const field = z.enum(['memo', 'agentMemo']).default('memo').parse(body.field);
+                result = await operations.saveTakeMemo(projectID, sessionID, z.string().uuid().parse(body.takeID), z.string().parse(body.memo), field, { markViewed: field === 'memo' });
+                message = 'テイクの感想を保存しました。';
+                break;
+            }
             case 'setRejected':
-                result = await operations.setRejected(projectID, sessionID, z.array(z.string().uuid()).parse(body.takeIDs), z.boolean().parse(body.isRejected)); message = body.isRejected ? 'テイクを不採用にしました。' : 'テイクを採用に戻しました。'; break;
+                result = await operations.setRejected(projectID, sessionID, z.array(z.string().uuid()).parse(body.takeIDs), z.boolean().parse(body.isRejected), { markViewed: true }); message = body.isRejected ? 'テイクを不採用にしました。' : 'テイクを採用に戻しました。'; break;
+            case 'markTakesViewed':
+                result = await operations.markTakesViewed(projectID, sessionID, z.array(z.string().uuid()).min(1).parse(body.takeIDs)); message = 'テイクを確認済みにしました。'; break;
             case 'undoTakeOperation':
                 result = await operations.undoTakeOperation(projectID, sessionID, z.string().uuid().optional().parse(body.operationId)); message = 'テイクの操作を元に戻しました。'; break;
             case 'saveReferenceDescription':

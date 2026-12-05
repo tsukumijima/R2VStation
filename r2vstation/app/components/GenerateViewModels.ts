@@ -236,6 +236,8 @@ export interface TakeItem {
     recovery?: 'attach' | 'resume';
     /** Rejected フォルダにあるか */
     isRejected: boolean;
+    /** 生成完了後に一度も人間が確認していないテイクか */
+    isUnviewed: boolean;
     /** 生成した動画か画像のファイルそのもの */
     fileUrl: string | null;
     thumbnailUrl: string | null;
