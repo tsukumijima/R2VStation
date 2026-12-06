@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { defaultAutoPolicy } from '~/.server/auto-policy';
 import { autoPolicySchema, blockContentSchema, characterPatchSchema, compositionSchema, ratingChangeSchema, vconSchema } from '~/.server/schema';
 import { uiStateChangeSchema, uploadDestinationSchema } from '~/.server/ui-state';
 import { workerOptionsSchema } from '~/.server/worker';
@@ -380,7 +381,7 @@ export async function vconLoader({ context, params }: LoaderFunctionArgs) {
     // 右のドロワーはセッションと、ファイルのある完了済みテイクだけを出すので、版の履歴やテイクの送信全文は送らない
     const sessionSummaries = sessions.map((session) => ({
         id: session.id, name: session.name, kind: session.kind, createdAt: session.createdAt, linkedCutIds: session.linkedCutIds ?? [],
-        isAutoPolicyEnabled: session.autoPolicy?.enabled === true,
+        isAutoPolicyEnabled: (session.autoPolicy ?? defaultAutoPolicy()).enabled === true,
         takes: session.takes.flatMap((take) => take.status === 'completed' && take.path !== undefined ? [{
             id: take.id, number: take.number, path: take.path, isRejected: take.isRejected, videoRating: take.ratings.video, engineDuration: take.engine?.duration,
             isManual: take.origin === 'manual' && take.runwaySource === undefined,

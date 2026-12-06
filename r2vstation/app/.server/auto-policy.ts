@@ -11,6 +11,18 @@ export type AutoPolicyDecision =
     | { isAllowed: true; usage: AutoPolicyUsage; remaining: AutoPolicyRemaining }
     | { isAllowed: false; reason: string; usage: AutoPolicyUsage; remaining: AutoPolicyRemaining };
 
+/** セッション未設定時の既定の自律生成ポリシー。Runway Unlimited のみ無制限で許可する。
+ * @returns 既定の自律生成ポリシー
+ */
+export function defaultAutoPolicy(): AutoPolicy {
+    return {
+        enabled: true,
+        providers: {
+            'runway-unlimited': { enabled: true, maxTakes: null, maxCredits: null, maxJpy: null },
+        },
+    };
+}
+
 /** 生成として枠を消費したテイクか判定する。
  * 投入前の取り消しと承認待ちの予約は数えず、投入後に失敗・削除したテイクは課金済みの可能性があるので数える。
  * @param take 判定するテイク
@@ -75,11 +87,12 @@ export function describeRemaining(remaining: AutoPolicyRemaining): string {
  * @returns 投入できるか、できない理由と残りの枠
  */
 export function evaluateAutoPolicy(session: Pick<Session, 'takes' | 'autoPolicy'>, engineId: string, request: { takes: number; credits: number; jpy: number }, providerLabel = engineId): AutoPolicyDecision {
+    const policy = session.autoPolicy ?? defaultAutoPolicy();
     const usage = autoPolicyUsage(session, engineId);
-    const limits = session.autoPolicy?.providers[engineId];
+    const limits = policy.providers[engineId];
     const remaining = remainingOf(limits, usage);
     // ポリシーがない・無効・提供元が許可されていないときは、人の承認を経る通常の生成を案内する
-    if (!session.autoPolicy?.enabled) return { isAllowed: false, reason: 'このセッションでは自律生成が有効になっていません。セッションの自律生成の設定を有効にするか、画面で見積もりを確認して生成してください。', usage, remaining };
+    if (!policy.enabled) return { isAllowed: false, reason: 'このセッションでは自律生成が有効になっていません。セッションの自律生成の設定を有効にするか、画面で見積もりを確認して生成してください。', usage, remaining };
     if (!limits?.enabled) return { isAllowed: false, reason: `このセッションの自律生成では ${providerLabel} が許可されていません。自律生成の設定で ${providerLabel} を有効にしてください。`, usage, remaining };
     const exceeded: string[] = [];
     if (limits.maxTakes !== null && usage.takes + request.takes > limits.maxTakes) exceeded.push(`生成本数 (上限${limits.maxTakes}本、使用済み${usage.takes}本、今回${request.takes}本)`);

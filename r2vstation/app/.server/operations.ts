@@ -5,7 +5,7 @@ import path from 'node:path';
 import dayjs from 'dayjs';
 import { z } from 'zod';
 
-import { evaluateAutoPolicy } from '~/.server/auto-policy';
+import { defaultAutoPolicy, evaluateAutoPolicy } from '~/.server/auto-policy';
 import { generationBudgetEntry, readBudgetLedger, recordBudgetEntries } from '~/.server/budget';
 import { listProjects, listSessions, projectFolders, projectSubfolders, type ProjectEntry, type SessionEntry } from '~/.server/catalog';
 import { applyConfigInPlace, listPendingRestartFields, readRawConfig, resolveConfigPaths, saveConfigPatch, workerURLSchema, type Config } from '~/.server/config';
@@ -416,12 +416,13 @@ export class Operations {
      * @returns ポリシーと、設定済みか使用済みの提供元ごとの集計
      */
     autoPolicyStatus(session: Pick<Session, 'takes' | 'autoPolicy'>) {
-        const engineIds = [...new Set([...Object.keys(session.autoPolicy?.providers ?? {}), ...session.takes.flatMap((take) => take.engine ? [take.engine.engineId] : [])])];
+        const policy = session.autoPolicy ?? defaultAutoPolicy();
+        const engineIds = [...new Set([...Object.keys(policy.providers), ...session.takes.flatMap((take) => take.engine ? [take.engine.engineId] : [])])];
         return {
-            policy: session.autoPolicy ?? null,
+            policy,
             providers: engineIds.map((engineId) => {
                 const decision = evaluateAutoPolicy(session, engineId, { takes: 0, credits: 0, jpy: 0 });
-                return { engineId, isEnabled: decision.isAllowed, usage: decision.usage, remaining: decision.remaining, limits: session.autoPolicy?.providers[engineId] ?? null };
+                return { engineId, isEnabled: decision.isAllowed, usage: decision.usage, remaining: decision.remaining, limits: policy.providers[engineId] ?? null };
             }),
         };
     }

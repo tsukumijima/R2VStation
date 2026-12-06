@@ -36,9 +36,9 @@ const PROVIDER_META: { key: string; label: string; isCreditBased: boolean; isFre
  */
 export function defaultSessionAutoPolicy(): SessionAutoPolicy {
     return {
-        enabled: false,
+        enabled: true,
         providers: {
-            'runway-unlimited': { enabled: true, maxTakes: 6, maxCredits: null, maxJpy: null },
+            'runway-unlimited': { enabled: true, maxTakes: null, maxCredits: null, maxJpy: null },
             'runway-credits': { enabled: false, maxTakes: 3, maxCredits: 500, maxJpy: 1000 },
             modelark: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 1000 },
             fal: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 500 },
