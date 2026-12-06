@@ -16,7 +16,7 @@ import styles from './TakeCard.module.scss';
 
 import type { ReactNode } from 'react';
 import type { ContextMenuPosition } from '~/components/ContextMenu';
-import type { ApprovalItem, FinalizeOption, MonthlyBudget, RatingAxis, RatingValue, SessionKind, TakeItem, TileFrames } from '~/components/GenerateViewModels';
+import type { ApprovalItem, FinalizeOption, MonthlyBudget, RatingAxis, RatingValue, SessionKind, TakeItem } from '~/components/GenerateViewModels';
 
 
 /** 評価の段階の名前 */
@@ -203,85 +203,6 @@ function toAspectRatio(ratio: string): number {
  */
 function menuTargetAt(target: EventTarget | null, fallbackId: string): string {
     return (target instanceof Element ? target.closest<HTMLElement>('[data-take-id]')?.dataset.takeId : undefined) ?? fallbackId;
-}
-
-/**
- * タイル画像の押した位置にあるフレームの時刻を、サーバーが記録したフレームの位置から求める
- *
- * @param image 押したタイル画像 (縮小版でもよい)
- * @param clientX 押した位置 (横)
- * @param clientY 押した位置 (縦)
- * @param frames 元のタイル画像の寸法と、各フレームの矩形と時刻
- * @returns 動画の先頭からの秒数 (フレームの外なら null)
- */
-function tileSecondsAt(image: HTMLImageElement, clientX: number, clientY: number, frames: TileFrames): number | null {
-    // object-fit: contain で縮めて描いているので、余白を除いた画像の範囲を元のタイル画像の座標へ戻す
-    const rect = image.getBoundingClientRect();
-    const scale = Math.min(rect.width / frames.width, rect.height / frames.height);
-    const x = (clientX - rect.left - (rect.width - frames.width * scale) / 2) / scale;
-    const y = (clientY - rect.top - (rect.height - frames.height * scale) / 2) / scale;
-    const frame = frames.frames.find(item => x >= item.x && x < item.x + item.width && y >= item.y && y < item.y + item.height);
-    return frame?.time ?? null;
-}
-
-/**
- * タイル画像の押した位置が、動画のどのあたりのフレームかを求める (フレームの記録がない古いタイル画像のとき)
- *
- * タイル画像はフレームを左上から右へ並べ、各フレームの下に時刻の帯を付けた格子なので、画像の寸法から格子の列と行を割り出す。
- * 寸法の比だけでは 3×2 と 6×4 のような相似の格子を区別できないので、サーバーと同じ式でフレームの幅を求め直し、一致する最も少ない列を採る。
- * フレームの実際の時刻は画像に描かれているだけで画面には届いていないので、フレームの順番から動画の長さに対する割合を近似する。
- *
- * @param image 押したタイル画像
- * @param clientX 押した位置 (横)
- * @param clientY 押した位置 (縦)
- * @param aspect フレームの縦横比 (幅 / 高さ)
- * @param resolution 生成の解像度 (720p など。手で置いた動画は空)
- * @returns 動画の長さに対する割合 (格子を割り出せなければ null)
- */
-function tileFractionAt(image: HTMLImageElement, clientX: number, clientY: number, aspect: number, resolution: string): number | null {
-    const { naturalWidth, naturalHeight } = image;
-    if (naturalWidth === 0 || naturalHeight === 0) {
-        return null;
-    }
-    // object-fit: contain で縮めて描いているので、余白を除いた画像の範囲での位置を求める
-    const rect = image.getBoundingClientRect();
-    const scale = Math.min(rect.width / naturalWidth, rect.height / naturalHeight);
-    const left = rect.left + (rect.width - naturalWidth * scale) / 2;
-    const top = rect.top + (rect.height - naturalHeight * scale) / 2;
-    const x = (clientX - left) / scale;
-    const y = (clientY - top) / scale;
-    if (x < 0 || y < 0 || x >= naturalWidth || y >= naturalHeight) {
-        return null;
-    }
-    // 列の数を1から順に試し、フレームの幅と時刻の帯の高さから行の数がちょうど割り切れるものを探す
-    for (let columns = 1; columns <= 16; columns += 1) {
-        const cellWidth = naturalWidth / columns;
-        if (Number.isInteger(cellWidth) === false) {
-            continue;
-        }
-        const cellHeight = Math.round(cellWidth / aspect) + Math.max(TILE_CAPTION_MIN_PX, Math.round(cellWidth * TILE_CAPTION_RATIO));
-        const rows = naturalHeight / cellHeight;
-        if (Math.abs(rows - Math.round(rows)) > 0.02 || Math.round(rows) < 1) {
-            continue;
-        }
-        // 元の動画の幅 (解像度は短い辺の画素数) を上限に、サーバーと同じ式でフレームの幅を求め直して確かめる
-        const shortSide = Number(/^(\d+)p$/.exec(resolution)?.[1] ?? 0);
-        const sourceWidth = shortSide > 0 ? Math.round(aspect >= 1 ? shortSide * aspect : shortSide) : Number.POSITIVE_INFINITY;
-        const cellRatio = 1 / aspect + TILE_CAPTION_RATIO;
-        const expectedWidth = Math.max(80, Math.min(
-            sourceWidth,
-            Math.floor(TILE_CANVAS_LIMITS.width / columns),
-            Math.floor(TILE_CANVAS_LIMITS.height / Math.round(rows) / cellRatio),
-            Math.floor(Math.sqrt(TILE_CANVAS_LIMITS.pixels / (columns * Math.round(rows) * cellRatio))),
-        ));
-        if (Math.abs(expectedWidth - cellWidth) > 1) {
-            continue;
-        }
-        const count = columns * Math.round(rows);
-        const index = Math.floor(y / cellHeight) * columns + Math.floor(x / cellWidth);
-        return Math.min(0.999, (index + 0.5) / count);
-    }
-    return null;
 }
 
 
@@ -663,25 +584,19 @@ function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approva
     if (mode === 'tile') {
         if (take.tile !== null) {
             return (
-                <Tooltip content="フレームを押すと、プレイヤーでその時刻を開きます" delay={600} closeDelay={0}>
+                <Tooltip content="クリックすると、動画プレイヤーで先頭から開きます" delay={600} closeDelay={0}>
                     <img
                         src={take.tile.url}
                         alt={`${formatTakeName(take)} のタイル画像`}
                         decoding="async"
                         draggable={false}
                         className={`${styles['take-card__media']} ${styles['take-card__media--tile']}`}
-                        onClick={(event) => {
+                        onClick={() => {
                             if (take.isUnviewed === true) {
                                 onMarkViewed?.([take.takeId]);
                             }
-                            // フレームの位置と時刻の記録があればそれを使い、古いタイルは格子を割り出して近似する
-                            if (take.tile !== null && take.tile.frames !== null) {
-                                const seconds = tileSecondsAt(event.currentTarget, event.clientX, event.clientY, take.tile.frames);
-                                onModeChange('player', { seconds: seconds ?? 0 });
-                                return;
-                            }
-                            const fraction = tileFractionAt(event.currentTarget, event.clientX, event.clientY, toAspectRatio(take.ratio), take.resolution);
-                            onModeChange('player', { fraction: fraction ?? 0 });
+                            // タイルを押した位置の時刻へ飛ばず、常に先頭 (0秒) から再生できるようにする
+                            onModeChange('player', { seconds: 0 });
                         }}
                     />
                 </Tooltip>
@@ -1085,31 +1000,33 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
 }
 
 /**
- * テイクのメモ (打つのを止めて少し待つと保存する)
+ * テイクのメモ (フォーカスが外れたときに変更があれば保存する)
  */
 function TakeMemo({ take, field, onMemoChange }: { take: TakeItem; field: 'memo' | 'agentMemo'; onMemoChange: TakeCardProps['onMemoChange'] }) {
     const savedMemo = take[field];
     const label = field === 'memo' ? '人間の感想' : 'エージェントの感想';
     const memo = useSignal(savedMemo);
-    const timerRef = useRef<number | null>(null);
+    const isFocusedRef = useRef(false);
+    const savedMemoRef = useRef(savedMemo);
     const onMemoChangeRef = useRef(onMemoChange);
 
     useEffect(() => {
         onMemoChangeRef.current = onMemoChange;
     }, [onMemoChange]);
 
-    // 外でメモが変わったら (読み直し) 入力中でなければ追随する
+    // 外でメモが変わったら (読み直し) 編集中でなければ追随する
     useEffect(() => {
-        if (timerRef.current === null) {
+        savedMemoRef.current = savedMemo;
+        if (isFocusedRef.current === false) {
             memo.value = savedMemo;
         }
     }, [savedMemo, memo]);
 
-    // 閉じるときに、待っているメモを保存する
+    // 閉じるときに未保存の編集が残っていれば保存する
     useEffect(() => () => {
-        if (timerRef.current !== null) {
-            window.clearTimeout(timerRef.current);
-            onMemoChangeRef.current(take.takeId, memo.peek(), field);
+        const current = memo.peek();
+        if (isFocusedRef.current === true && current !== savedMemoRef.current) {
+            onMemoChangeRef.current(take.takeId, current, field);
         }
     }, [memo, take.takeId, field]);
 
@@ -1120,18 +1037,21 @@ function TakeMemo({ take, field, onMemoChange }: { take: TakeItem; field: 'memo'
                 <textarea
                     rows={3}
                     className="scrollbar-thin"
-                    placeholder="入力すると自動で保存"
+                    placeholder="フォーカスを外すと保存"
                     value={memo.value}
+                    onFocus={() => {
+                        isFocusedRef.current = true;
+                    }}
                     onChange={(event) => {
-                        const value = event.currentTarget.value;
-                        memo.value = value;
-                        if (timerRef.current !== null) {
-                            window.clearTimeout(timerRef.current);
+                        memo.value = event.currentTarget.value;
+                    }}
+                    onBlur={() => {
+                        isFocusedRef.current = false;
+                        const current = memo.peek();
+                        if (current !== savedMemoRef.current) {
+                            savedMemoRef.current = current;
+                            onMemoChangeRef.current(take.takeId, current, field);
                         }
-                        timerRef.current = window.setTimeout(() => {
-                            timerRef.current = null;
-                            onMemoChangeRef.current(take.takeId, value, field);
-                        }, MEMO_SAVE_DEBOUNCE_MS);
                     }}
                 />
             </span>
