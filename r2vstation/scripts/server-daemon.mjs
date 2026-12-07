@@ -43,8 +43,9 @@ function isProcessAlive(pid) {
     try {
         process.kill(pid, 0);
         return true;
-    } catch {
-        return false;
+    } catch (error) {
+        // EPERM は別権限セッション等で生存中のプロセスを指すため生存扱いにする
+        return error?.code === 'EPERM';
     }
 }
 
@@ -146,6 +147,20 @@ async function stopServer(target) {
                 }
             }
         }
+    }
+
+    // 強制終了後もポートまたはプロセスが残っている場合は、嘘の成功を返さず明示的に失敗させる
+    const forceDeadline = Date.now() + 3000;
+    while (Date.now() < forceDeadline) {
+        const remaining = [...pids].filter((pid) => isProcessAlive(pid));
+        if (remaining.length === 0 && !await isPortOpen(target.port)) break;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+
+    const stillAlive = [...pids].filter((pid) => isProcessAlive(pid));
+    if (stillAlive.length > 0 || await isPortOpen(target.port)) {
+        const detail = stillAlive.length > 0 ? `PID ${stillAlive.join(', ')}` : `port ${target.port}`;
+        throw new Error(`Failed to stop ${target.role} server (${detail} is still running; it may have been started in a different session or with elevated privileges).`);
     }
 
     if (fs.existsSync(target.pidPath)) {
