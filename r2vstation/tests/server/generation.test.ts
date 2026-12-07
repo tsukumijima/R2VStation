@@ -110,7 +110,7 @@ describe('ModelArk のモックへの承認から取り込みまで', () => {
     let reservation: Take & { sentPrompt: string; version: number };
     let resumeEstimate: number;
 
-    it('承認した生成を投入し、参照画像は元の大きさのまま送り、元のファイルを変えない', async () => {
+    it('承認した生成を投入し、参照画像は元のファイルのまま送る', async () => {
         // /api/events を購読し、正本の変化が画面まで届く経路も確認する
         const eventResponse = await fetch(server.base + '/api/events', { signal: eventAbort.signal });
         const eventReader = eventResponse.body!.getReader();
@@ -136,7 +136,7 @@ describe('ModelArk のモックへの承認から取り込みまで', () => {
         await createTestAudio(audioPath, 2);
         const image: Reference = { refId: randomUUID(), path: path.relative(projectsRoot, imagePath).split(path.sep).join('/'), kind: 'image', identity: await identify(imagePath) };
         const audio: Reference = { refId: randomUUID(), path: path.relative(projectsRoot, audioPath).split(path.sep).join('/'), kind: 'audio', identity: await identify(audioPath) };
-        const originalImageSize = (await stat(imagePath)).size;
+        const originalImage = await readFile(imagePath);
         block = await client.action('/library', { intent: 'createBlock', name: 'Visual style', content: { paragraphs: [[{ type: 'text', text: 'Style for ' }, { type: 'ref', identity: image.identity, path: image.path }]] } });
         composition = {
             engine: { ...session.draft.engine, draft: false }, references: [image, audio],
@@ -153,12 +153,10 @@ describe('ModelArk のモックへの承認から取り込みまで', () => {
         expect(completed.approval).toBeTruthy();
         expect(completed.sentPrompt).toBe('Sample subject @Image1 with @Audio1\nStyle for @Image1');
         expect(completed.cost?.actualJpy).toBeGreaterThan(0);
-        expect((await stat(imagePath)).size).toBe(originalImageSize);
+        expect(await readFile(imagePath)).toEqual(originalImage);
         const request = createdRequest(completed.job?.engineJobId);
-        expect(request.content.some((item) => item.image_url?.url.startsWith('data:image/jpeg;base64,'))).toBe(true);
+        expect(request.content.find((item) => item.image_url)?.image_url?.url).toBe(`data:image/png;base64,${originalImage.toString('base64')}`);
         expect(request.content.some((item) => item.audio_url?.url.startsWith('data:audio/wav;base64,'))).toBe(true);
-        const sentImage = await sharp(Buffer.from(request.content.find((item) => item.image_url)!.image_url!.url.split(',')[1], 'base64')).metadata();
-        expect(sentImage.width).toBe(2400);
         await inspectOutput(sessionPath, completed);
     });
 

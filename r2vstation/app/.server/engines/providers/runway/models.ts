@@ -69,7 +69,11 @@ function videoModels(plan: Plan): RunwayModel[] {
         {
             id: 'seedance-2.0', label: 'Seedance 2.0', uiLabel: 'Seedance 2.0', fileLabel: 'Seedance2.0',
             // クレジットの 2.0 は 4K まで選べ、縦横比の Auto はない
-            capabilities: isCredits ? seedanceCapabilities(['480p', '720p', '1080p', '4K'], { ratios: videoRatios }) : seedanceCapabilities(['480p', '720p']),
+            // Runway の Seedance 2.0 は両プランとも最短5秒
+            // https://help.runwayml.com/hc/en-us/articles/50488490233363
+            capabilities: seedanceCapabilities(isCredits ? ['480p', '720p', '1080p', '4K'] : ['480p', '720p'], {
+                ratios: isCredits ? videoRatios : ['Auto', ...videoRatios], durations: { min: 5, max: 15 },
+            }),
             /**
              * 480p と 720p は Runway の画面で確認した秒単価を使う
              * @param input 出力設定と参照の集計

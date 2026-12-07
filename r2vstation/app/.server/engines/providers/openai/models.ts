@@ -3,6 +3,16 @@ import { imageCapabilities, imageModelSpecs } from '~/.server/engines/providers/
 import type { ImageModelID } from '~/.server/engines/providers/shared';
 import type { EngineSettings, ModelDefinition, PriceBreakdown, PricingInput } from '~/.server/engines/providers/types';
 
+// 公式の Image output cost calculator が使う GPT Image 2.6 の品質別の係数
+// https://developers.openai.com/api/docs/guides/image-generation#image-output-cost-calculator
+const outputTokenParameters = {
+    low: { longEdge: 16, multiplier: 4.2 },
+    medium: { longEdge: 24, multiplier: 3.3 },
+    high: { longEdge: 48, multiplier: 1 },
+    xhigh: { longEdge: 64, multiplier: 1 },
+    max: { longEdge: 96, multiplier: 1 },
+};
+
 /** 縦横比を保ち、Images API の画素数・長辺・16の倍数の制約内で寸法を決める。
  * @param engine 解像度と縦横比
  * @returns 幅と高さ
@@ -20,22 +30,25 @@ export function imageDimensions(engine: Pick<EngineSettings, 'resolution' | 'rat
 }
 
 /**
- * GPT Image の公開価格を画素数で拡大縮小して見積もる
+ * 公式の計算式で GPT Image 2.6 の出力トークン数を見積もる。
  * @param input 出力設定とプロンプトの文字数
  * @returns 価格の内訳
  */
 function price({ engine, imageCount, promptCharacters }: PricingInput): PriceBreakdown {
     const count = engine.imageCount ?? 1;
     const [width, height] = imageDimensions(engine);
-    const quality = engine.quality ?? 'medium';
-    const base = width === height ? { low: 0.006, medium: 0.053, high: 0.211 } : { low: 0.005, medium: 0.041, high: 0.165 };
+    const { longEdge, multiplier } = outputTokenParameters[engine.quality ?? 'medium'];
+    const aspectRatio = Math.max(width, height) / Math.min(width, height);
+    const shortEdge = longEdge / aspectRatio;
+    // 公式計算式では短辺を整数に丸め、端数がちょうど 0.5 のときは偶数を選ぶ
+    const lowerShortEdge = Math.floor(shortEdge);
+    const roundedShortEdge = shortEdge - lowerShortEdge === 0.5 ? lowerShortEdge + lowerShortEdge % 2 : Math.round(shortEdge);
+    const baseTokens = Math.ceil(longEdge * roundedShortEdge * (2_000_000 + width * height) / 4_000_000);
+    const outputTokens = Math.ceil(baseTokens * multiplier);
     // 入力は本文を3文字1トークン、参照画像を1枚1,000トークンとして概算する
     const promptTokens = Math.ceil(promptCharacters / 3);
-    const usd = base[quality === 'xhigh' || quality === 'max' ? 'high' : quality] * width * height / (width === height ? 1048576 : 1572864) * count + (promptTokens * 5 + imageCount * 1000 * 8) / 1_000_000;
-    const notes = ['GPT Image 2 の公開価格を画素数で拡大縮小した概算です。入力は本文の文字数と参照画像から概算しています。'];
-    if (quality === 'xhigh' || quality === 'max') notes.push('Extra High・Max は High の価格を下限として見積もっています。');
-    if (width * height > 2560 * 1440) notes.push('2560×1440 を超えるサイズは実験的です。');
-    return { usd, notes };
+    const usd = (outputTokens * count * 30 + promptTokens * 5 + imageCount * 1000 * 8) / 1_000_000;
+    return { usd, notes: ['出力は OpenAI の公式計算式で見積もっています。入力は本文の文字数と参照画像から概算しています。'] };
 }
 
 export const openAIModels: ModelDefinition[] = (['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'] as const satisfies readonly ImageModelID[]).map((id) => ({

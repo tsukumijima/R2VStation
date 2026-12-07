@@ -1,11 +1,10 @@
 import { copyFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import mime from 'mime-types';
 import { z } from 'zod';
 
 import { SubmissionUnknownError } from '~/.server/engines/adapter';
-import { locateReference } from '~/.server/engines/references';
+import { locateReference, prepareReferenceImage, type ReferenceImageRules } from '~/.server/engines/references';
 import { readJSON, writeJSON } from '~/.server/fs';
 
 import type { EngineAdapter, GenerationProject, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
@@ -60,12 +59,15 @@ export abstract class ImageAPIAdapter implements EngineAdapter {
 
     /** 固定した参照画像をメモリへ読み込む。
      * @param take 承認済みの組の先頭テイク
+     * @param rules 提供元の画像形式・容量の制約
+     * @param signal 終了通知
      * @returns 画像 API へ渡すバイト列と MIME の配列
      */
-    protected async loadImageReferences(take: Take): Promise<ImageReference[]> {
+    protected async loadImageReferences(take: Take, rules: ReferenceImageRules, signal: AbortSignal): Promise<ImageReference[]> {
         return Promise.all((take.sentReferences ?? []).map(async (reference) => {
-            const { filePath } = await locateReference(this.context.config.projectsRoot, reference);
-            return { bytes: await readFile(filePath), mime: mime.lookup(filePath) || 'image/png', name: path.basename(filePath) };
+            const { filePath, reference: locatedReference } = await locateReference(this.context.config.projectsRoot, reference);
+            const image = await prepareReferenceImage(filePath, locatedReference.identity, this.context.dataDirectory, rules, signal);
+            return { bytes: await readFile(image.filePath, { signal }), mime: image.contentType, name: path.basename(image.filePath) };
         }));
     }
 

@@ -102,7 +102,7 @@ function numberedReferences(session: SessionView) {
  */
 export function createMcpServer(operations: Operations): McpServer {
     const server = new McpServer({ name: 'R2VStation', version: '1.0.0' }, {
-        instructions: '作品制作を始める前に、get_current_context や list_projects が返す作品置き場ルートと作品フォルダの AGENTS.md (rootAgentsMdPath・projectAgentsMdPath) があれば必ず読んで従ってください。作品とセッションを選び (get_current_context で人が直前に開いていた場所を確認できます)、参照の並びを確認してプロンプトを保存してください。生成の前に estimate_generation で見積もりと自律生成ポリシーの判定を確認できます。生成は、人がセッション画面で設定した自律生成ポリシーの枠内なら submit_generation で即座に投入できます。自律生成ポリシー自体は安全のため画面から人だけが変更でき、MCP からは変更できません。枠がない・超えるときは人にセッション画面で枠を開けてもらうか、reserve_generation で予約して対象セッション画面から確認・投入してもらってください。テイク・参照画像・素材ツールの結果は view_media の画像で確認できます。Vコンテ (get_vcon・upsert_vcon_cut など) は作品の主画面で、カットの範囲から生成セッションを作れます (create_session_from_vcon_range)。',
+        instructions: '作品制作を始める前に、get_current_context や list_projects が返す作品置き場ルートと作品フォルダの AGENTS.md (rootAgentsMdPath・projectAgentsMdPath) があれば必ず読んで従ってください。作品とセッションを選び (get_current_context で人が直前に開いていた場所を確認できます)、参照の並びを確認してプロンプトを保存してください。生成の前に estimate_generation で見積もりと自律生成ポリシーの判定を確認できます。生成は、人がセッション画面で設定した自律生成ポリシーの枠内なら submit_generation で即座に投入できます。自律生成ポリシー自体は安全のため画面から人だけが変更でき、MCP からは変更できません。枠がない・超えるときは人にセッション画面で枠を開けてもらうか、reserve_generation で予約して対象セッション画面から確認・投入してもらってください。テイク・参照画像・素材ツールの結果は view_media の画像で確認できます。Vコンテではカットの編集 (get_vcon・upsert_vcon_cut など) と、カットの範囲を指定した生成セッションの作成 (create_session_from_vcon_range) ができます。',
     });
 
     /** 作品ルートからのパスに、作品フォルダからのパスを添える。

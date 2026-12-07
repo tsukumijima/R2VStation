@@ -30,7 +30,8 @@ export function defaultAutoPolicy(): AutoPolicy {
  */
 export function isPolicyCountedTake(take: Take): boolean {
     if (take.origin !== 'generated' || !take.engine) return false;
-    if (['queued', 'submitting', 'generating', 'completed'].includes(take.status)) return true;
+    // 参照のアップロード中も、待ち行列へ登録した時点で確保した枠を使い続ける
+    if (['queued', 'preparing', 'submitting', 'generating', 'completed'].includes(take.status)) return true;
     return (take.status === 'failed' || take.status === 'deleted') && (take.job?.submittedAt !== undefined || take.job?.engineJobId !== undefined);
 }
 

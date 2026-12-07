@@ -28,6 +28,8 @@ const googleRequestSchema = z.object({
     baseUrl: z.string().url(), apiKeyFingerprint: z.string(),
     interactionId: z.string().min(1).optional(), rejected: z.string().optional(),
 });
+// ファイルを直接渡す Interactions API のリクエスト全体の上限 (Base64 化後)
+const maxInlineRequestBytes = 100_000_000;
 
 /** Google の Interactions API。枚数指定がないため、1枚ずつの要求を並列に送り個別に ID と応答を確定する。 */
 export class GoogleImageAdapter extends ImageAPIAdapter {
@@ -54,7 +56,7 @@ export class GoogleImageAdapter extends ImageAPIAdapter {
         const directory = path.join(this.directory, take.id);
         const saved = await this.recoverSubmission(take.id, signal, take);
         if (saved) return saved;
-        const references = await this.loadImageReferences(take);
+        const references = await this.loadImageReferences(take, { cacheTag: 'google', maxEdge: Infinity, maxBytes: maxInlineRequestBytes * 3 / 4 - 3, supportsWebP: true }, signal);
         const count = engine.imageCount ?? 1;
         const connection = { ...this.context.config.google };
         if (!connection.apiKey) throw new Error('画像生成の API キーを設定してください。');
@@ -65,6 +67,8 @@ export class GoogleImageAdapter extends ImageAPIAdapter {
             response_format: { type: 'image', mime_type: 'image/jpeg', aspect_ratio: engine.ratio, image_size: engine.resolution },
             background: true, store: true,
         });
+        // 参照の合計が上限を超える場合は、生成リクエストを送る前に素材の変更を案内する
+        if (Buffer.byteLength(body) > maxInlineRequestBytes) throw new Error('参照を含む送信データが100MBを超えています。参照を減らすか圧縮してください。');
         await startSubmission?.();
         // 最大4件のリクエストを並べ、他のリクエストの完了を待たず ID とレスポンスを保存する
         const results = await Promise.allSettled(Array.from({ length: count }, async (_, index) => {

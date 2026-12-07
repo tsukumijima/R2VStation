@@ -290,6 +290,8 @@ export type ReferenceImageRules = {
     maxEdge: number;
     /** エンコード後の容量の上限 */
     maxBytes: number;
+    /** PNG・JPEG に加えて、元のまま送れる画像形式 */
+    supportsWebP?: boolean;
     /** 縮小後も保つ短辺の下限 */
     minShortEdge?: number;
     /** 受け付ける縦横比 (幅 / 高さ) の範囲 */
@@ -298,8 +300,7 @@ export type ReferenceImageRules = {
     sizeError?: string;
 };
 
-/** 画像を送信先の上限に収まる PNG (透過あり) か JPEG にし、変換結果をキャッシュする。
- * 料金は画像の大きさで変わらないので、上限を超える画像だけを縮小し、それ以外は元の画質のまま送る。
+/** 送信先の制約を満たす画像はそのまま使い、変換した PNG や JPEG はキャッシュする。
  * @param filePath 元の画像
  * @param identity 元の画像の身元 (キャッシュのキー)
  * @param dataDirectory 設定とキャッシュの保存先
@@ -307,9 +308,7 @@ export type ReferenceImageRules = {
  * @param signal 終了通知
  * @returns 送る画像のパスと MIME タイプ
  */
-export async function prepareReferenceImage(filePath: string, identity: FileIdentity, dataDirectory: string, rules: ReferenceImageRules, signal: AbortSignal): Promise<{ filePath: string; contentType: 'image/png' | 'image/jpeg' }> {
-    const directory = referenceCacheDirectory(dataDirectory);
-    await mkdir(directory, { recursive: true });
+export async function prepareReferenceImage(filePath: string, identity: FileIdentity, dataDirectory: string, rules: ReferenceImageRules, signal: AbortSignal): Promise<{ filePath: string; contentType: 'image/png' | 'image/jpeg' | 'image/webp' }> {
     const metadata = await sharp(filePath).metadata();
     if (!metadata.width || !metadata.height) throw new Error('参照画像の大きさを読み取れません。別の画像を選んでください。');
     const aspect = metadata.width / metadata.height;
@@ -317,6 +316,16 @@ export async function prepareReferenceImage(filePath: string, identity: FileIden
     if ((rules.minShortEdge !== undefined && Math.min(metadata.width, metadata.height) < rules.minShortEdge) || (rules.aspectRange && (aspect < rules.aspectRange[0] || aspect > rules.aspectRange[1]))) {
         throw new Error(rules.sizeError ?? '参照画像の大きさか縦横比が送信先の条件に合いません。別の画像を選んでください。');
     }
+    const contentType = mime.lookup(filePath);
+    // 形式・容量・寸法が範囲内なら、再エンコードによる画質の変化を避ける
+    const isSupportedFormat = (contentType === 'image/png' && metadata.format === 'png') ||
+        (contentType === 'image/jpeg' && metadata.format === 'jpeg') ||
+        (rules.supportsWebP === true && contentType === 'image/webp' && metadata.format === 'webp');
+    if (isSupportedFormat && (metadata.pages ?? 1) === 1 && Math.max(metadata.width, metadata.height) <= rules.maxEdge && (await stat(filePath)).size <= rules.maxBytes) {
+        return { filePath, contentType };
+    }
+    const directory = referenceCacheDirectory(dataDirectory);
+    await mkdir(directory, { recursive: true });
     const hasTransparency = metadata.hasAlpha && !(await sharp(filePath).stats()).isOpaque;
     const extension = hasTransparency ? '.png' : '.jpg';
     const edgeTag = Number.isFinite(rules.maxEdge) ? `${rules.maxEdge}px` : 'orig';

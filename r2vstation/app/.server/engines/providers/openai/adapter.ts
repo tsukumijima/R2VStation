@@ -44,7 +44,8 @@ export class OpenAIImageAdapter extends ImageAPIAdapter {
         const directory = path.join(this.directory, take.id);
         const saved = await this.recoverSubmission(take.id, signal);
         if (saved) return saved;
-        const references = await this.loadImageReferences(take);
+        // Images API は PNG・JPEG・WebP を1枚50MB未満で受け付ける
+        const references = await this.loadImageReferences(take, { cacheTag: 'openai', maxEdge: Infinity, maxBytes: 50_000_000 - 1, supportsWebP: true }, signal);
         const count = engine.imageCount ?? 1;
         const connection = { ...this.context.config.openai };
         if (!connection.apiKey) throw new Error('画像生成の API キーを設定してください。');

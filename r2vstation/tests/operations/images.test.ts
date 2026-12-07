@@ -129,7 +129,8 @@ describe('画像のセッション', () => {
                     imageCount * ((100 + referenceCount * 200) * (isLite ? 0.25 : 1.5) + (isLite ? 1120 : 1680) * 30 + 20 * (isLite ? 1.5 : 7.5)) / 1_000_000;
                 expect(Math.abs(group[0].cost!.actualJpy! - expectedActualUsd * 150)).toBeLessThan(1e-8);
                 const promptTokens = Math.ceil('A landscape study.'.length / 3);
-                const expectedEstimateUsd = isOpenAI ? 0.041 * 3686400 / 1572864 * imageCount + (promptTokens * 5 + referenceCount * 1000 * 8) / 1_000_000 :
+                // 2K・16:9・Medium は OpenAI の公式計算機で1,578出力トークン
+                const expectedEstimateUsd = isOpenAI ? (1578 * 30 * imageCount + promptTokens * 5 + referenceCount * 1000 * 8) / 1_000_000 :
                     imageCount * ((isLite ? 0.0336 : 0.0504) + (promptTokens + referenceCount * 1120) * (isLite ? 0.25 : 1.5) / 1_000_000 + (isLite ? 0 : 1000 * 7.5 / 1_000_000));
                 expect(take.cost?.estimatedJpy).toBe(Math.ceil(expectedEstimateUsd * 150));
                 expect(group.slice(1).every((item) => !item.cost)).toBe(true);
@@ -146,6 +147,25 @@ describe('画像のセッション', () => {
                 await operations.setRejected(project.id, session.id, [group[0].id], false);
             }
         }
+    });
+
+    it.each([['gpt-image-2.6-flare', 'xhigh'], ['gpt-image-2.6-sunburst', 'max']] as const)('%s の品質 %s と参照を下書きから生成リクエストまで引き継ぐ', async (model, quality) => {
+        const generationProject = await operations.createProject(`Quality ${quality}`);
+        const generationSession = await operations.createSession(generationProject.id, 'Quality and reference', undefined, 'image');
+        const avif = await sharp(image).avif().toBuffer();
+        const reference = await operations.uploadReference({ projectID: generationProject.id, kind: 'Other' }, 'Reference.avif', avif);
+        const composition: Composition = {
+            ...generationSession.draft, engine: { ...generationSession.draft.engine, model, quality, resolution: '2K', imageCount: 1 },
+            references: [{ ...reference, refId: randomUUID() }], prompt: landscapePrompt,
+        };
+        await operations.saveDraft(generationProject.id, generationSession.id, composition);
+        const quote = await operations.estimateGeneration(generationProject.id, generationSession.id);
+        expect(quote.composition.engine).toMatchObject({ model, quality });
+        const take = await operations.generate(generationProject.id, generationSession.id, { approvedEstimateJpy: quote.cost.estimatedJpy });
+        await dispatchOnce(runner);
+        expect(openai.requests.at(-1)).toMatchObject({ path: '/v1/images/edits', body: { model, quality, size: '2560x1440', n: 1 }, references: [{ type: 'image/jpeg' }] });
+        const completed = (await operations.readSession(generationProject.id, generationSession.id)).session.takes.find((item) => item.id === take.id);
+        expect(completed).toMatchObject({ status: 'completed', engine: { model, quality } });
     });
 
     it('Runway の画像は1枚ずつしか選べない', async () => {

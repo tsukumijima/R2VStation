@@ -95,6 +95,11 @@ describe('開発サーバーの loader・action と素材ツール', () => {
         projectRoute = `/projects/${project.id}`;
         session = await client.action(projectRoute, { intent: 'createSession', name: 'Session A' });
         route = `${projectRoute}/sessions/${session.id}`;
+        // 再読み込みでは、セッション詳細の HTML を再検証してから画面用ファイルを読む
+        const document = await fetch(server.base + route, { headers: { Accept: 'text/html' } });
+        expect(document.status).toBe(200);
+        expect(document.headers.get('Cache-Control')).toBe('no-cache');
+        await document.arrayBuffer();
         await ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24', '-t', '2', '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p', path.join(projectsRoot, session.path, 'source.mp4'));
         await waitFor('manual tile', async () => (await sessionJSON()).takes[0]?.tile, { diagnostics: () => server.tail() });
         const take = (await sessionJSON()).takes[0];

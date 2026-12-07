@@ -89,6 +89,24 @@ function insideTemp(target: string): string {
 }
 
 describe.each<SessionKind>(['image', 'video'])('%s のセッション', (kind) => {
+    it('参照を準備している間も自律生成の本数と金額の枠を確保する', async () => {
+        const f = await createFixture();
+        const session = await f.operations.createSession(f.project.id, 'Preparing references', undefined, kind);
+        const quote = await f.operations.estimateGeneration(f.project.id, session.id);
+        const engineID = quote.composition.engine.engineId;
+        await f.operations.updateSessionAutoPolicy(f.project.id, session.id, {
+            enabled: true,
+            providers: { [engineID]: { enabled: true, maxTakes: 1, maxCredits: null, maxJpy: quote.cost.estimatedJpy } },
+        });
+        const take = await f.operations.submitAutonomousGeneration(f.project.id, session.id);
+        await f.operations.changeSession(f.project.id, session.id, (record) => {
+            record.takes.find((item) => item.id === take.id)!.status = 'preparing';
+        });
+        const status = await f.operations.readSessionAutoPolicy(f.project.id, session.id);
+        expect(status.providers.find((provider) => provider.engineId === engineID)?.remaining).toEqual({ takes: 0, credits: null, jpy: 0 });
+        await expect(f.operations.submitAutonomousGeneration(f.project.id, session.id)).rejects.toMatchObject({ remaining: { takes: 0, credits: null, jpy: 0 } });
+    });
+
     it('取り消しの保存に失敗しても、確保した予算は残る', async () => {
         const f = await createFixture();
         const session = await f.operations.createSession(f.project.id, 'Readonly cancellation', undefined, kind);

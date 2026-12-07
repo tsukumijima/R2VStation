@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import dayjs from 'dayjs';
@@ -139,16 +139,31 @@ describe('操作層とアダプタを通した見積もりと参照の変換', (
         expect(finalQuote.cost.tokens).toBe(437400);
     });
 
-    // アルファチャンネルがあるだけの不透明画像も JPEG へ変換し、実際の透過部分で形式を選ぶ
-    const images: [string, number, number, number, string][] = [
-        ['opaque-large', 2904, 1452, 1, 'image/jpeg'],
-        ['transparent-large', 2904, 1452, 0.5, 'image/png'],
-        ['opaque-limit', 2048, 1024, 1, 'image/jpeg'],
-        ['transparent-small', 1024, 512, 0.5, 'image/png'],
+    it('Runway の Seedance 2.0 は5秒から見積もり、4秒を待ち行列へ入れない', async () => {
+        for (const engineId of ['runway-unlimited', 'runway-credits']) {
+            const composition: Composition = { engine: { ...engine, engineId, model: 'seedance-2.0', duration: 4 }, references: [], prompt: samplePrompt };
+            await expect(operations.estimateGeneration(project.id, session.id, composition)).rejects.toThrow();
+            const estimate = await operations.estimateGeneration(project.id, session.id, { ...composition, engine: { ...composition.engine, duration: 5 } });
+            expect(estimate.composition.engine.duration).toBe(5);
+        }
+    });
+
+    it('Runway の H3 で選べない音声生成を送ったときは承認前に知らせる', async () => {
+        const composition: Composition = { engine: { ...engine, engineId: 'runway-credits', model: 'h3', resolution: '768p' }, references: [], prompt: samplePrompt };
+        await expect(operations.estimateGeneration(project.id, session.id, composition)).rejects.toThrow();
+        const estimate = await operations.estimateGeneration(project.id, session.id, { ...composition, engine: { ...composition.engine, generateAudio: false } });
+        expect(estimate.composition.engine.generateAudio).toBe(false);
+    });
+
+    const images: [string, number, number, number][] = [
+        ['opaque-large', 2904, 1452, 1],
+        ['transparent-large', 2904, 1452, 0.5],
+        ['opaque-limit', 2048, 1024, 1],
+        ['transparent-small', 1024, 512, 0.5],
     ];
     const imageReferences: Reference[] = [];
 
-    it('不透明な画像は JPEG、透過のある画像は PNG のまま、上限内の寸法を保って送る', async () => {
+    it('上限内の PNG は透過の有無にかかわらず元のファイルを送る', async () => {
         for (const [name, width, height, alpha] of images) {
             const filePath = path.join(referenceDirectory, name + '.png');
             await sharp({ create: { width, height, channels: 4, background: { r: 60, g: 120, b: 180, alpha } } }).png().toFile(filePath);
@@ -162,17 +177,10 @@ describe('操作層とアダプタを通した見積もりと参照の変換', (
             const urls: string[] = engineID === 'modelark' ? body.content.filter((entry: any) => entry.type === 'image_url').map((entry: any) => entry.image_url.url) : body.reference_image_urls;
             expect(urls).toHaveLength(images.length);
             for (const [index, url] of urls.entries()) {
-                const [name, width, height, alpha, contentType] = images[index];
-                expect(url.startsWith(`data:${contentType};base64,`)).toBe(true);
-                const bytes = Buffer.from(url.split(',')[1], 'base64');
-                const metadata = await sharp(bytes).metadata();
-                expect([metadata.width, metadata.height]).toEqual([width, height]);
-                expect((await sharp(bytes).stats()).isOpaque).toBe(alpha === 1);
-                // 縮小不要の透過 PNG はデコード後の画素もそのまま保たれる
-                if (name === 'transparent-small') expect(await sharp(bytes).raw().toBuffer()).toEqual(await sharp(path.join(referenceDirectory, name + '.png')).raw().toBuffer());
+                const [name] = images[index];
+                expect(url).toBe(`data:image/png;base64,${(await readFile(path.join(referenceDirectory, name + '.png'))).toString('base64')}`);
             }
         }
-        expect(await readdir(path.join(dataDirectory, 'cache/modelark'))).toHaveLength(images.length * 2);
         expect(received[0].body.content.slice(1).map((entry: any) => entry.image_url.url)).toEqual(received[1].body.reference_image_urls);
     });
 
@@ -268,5 +276,20 @@ describe('操作層とアダプタを通した見積もりと参照の変換', (
                 await expect(operations.estimateGeneration(project.id, session.id, { ...composition, references: [...mixed, extra] } as Composition)).rejects.toThrow(/それぞれ合計15秒/);
             }
         }
+    });
+
+    it('ModelArk の Seedance 2.5 系は音声だけを参照に使え、2.0 は画像か動画を求める', async () => {
+        const filePath = path.join(referenceDirectory, 'audio-only.wav');
+        await createTestAudio(filePath, 3);
+        const reference: Reference = { refId: randomUUID(), kind: 'audio', path: path.relative(projectsRoot, filePath), identity: await identify(filePath) };
+        const adapter = operations.adapters.find((item) => item.id === 'modelark')!;
+        for (const model of ['seedance-2.5', 'seedance-2.5-flash']) {
+            const composition: Composition = { engine: { ...engine, model }, references: [reference], prompt: samplePrompt };
+            const estimate = await operations.estimateGeneration(project.id, session.id, composition);
+            const prepared = await prepareReferences('modelark', estimate.composition.references);
+            await adapter.submit({ engine: estimate.composition.engine, sentPrompt: estimate.sentPrompt } as Take, prepared, undefined, signal);
+            expect(received.at(-1)?.body.content[1]).toMatchObject({ type: 'audio_url', role: 'reference_audio', audio_url: { url: expect.stringMatching(/^data:audio\/wav;base64,/) } });
+        }
+        await expect(operations.estimateGeneration(project.id, session.id, { engine: { ...engine, model: 'seedance-2.0' }, references: [reference], prompt: samplePrompt })).rejects.toThrow(/画像か動画/);
     });
 });

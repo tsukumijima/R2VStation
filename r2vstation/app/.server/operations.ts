@@ -347,6 +347,8 @@ export class Operations {
             if (ability.qualities.length && !ability.qualities.includes(engine.quality ?? 'medium')) throw new Error('画像の品質を選び直してください。');
         }
         if (engine.draft && !ability.supportsDraft) throw new Error('このモデルは下書きの生成に対応していません。');
+        // 生成時に適用できない音声設定は、承認前の見積もりで案内する
+        if (ability.kind === 'video' && engine.generateAudio && !ability.supportsAudio) throw new Error(`${ability.modelLabel} では音声生成を選べません。音声の設定をオフにしてください。`);
         // H3 系には音声を無効にする設定がないため、音声ありの設定を承認前に確認する
         if (ability.isAudioAlwaysOn && !engine.generateAudio) throw new Error(`${ability.modelLabel} は音声付きで生成します。音声の設定をオンにしてください。`);
         return ability;

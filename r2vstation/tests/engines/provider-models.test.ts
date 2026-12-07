@@ -146,8 +146,8 @@ describe('価格計算', () => {
         ['Runway credits H3', { ...video, engineId: 'runway-credits', model: 'h3', resolution: '2K', duration: 10, generateAudio: false }, { imageCount: 2, referenceVideoSeconds: 5 }, (10 * 15 + 2 * 2 + 5 * 13) * 0.01],
         ['Runway credits GPT Image 4K', { engineId: 'runway-credits', model: 'gpt-image-2.6-flare', resolution: '4K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 4, quality: 'medium' }, {}, 4 * 11 * 0.01],
         ['Runway Unlimited', { ...video, engineId: 'runway-unlimited', model: 'seedance-2.5', resolution: '720p', duration: 15 }, { imageCount: 9, referenceVideoSeconds: 15 }, 0],
-        // OpenAI: 1024×1024 の Medium は $0.053、本文は3文字1トークンで $5/1M
-        ['OpenAI GPT Image 2.6 Flare', { engineId: 'openai', model: 'gpt-image-2.6-flare', resolution: '1K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 1, quality: 'medium' }, { promptCharacters: 300 }, 0.053 + 100 * 5 / 1e6],
+        // OpenAI の公式計算機は 1024×1024 の Medium に1,449トークンを見積もる
+        ['OpenAI GPT Image 2.6 Flare', { engineId: 'openai', model: 'gpt-image-2.6-flare', resolution: '1K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 1, quality: 'medium' }, { promptCharacters: 300 }, (1449 * 30 + 100 * 5) / 1e6],
         // Google: 1K は $0.0336、入力 $1.5/1M (参照画像1枚1,120トークン)、思考1,000トークン $7.5/1M
         ['Google Nano Banana 2.1', { engineId: 'google', model: 'gemini-nano-banana-2.1', resolution: '1K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 2 }, { promptCharacters: 300, imageCount: 1 }, (0.0336 + (100 + 1120) * 1.5 / 1e6 + 1000 * 7.5 / 1e6) * 2],
         ['Google Nano Banana 2 Lite', { engineId: 'google', model: 'gemini-3.1-flash-lite-image', resolution: '1K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 1 }, { promptCharacters: 300 }, 0.0336 + 100 * 0.25 / 1e6],
@@ -157,6 +157,12 @@ describe('価格計算', () => {
         const cost = quote(engine, input);
         expect(Math.abs(cost.usd! - expected)).toBeLessThan(1e-8);
         expect(cost.estimatedJpy).toBe(Math.ceil(Math.round(expected * 1e8) / 1e8 * fx.rate));
+    });
+
+    // OpenAI の公式計算機で 2560×1440 の各品質を選んで確認した出力トークン数
+    it.each([['low', 861], ['medium', 1578], ['high', 1843], ['xhigh', 3276], ['max', 7370]] as const)('OpenAI の2K・%s の出力料金を見積もる', (quality, expectedTokens) => {
+        const engine = { ...video, engineId: 'openai', model: 'gpt-image-2.6-sunburst', generateAudio: false, duration: 0, resolution: '2K', quality, imageCount: 4 } as const;
+        expect(quote(engine).usd).toBeCloseTo(expectedTokens * 4 * 30 / 1_000_000, 8);
     });
 
     it('料金の注記とクレジット数', () => {
@@ -278,8 +284,8 @@ describe('WaveSpeedAI のアダプタ (ローカルのモック)', () => {
         const prepared = await adapter.prepareReferences(references, { delivery: new ReferenceDelivery('unused'), signal });
         expect(prepared.map((item) => item.kind)).toEqual(['image', 'image', 'video', 'video', 'audio', 'audio']);
         expect(prepared.every((item) => item.url.startsWith(`${mock.url}/files/`))).toBe(true);
-        expect(mock.uploads.map((upload) => path.extname(upload.filename))).toEqual(['.jpg', '.png', '.mp4', '.mp4', '.wav', '.wav']);
-        expect(mock.uploads.map((upload) => upload.contentType)).toEqual(['image/jpeg', 'image/png', 'video/mp4', 'video/mp4', 'audio/wav', 'audio/wav']);
+        expect(mock.uploads.map((upload) => path.extname(upload.filename))).toEqual(['.png', '.png', '.mp4', '.mp4', '.wav', '.wav']);
+        expect(mock.uploads.map((upload) => upload.contentType)).toEqual(['image/png', 'image/png', 'video/mp4', 'video/mp4', 'audio/wav', 'audio/wav']);
     });
 
     it('100MB を超える参照はアップロードせずに止める', async () => {
@@ -402,7 +408,7 @@ describe('WaveSpeedAI のアダプタ (ローカルのモック)', () => {
         const turboEngine = { ...video, engineId: 'fal', model: 'minimax/h3-max-turbo/reference-to-video', resolution: '480p', duration: 5 } as EngineSettings;
         await expect(fal.submit({ engine: turboEngine, sentPrompt: 'A'.repeat(falRequestMaxBytes) } as Take, [], undefined, signal)).rejects.toThrow(/参照のファイルが大きすぎます/);
         const prepared = await fal.prepareReferences([references[0], references[2]], { delivery: new ReferenceDelivery('unused'), signal });
-        expect(prepared[0].url.startsWith('data:image/jpeg;base64,')).toBe(true);
+        expect(prepared[0].url.startsWith('data:image/png;base64,')).toBe(true);
         expect(prepared[1].url.startsWith('data:video/mp4;base64,')).toBe(true);
         // 5760px を超える高解像度画像は送信前に長辺 5760px 以下へ自動で縮小する
         const oversized = path.join(referenceDirectory, 'oversized.jpg');
