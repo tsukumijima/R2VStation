@@ -2,18 +2,32 @@
 
 import os
 import re
+import shutil
 import sys
 from fractions import Fraction
 from pathlib import Path
 from typing import Annotated
 
+import numpy as np
 from huggingface_hub.constants import HF_HUB_CACHE
+from numpy.typing import NDArray
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app.schemas import ImageOptions, MatAnyoneOptions, SAMOptions, SAMPreviewOptions, ToolOptions, VideoRMBGOptions
+from app.schemas import (
+    AnimeMatteOptions,
+    ColorDeburnOptions,
+    ImageOptions,
+    MatAnyoneOptions,
+    SAMOptions,
+    SAMPreviewOptions,
+    ToolOptions,
+    VideoRMBGOptions,
+)
+from app.services.anime_matte import ANIME_MATTE_MAXIMUM_SIDE, BuildAnimeMatte
+from app.services.color_deburn import DeburnColors
 from app.services.media import MediaProcessor, Progress
-from app.services.models import RMBGModel
+from app.services.models import BEN3Model, RMBGModel
 from app.services.processes import ProcessManager
 
 
@@ -44,23 +58,28 @@ class VideoProbe(BaseModel):
 
 class MaterialProcessor:
     """
-    画像と動画の背景除去、動画マット、対象指定による切り抜きをジョブ内で実行する。
+    画像と動画の背景除去、画像の色ムラ除去、動画マット、対象指定による切り抜きをジョブ内で実行する。
+    SAM 3.1 と MatAnyone2 の子プロセスを起動する前には、この Worker が保持する RMBG 2.0 と BEN3 を解放して GPU メモリを空ける。
     """
 
-    def __init__(self, models: RMBGModel, processes: ProcessManager, progress: Progress) -> None:
+    def __init__(self, rmbg: RMBGModel, ben3: BEN3Model, processes: ProcessManager, progress: Progress) -> None:
         """
-        ジョブ内で使うモデル、子プロセス管理、進捗通知を受け取る。
+        Worker が共有する背景除去モデル、子プロセス管理、進捗通知を受け取る。
 
         Args:
-            models (RMBGModel): 背景除去モデル
+            rmbg (RMBGModel): RMBG 2.0
+            ben3 (BEN3Model): BEN3
             processes (ProcessManager): 子プロセス管理
             progress (Progress): 進捗通知
         """
 
-        self.models = models
+        self.rmbg = rmbg
+        self.ben3 = ben3
         self.processes = processes
         self.progress = progress
-        self.media = MediaProcessor(models, processes)
+        self.media = MediaProcessor(processes)
+        # ジョブの終了時に最後の使用時刻を更新するため、このジョブで推論したモデルを記録する
+        self.used_models: list[RMBGModel | BEN3Model] = []
 
     def probe_fps(self, source: Path) -> float:
         """
@@ -100,6 +119,42 @@ class MaterialProcessor:
                 return fps
         return 30.0
 
+    def predict_anime_matte(self, image: Image.Image, should_decontaminate: bool) -> NDArray[np.uint8]:
+        """
+        RMBG 2.0 と BEN3 の両方で推論し、アニメの主線を保持したストレート RGBA を作る。
+        透過済みの画像では、元から透明な領域と半透明の度合いを出力のアルファへ引き継ぐ。
+
+        Args:
+            image (Image.Image): 入力画像
+            should_decontaminate (bool): 輪郭の半透明画素に混ざった背景色を取り除くかどうか
+
+        Returns:
+            NDArray[np.uint8]: 入力と同じ解像度の H×W×4 のストレート RGBA
+        """
+
+        # 主線の検出に使う OpenCV の remap() は扱える画像の一辺に上限があるため、時間のかかる推論より前に寸法を確認する
+        if max(image.size) > ANIME_MATTE_MAXIMUM_SIDE:
+            raise ValueError(
+                f'アニメの主線を保持する背景除去は、縦横とも {ANIME_MATTE_MAXIMUM_SIDE}px 以下の画像で実行してください。'
+            )
+        self.used_models.extend([self.rmbg, self.ben3])
+        # 両モデルには透過情報を外した RGB を渡して前景の確信度だけを求め、入力のアルファはマットを組み立てた後に1回だけ掛ける
+        ## モデルの出力へ先に入力のアルファを掛けると、半透明の塗り (アルファ 100 など) の確信度が主線や塗りを判定するしきい値を下回り、前景ごと透明になる
+        rgb = np.array(image.convert('RGB'))
+        rgb_image = Image.fromarray(rgb)
+        rmbg = np.array(self.rmbg.predict_mask(rgb_image))
+        ben3 = np.array(self.ben3.predict_mask(rgb_image))
+        rgba = BuildAnimeMatte(rgb, rmbg, ben3, should_decontaminate=should_decontaminate)
+        # 透過済みの入力では、前景の確信度から求めたアルファに入力のアルファを掛け、元の透明度を引き継ぐ
+        if image.has_transparency_data:
+            source_alpha = np.array(image.convert('RGBA').getchannel('A'))
+            alpha = (rgba[:, :, 3].astype(np.uint32) * source_alpha + 127) // 255
+            rgba[:, :, 3] = alpha.astype(np.uint8)
+            # PNG の半透明画素の RGB は背景色を含まないストレート RGB のため、背景色を取り除く補正をせず入力の RGB を使う
+            translucent = (source_alpha > 0) & (source_alpha < 255) & (alpha > 0)
+            rgba[translucent, :3] = rgb[translucent]
+        return rgba
+
     def run_sam(self, source: Path, frames: Path, output: Path, options: SAMOptions, fps: float) -> Path:
         """
         SAM の追跡とマット処理を独立したプロセスで実行する。
@@ -128,6 +183,9 @@ class MaterialProcessor:
             if match is not None:
                 self.progress(0.15 + 0.6 * int(match[1]) / int(match[2]), desc=line.strip())
 
+        # 子プロセスの SAM 3.1 と MatAnyone2 が GPU メモリを使えるよう、この Worker が保持する RMBG 2.0 と BEN3 を先に解放する
+        self.rmbg.unload()
+        self.ben3.unload()
         self.processes.run(
             [
                 sys.executable,
@@ -178,6 +236,17 @@ class MaterialProcessor:
         env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(MATANYONE2_FOLDER), env.get('PYTHONPATH')]))
         with Image.open(mask) as image:
             max_size = options.max_size if 0 < options.max_size < min(image.size) else -1
+        erode_kernel = options.erode_kernel
+        dilate_kernel = options.dilate_kernel
+        # 主線保持の初期マスクは原寸の連続アルファで、細い主線と髪の隙間を画素単位で持つ
+        ## 収縮と膨張は前景を二値化してカーネルより狭い隙間を塗り潰し、縮小推論は 1px の主線を潰すため、どちらも外して原寸の連続アルファのまま渡す
+        if options.use_anime_line_refinement is True:
+            erode_kernel = 0
+            dilate_kernel = 0
+            max_size = -1
+        # 子プロセスの MatAnyone2 が GPU メモリを使えるよう、初期マスクの作成に使った RMBG 2.0 と BEN3 を先に解放する
+        self.rmbg.unload()
+        self.ben3.unload()
         self.processes.run(
             [
                 sys.executable,
@@ -192,9 +261,9 @@ class MaterialProcessor:
                 '-w',
                 str(options.warmup_frames),
                 '-e',
-                str(options.erode_kernel),
+                str(erode_kernel),
                 '-d',
-                str(options.dilate_kernel),
+                str(dilate_kernel),
                 '--suffix',
                 'matanyone2',
                 '--save_image',
@@ -224,9 +293,60 @@ class MaterialProcessor:
         # 画像は元解像度のアルファ付き PNG で返す
         if isinstance(options, ImageOptions):
             with Image.open(source) as image:
-                result = self.media.apply_mask(image, self.models.predict_mask(image))
+                # 透過画像の入力では、どちらのモデルも元の透明度を掛けたアルファを返し、元から透明な領域を透明のまま残す
+                model = self.ben3 if options.tool == 'image-ben3' else self.rmbg
+                self.used_models.append(model)
+                result = self.media.apply_mask(image, model.predict_mask(image))
                 output = folder / 'result.png'
                 result.save(output)
+            return [output]
+
+        # アニメの主線保持では、RMBG 2.0 と BEN3 の両方のアルファと元の RGB から RGBA を組み立てる
+        if isinstance(options, AnimeMatteOptions):
+            with Image.open(source) as image:
+                rgba = self.predict_anime_matte(image, options.should_decontaminate)
+            output = folder / 'result.png'
+            Image.fromarray(rgba).save(output)
+            return [output]
+
+        # 色ムラ除去はアルファを入力のまま保ち、不透明な塗りの RGB だけを補正した元解像度の PNG で返す
+        if isinstance(options, ColorDeburnOptions):
+
+            def OnDeburnProgress(fraction: float) -> None:
+                """
+                色ムラ除去の進み具合をジョブへ渡し、取り消しが要求されていれば処理を中断する。
+
+                Args:
+                    fraction (float): 色ムラ除去の全体に対する進み具合 (0〜1)
+                """
+
+                self.progress(0.05 + 0.9 * fraction, desc='Removing color unevenness')
+
+            output = folder / 'result.png'
+            with Image.open(source) as image:
+                # 適用量が0の指定では補正せず、PNG の入力はビット深度とカラーモードを含めてファイルをそのまま返す
+                if options.strength == 0 and image.format == 'PNG':
+                    shutil.copyfile(source, output)
+                    return [output]
+                # 16ビットのグレースケール PNG は Pillow が I;16 のモードで開き、convert('RGBA') は 256 以上の値をすべて 255 にして白飛びさせる
+                ## 0〜65535 の階調を 257 で割って 0〜255 へ換算し、明るさの範囲を保ったまま8ビットにしてから補正する
+                if image.mode in ('I;16', 'I;16L', 'I;16B', 'I;16N'):
+                    levels = np.asarray(image, dtype=np.uint16)
+                    gray = np.rint(levels.astype(np.float32) / 257).astype(np.uint8)
+                    rgba = np.array(Image.fromarray(gray).convert('RGBA'))
+                    # 透過色 (tRNS) は 8ビットへ丸める前の 16ビットの値で照合し、隣の階調の不透明な画素を透明にしない
+                    transparency = image.info.get('transparency')
+                    if isinstance(transparency, int):
+                        rgba[levels == transparency, 3] = 0
+                else:
+                    rgba = np.array(image.convert('RGBA'))
+            corrected = DeburnColors(
+                rgba,
+                preset=options.preset,
+                strength=options.strength,
+                on_progress=OnDeburnProgress,
+            )
+            Image.fromarray(corrected).save(output)
             return [output]
 
         fps = self.probe_fps(source)
@@ -265,9 +385,12 @@ class MaterialProcessor:
 
         self.media.extract_video_frames(source, frames)
         color = BACKGROUND_COLORS[options.mp4_background]
-        # RMBG は各フレームに推論と時間方向の補正を適用する
+        # フレームごとの背景除去では各フレームに推論と時間方向の補正を適用する
         if isinstance(options, VideoRMBGOptions):
+            model = self.ben3 if options.tool == 'video-ben3' else self.rmbg
+            self.used_models.append(model)
             self.media.process_video_frame_folder(
+                model,
                 frames,
                 transparent,
                 composited,
@@ -280,16 +403,23 @@ class MaterialProcessor:
                 self.progress,
             )
         else:
+            should_refine_anime_lines = False
             # 初期マスクの添付がある場合は RMBG による自動作成より優先する
             if isinstance(options, MatAnyoneOptions):
                 with Image.open(frames / '00000001.png') as first:
-                    mask_image = (
-                        self.media.build_initial_mask_from_cutout(
+                    if initial_cutout is not None:
+                        mask_image = self.media.build_initial_mask_from_cutout(
                             str(initial_cutout), first.size, options.initial_mask_mode
                         )
-                        if initial_cutout is not None
-                        else self.models.predict_mask(first)
-                    )
+                    elif options.use_anime_line_refinement is True:
+                        # 先頭フレームだけを主線保持マットにし、細い主線と髪の隙間を原寸のまま初期マスクへ渡す
+                        self.progress(0.06, desc='Building anime line matte')
+                        matte = self.predict_anime_matte(first, should_decontaminate=False)
+                        mask_image = Image.fromarray(matte[:, :, 3])
+                    else:
+                        self.used_models.append(self.rmbg)
+                        mask_image = self.rmbg.predict_mask(first)
+                should_refine_anime_lines = options.use_anime_line_refinement
                 mask = folder / 'initial_mask.png'
                 mask_image.save(mask)
                 extras.append(mask)
@@ -300,7 +430,14 @@ class MaterialProcessor:
                 alpha = self.run_sam(source, frames, folder / 'masks', options, fps)
                 extras.append(folder / 'masks' / 'processing.json')
             self.media.build_frames_from_alpha(
-                frames, alpha, transparent, composited, color, options.output_format, self.progress
+                frames,
+                alpha,
+                transparent,
+                composited,
+                color,
+                options.output_format,
+                self.progress,
+                should_refine_anime_lines,
             )
 
         self.progress(0.98, desc='Encoding output video')

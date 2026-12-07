@@ -10,7 +10,7 @@ from time import monotonic
 
 from app import logging
 from app.schemas import JobResponse, ResultFile, ToolOptions
-from app.services.models import RMBGModel
+from app.services.models import BEN3Model, ReleaseUnusedMemory, RMBGModel
 from app.services.processes import ProcessingCancelled, ProcessManager
 from app.services.processing import MaterialProcessor
 
@@ -32,7 +32,7 @@ class Job:
 
 class JobManager:
     """
-    ジョブの実行キューと、共有する RMBG モデルを管理する。
+    ジョブの実行キューと、共有する背景除去モデルを管理する。
     """
 
     def __init__(self, idle_seconds: float) -> None:
@@ -46,7 +46,8 @@ class JobManager:
         self.temporary = TemporaryDirectory(prefix='r2vstation-worker-')
         self.folder = Path(self.temporary.name)
         self.jobs: dict[str, Job] = {}
-        self.models = RMBGModel()
+        self.rmbg = RMBGModel()
+        self.ben3 = BEN3Model()
         self.gpu_lock = threading.Lock()
         self.state_lock = threading.RLock()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='materials')
@@ -106,13 +107,14 @@ class JobManager:
 
         with self.gpu_lock:
             processes = ProcessManager(job.cancel)
+            # ツールに応じて使うモデルは MaterialProcessor が選び、推論したモデルを記録する
+            processor = MaterialProcessor(self.rmbg, self.ben3, processes, Progress)
             with self.state_lock:
                 self.active_processes = processes
                 # 待ち行列で取り消されたものは実行状態へ戻さない
                 if job.cancel.is_set() is False:
                     job.response.status = 'running'
             try:
-                processor = MaterialProcessor(self.models, processes, Progress)
                 files = processor.run(job.source, job.folder, job.options, job.initial_cutout)
                 Progress(1, 'Finished')
                 with self.state_lock:
@@ -135,9 +137,13 @@ class JobManager:
                     job.response.status = 'failed'
                     job.response.error = str(ex)
             finally:
-                self.models.last_used = monotonic()
+                # このジョブで推論したモデルだけ、アイドル時間の起点をジョブの終了時刻にする
+                for model in processor.used_models:
+                    model.last_used = monotonic()
                 with self.state_lock:
                     self.active_processes = None
+                # 画像や動画のフレームの配列は処理の終了で不要になるため、保持しているモデル以外の RAM を OS へ返す
+                ReleaseUnusedMemory()
 
     def get(self, job_id: str) -> JobResponse:
         """
@@ -180,8 +186,11 @@ class JobManager:
         # 次のジョブと同じロックを使い、推論と解放が重ならないようにする
         if self.gpu_lock.acquire(blocking=False) is True:
             try:
-                if monotonic() - self.models.last_used >= self.idle_seconds:
-                    self.models.unload()
+                now = monotonic()
+                # 各モデルの最後の使用時刻を基準に、どちらも個別に解放する
+                for model in (self.rmbg, self.ben3):
+                    if now - model.last_used >= self.idle_seconds:
+                        model.unload()
             finally:
                 self.gpu_lock.release()
 
@@ -194,7 +203,10 @@ class JobManager:
         """
 
         with self.state_lock:
-            models = ['RMBG-2.0'] if self.models.model is not None else []
+            models: list[str] = []
+            for model in (self.rmbg, self.ben3):
+                if model.model is not None:
+                    models.append(model.name)
             if self.active_processes is not None:
                 models.extend(self.active_processes.loaded_models)
             return models
@@ -208,5 +220,6 @@ class JobManager:
             for job in self.jobs.values():
                 job.cancel.set()
         self.executor.shutdown(wait=True)
-        self.models.unload()
+        self.rmbg.unload()
+        self.ben3.unload()
         self.temporary.cleanup()

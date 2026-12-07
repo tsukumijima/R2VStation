@@ -22,6 +22,6 @@ def HealthAPI(request: Request) -> HealthResponse:
         status='ok',
         version=VERSION,
         uptime_seconds=monotonic() - request.app.state.started_at,
-        has_gpu=manager.models.has_gpu(),
+        has_gpu=manager.rmbg.has_gpu(),
         loaded_models=manager.loaded_models(),
     )

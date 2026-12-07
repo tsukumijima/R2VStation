@@ -9,7 +9,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from app.services.models import RMBGModel
+from app.services.anime_matte import RefineAnimeMatteFrame
+from app.services.models import BEN3Model, RMBGModel
 from app.services.processes import ProcessManager
 
 
@@ -18,18 +19,16 @@ type Progress = Callable[..., None]
 
 class MediaProcessor:
     """
-    BRIA RMBG 2.0 のマスク補正と動画の合成を実行する。
+    背景除去モデルのマスク補正と動画の合成を実行する。
     """
 
-    def __init__(self, models: RMBGModel, processes: ProcessManager) -> None:
+    def __init__(self, processes: ProcessManager) -> None:
         """
-        モデルとジョブ専用の子プロセス管理を受け取る。
+        ジョブ専用の子プロセス管理を受け取る。
 
         Args:
-            models (RMBGModel): 遅延ロードする背景除去モデル
             processes (ProcessManager): ジョブ専用の子プロセス管理
         """
-        self.models = models
         self.processes = processes
 
     def run_ffmpeg(self, command: list[str]) -> None:
@@ -354,6 +353,7 @@ class MediaProcessor:
 
     def process_video_frame_folder(
         self,
+        models: RMBGModel | BEN3Model,
         source_frames_folder: Path,
         transparent_frames_folder: Path,
         composited_frames_folder: Path,
@@ -366,9 +366,10 @@ class MediaProcessor:
         progress: Progress,
     ) -> None:
         """
-        展開済みフレームを RMBG に通して出力用フレームへ変換する。
+        展開済みフレームを背景除去モデルに通して出力用フレームへ変換する。
 
         Args:
+            models (RMBGModel | BEN3Model): フレームごとに推論する背景除去モデル
             source_frames_folder (Path): 入力 PNG 連番のディレクトリ
             transparent_frames_folder (Path): 透過 PNG の保存先ディレクトリ
             composited_frames_folder (Path): 背景合成 PNG の保存先ディレクトリ
@@ -400,7 +401,7 @@ class MediaProcessor:
             # 1フレームずつ推論して、長い動画でも処理位置が見えるようにする
             progress(frame_index / total_frames, desc=f'Processing frame {frame_index}/{total_frames}')
             frame_image = Image.open(frame_path).convert('RGB')
-            raw_mask = self.models.predict_mask(frame_image)
+            raw_mask = models.predict_mask(frame_image)
             stabilized_mask = self.stabilize_video_mask(
                 current_mask=raw_mask,
                 previous_mask=previous_stabilized_mask,
@@ -428,6 +429,7 @@ class MediaProcessor:
         background_color: tuple[int, int, int],
         output_format: str,
         progress: Progress,
+        should_refine_anime_lines: bool = False,
     ) -> None:
         """
         MatAnyone2 の alpha 連番を出力用フレームへ変換する。
@@ -440,13 +442,43 @@ class MediaProcessor:
             background_color (tuple[int, int, int]): MP4 出力時の背景色
             output_format (str): ユーザーが選んだ出力形式
             progress (Progress): ジョブの進捗通知
+            should_refine_anime_lines (bool): 元フレームの RGB でアニメの主線と輪郭の色を補正するかどうか
         """
 
-        source_frame_paths = sorted(source_frames_folder.glob('*.png'))
-        alpha_frame_paths = sorted(alpha_frames_folder.glob('*.png'))
-        total_frames = min(len(source_frame_paths), len(alpha_frame_paths))
-        if total_frames == 0:
+        def ListNumberedFrames(folder: Path) -> list[Path]:
+            """
+            連番 PNG をファイル名の数値の順に並べ、番号が欠けずに連続していることを確認する。
+            名前の文字列で並べると、桁数が4桁から5桁へ増える 10000 番以降が 1001 番より前に並び、別のフレームのアルファを合成してしまう。
+
+            Args:
+                folder (Path): 連番 PNG のディレクトリ
+
+            Returns:
+                list[Path]: 番号の小さい順に並べた連番 PNG
+            """
+
+            frame_paths = list(folder.glob('*.png'))
+            # 番号以外の名前のファイルが混ざると、フレームとの対応を決められない
+            if any(path.stem.isdigit() is False for path in frame_paths):
+                raise ValueError(f'Frame file names in {folder.name} must be numbers.')
+            frame_paths.sort(key=lambda path: int(path.stem))
+            numbers = [int(path.stem) for path in frame_paths]
+            # 途中の番号が欠けていると、それ以降のフレームが1つずつずれて合成される
+            if numbers and numbers != list(range(numbers[0], numbers[0] + len(numbers))):
+                raise ValueError(f'Frame numbers in {folder.name} are not consecutive.')
+            return frame_paths
+
+        # 元フレームは FFmpeg が1から、MatAnyone2 のアルファは0から番号を振るため、番号の値ではなく数値の順で対応付ける
+        source_frame_paths = ListNumberedFrames(source_frames_folder)
+        alpha_frame_paths = ListNumberedFrames(alpha_frames_folder)
+        total_frames = len(source_frame_paths)
+        if len(alpha_frame_paths) == 0:
             raise ValueError('MatAnyone2 alpha frames are empty.')
+        # 枚数が違うと、どのフレームのアルファが欠けたのか分からないまま合成がずれる
+        if len(alpha_frame_paths) != total_frames:
+            raise ValueError(
+                f'The alpha frame count ({len(alpha_frame_paths)}) does not match the source frame count ({total_frames}).'
+            )
 
         transparent_frames_folder.mkdir(parents=True, exist_ok=True)
         should_make_mp4_frames = output_format == 'H.264 MP4'
@@ -461,7 +493,11 @@ class MediaProcessor:
             if alpha_mask.size != frame_image.size:
                 alpha_mask = alpha_mask.resize(frame_image.size)
 
-            transparent_frame = self.apply_mask(frame_image, alpha_mask)
+            # 主線の補正を使う場合は、元フレームの RGB でアルファと境界の色を補正したストレート RGBA にする
+            if should_refine_anime_lines is True:
+                transparent_frame = Image.fromarray(RefineAnimeMatteFrame(np.array(frame_image), np.array(alpha_mask)))
+            else:
+                transparent_frame = self.apply_mask(frame_image, alpha_mask)
             # 出力形式に必要な連番だけを保存し、大きな PNG の書き込み量を抑える
             if should_make_mp4_frames is False:
                 output_frame_path = transparent_frames_folder / f'{frame_index + 1:08d}.png'

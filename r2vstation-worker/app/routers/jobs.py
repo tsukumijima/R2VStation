@@ -26,16 +26,17 @@ def MaterialJobCreateAPI(
 ) -> JobResponse:
     """
     入力を一時領域へ受け取り、待ち行列に追加します。GPU を使う処理は1件ずつ実行します。<br>
-    `options.tool` は `image-rmbg` / `video-rmbg` / `matanyone2` / `sam3` / `sam3-preview` です。<br>
+    `options.tool` は `image-ben3` / `image-rmbg` / `image-anime-matte` / `image-color-deburn` / `video-ben3` / `video-rmbg` / `matanyone2` / `sam3` / `sam3-preview` です。<br>
     プレビューもジョブとして実行し、`files` からマスクと背景合成画像を取得できます。<br>
     入力・中間ファイル・結果は Worker の終了時に消えます。
     """
 
     # 不正な設定は重い処理を始める前に返す
+    ## エラーの詳細に入力値を含めると、NaN や Infinity のように JSON で表せない値でレスポンスを作れなくなるため、項目の位置と理由だけを返す
     try:
         settings = options_adapter.validate_json(options)
     except ValidationError as ex:
-        raise HTTPException(status_code=422, detail=ex.errors(include_context=False)) from ex
+        raise HTTPException(status_code=422, detail=ex.errors(include_context=False, include_input=False)) from ex
     if initial_cutout is not None and settings.tool != 'matanyone2':
         raise HTTPException(status_code=422, detail='初期マスクは MatAnyone2 で指定してください。')
     manager = cast(JobManager, request.app.state.jobs)
