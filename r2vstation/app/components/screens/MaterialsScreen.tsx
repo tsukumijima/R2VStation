@@ -51,8 +51,10 @@ const JOB_TOOL_LABELS: Record<MaterialJob['options']['tool'], string> = {
     'image-rmbg': '画像の背景除去 (RMBG 2.0)',
     'image-anime-matte': '画像の背景除去 (アニメ)',
     'image-color-deburn': '画像の色ムラ除去',
+    'image-anime-dehalo': '画像の撮影馴染み補正',
     'video-ben3': '動画の背景除去 (BEN3)',
     'video-rmbg': '動画の背景除去 (RMBG 2.0)',
+    'video-anime-dehalo': '動画の撮影馴染み補正',
     'matanyone2': 'MatAnyone2',
     'sam3': 'SAM 3.1 の切り抜き',
     'sam3-preview': 'SAM 3.1 のマスクの確認',
@@ -328,6 +330,18 @@ export function MaterialsScreen() {
             return;
         }
         optionValues.value = { ...optionValues.value, [tool]: { ...optionValues.value[tool], [key]: value } };
+    };
+
+    /**
+     * プリセット選択などで複数項目をまとめて更新する
+     *
+     * @param patch 上書きするキーと値
+     */
+    const changeOptions = (patch: MaterialOptionValues) => {
+        if (tool === null) {
+            return;
+        }
+        optionValues.value = { ...optionValues.value, [tool]: { ...optionValues.value[tool], ...patch } };
     };
 
     /**
@@ -840,11 +854,13 @@ export function MaterialsScreen() {
 
             {selected !== null && toolInfo !== null && (
                 <section className={styles['material-controls__section']}>
-                    <ButtonGroup size="sm" variant="flat" className="w-full" aria-label="素材の加工方法">
+                    <div className={styles['material-controls__tool-grid']} role="group" aria-label="素材の加工方法">
                         {MATERIAL_TOOLS.filter(item => item.kind === selected.kind).map(item => (
                             <Button
                                 key={item.id}
-                                className="min-w-0 flex-auto gap-1 px-1"
+                                size="sm"
+                                variant={item.id === tool ? 'solid' : 'flat'}
+                                className="min-w-0 gap-1 px-2.5"
                                 color={item.id === tool ? 'primary' : 'default'}
                                 aria-pressed={item.id === tool}
                                 startContent={<Icon icon={item.icon} width="14" />}
@@ -855,7 +871,7 @@ export function MaterialsScreen() {
                                 {item.label}
                             </Button>
                         ))}
-                    </ButtonGroup>
+                    </div>
                     <p className={styles['material-controls__description']}>{toolInfo.description}</p>
 
                     {/* SAM 3.1 は対象を英語で書き、実行前に1フレームのマスクで確かめられる */}
@@ -923,6 +939,7 @@ export function MaterialsScreen() {
                         tool={toolInfo.id}
                         values={values}
                         onChange={changeOption}
+                        onChangeMany={changeOptions}
                         onReset={() => {
                             optionValues.value = { ...optionValues.value, [toolInfo.id]: structuredClone(MATERIAL_DEFAULTS[toolInfo.id]) };
                         }}

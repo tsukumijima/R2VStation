@@ -117,6 +117,12 @@
         line-height: 1.6;
     }
 
+    &__tool-grid {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
     &__blocked {
         color: rgb(var(--text-light));
         font-size: 13px;
