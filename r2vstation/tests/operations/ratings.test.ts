@@ -311,4 +311,10 @@ describe('3D プリビズのワールド', () => {
         expect(session.takes[1].cuts![0].rating).toBe(3);
         expect(session.takes[1].ratings.video).toBe(3);
     });
+
+    it('検品基準の版を上げた後に再検品したときは、旧版の Sol fatal が新版の審美評価を制限しない', () => {
+        const solV1 = { ...review('sol', null, 'fatal'), qcCriteriaVersion: 1 };
+        const opusV2 = { ...review('opus', 4), qcCriteriaVersion: 2 };
+        expect(computeAgentCutConsensus([solV1, opusV2])).toEqual({ agentRating: 4, hasAgentSplit: false });
+    });
 });

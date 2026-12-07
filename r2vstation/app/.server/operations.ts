@@ -17,7 +17,8 @@ import { locateReference, referenceDuration, referenceMediaInfo, type ReferenceS
 import { audioExtensions, fileConcurrency, identify, imageExtensions, mapConcurrent, readJSON, recycle, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
 import { Materials } from '~/.server/materials';
 import { captureFrame, MediaAccess, previewJpeg } from '~/.server/media';
-import { autoPolicySchema, blockContentSchema, blockSchema, compositionSchema, folderSchema, generationGroup, projectSchema, ratingChangeSchema, sessionSchema, type AutoPolicy, type Composition, type FileIdentity, type PromptBlock, type Session, type Take } from '~/.server/schema';
+import { applyRatingUndo, captureRatingUndo, recomputeDerivedRatings, validateTakeCutsInvariants } from '~/.server/ratings';
+import { agentCutReviewEntrySchema, autoPolicySchema, blockContentSchema, blockSchema, compositionSchema, cutRatingSchema, folderSchema, generationGroup, projectSchema, ratingChangeSchema, ratingsSchema, sessionSchema, type AgentCutReviewEntry, type AutoPolicy, type Composition, type CutRating, type FileIdentity, type PromptBlock, type Ratings, type Session, type SessionQcCriteriaVersion, type Take, type UndoEntry } from '~/.server/schema';
 import { assertAbsent, type FileSync } from '~/.server/sync';
 import { readTileMetadata, tileMetadataPath, type TileMetadata } from '~/.server/tiles/metadata';
 import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSchema } from '~/.server/ui-state';
@@ -34,7 +35,58 @@ export type SessionView = Omit<Session, 'takes'> & {
     takes: (Take & { isRejected: boolean; path?: string; tilePath?: string; tileMetadata?: TileMetadata; sentReferencePaths?: (string | null)[] })[];
     operationId?: string;
 };
-export type ReferenceView = { path: string; name: string; identity: Awaited<ReturnType<typeof identify>>; kind: 'image' | 'video' | 'audio'; description: string; duration?: number };
+export type ReferenceView = {
+    path: string; name: string; identity: Awaited<ReturnType<typeof identify>>; kind: 'image' | 'video' | 'audio'; description: string;
+    // 置き場所の分類 (共有キャラクター・参照素材・3D プリビズの書き出し・作品のメディア)
+    category: 'character' | 'reference' | 'previs' | 'media';
+    // 以下は includeMediaDetails を指定した検索だけで返す
+    duration?: number; durationError?: string;
+    take?: { sessionId: string; sessionName: string; takeId: string; number: number };
+};
+/** 人間較正事例の分類 (ダメ出し・人間と AI の評価の乖離・人間が本命とした理由) */
+export type HumanCalibrationCategory = 'human_rejection' | 'divergence' | 'human_favorite';
+/** AI の検品ジャッジへ渡す人間較正事例の1件。cutId が null の事例はテイク全体の手動評価 */
+export type HumanCalibrationExample = {
+    sessionID: string; sessionName: string; takeID: string; takeNumber: number;
+    cutId: string | null; cutNumber: number | null; startFrame: number | null; endFrame: number | null; startSec: number | null; endSec: number | null;
+    humanRating: number; humanMemo: string; agentRating: number | null;
+    agentReviewsSummary: Pick<AgentCutReviewEntry, 'reviewer' | 'model' | 'rating' | 'gate' | 'memo'>[];
+    category: HumanCalibrationCategory;
+};
+/** AI レビュアーのメモの最大文字数 */
+const agentMemoMaxLength = 2000;
+/** 事前検品ルーブリックの入力。参照は作品ルートか作品フォルダからのパスで受け取る */
+export const qcCriteriaInputSchema = z.object({
+    mustHavePositive: z.array(z.string().trim().min(1)).default([]),
+    mustAvoidNegative: z.array(z.string().trim().min(1)).default([]),
+    niceToHavePositive: z.array(z.string().trim().min(1)).default([]),
+    niceToHaveNegative: z.array(z.string().trim().min(1)).default([]),
+    cutExpectations: z.array(z.object({
+        cutNumber: z.number().int().positive(),
+        summary: z.string(),
+        references: z.array(z.string().min(1)).default([]),
+    })).default([]),
+});
+/** AI レビュアー1人分の検品結果の入力 */
+export const takeReviewInputSchema = z.object({
+    // 検品したファイルの指紋とカット境界 (各カットの "id:startFrame-endFrame")。検品中の差し替えと再解析を検知する
+    contentFingerprint: z.string().min(1),
+    cutSignature: z.array(z.string().min(1)),
+    qcCriteriaVersion: z.number().int().positive().optional(),
+    reviewer: agentCutReviewEntrySchema.shape.reviewer,
+    model: z.string().min(1),
+    effort: z.string().optional(),
+    cuts: z.array(z.object({
+        cutId: z.string().min(1),
+        gate: agentCutReviewEntrySchema.shape.gate,
+        rating: cutRatingSchema.optional(),
+        memo: z.string().max(agentMemoMaxLength, `メモは${agentMemoMaxLength}文字以内にしてください。`).optional(),
+        expectedCutNumber: z.number().int().positive().nullable().optional(),
+        violations: agentCutReviewEntrySchema.shape.violations,
+    })).min(1),
+    takeMemo: z.string().max(agentMemoMaxLength, `メモは${agentMemoMaxLength}文字以内にしてください。`).optional(),
+    audio: ratingsSchema.shape.audio.optional(),
+});
 export type BlockView = PromptBlock & { usageCount: number };
 export interface WorkerHealthCheckResult {
     ok: boolean;
@@ -464,6 +516,9 @@ export class Operations {
                 const now = new Date().toISOString();
                 const size = session.kind === 'image' ? quote.composition.engine.imageCount ?? 1 : 1;
                 const number = Math.max(0, ...session.takes.map((take) => take.number)) + 1;
+                // 事前検品ルーブリックがあれば現行版を凍結し、生成時点の要件としてテイクに版番号を記録する
+                const qcCriteria = session.qcCriteria?.versions.find((version) => version.version === session.qcCriteria?.currentVersion);
+                if (qcCriteria !== undefined) qcCriteria.isFrozen = true;
                 for (let index = 1; index <= size; index++) session.takes.push({
                     id: index === 1 ? id : randomUUID(), version: session.versions.at(-1)!.version, number,
                     ...(session.kind === 'image' ? { groupID: id, groupIndex: index, groupSize: size } : {}),
@@ -474,6 +529,7 @@ export class Operations {
                     queueKey: now + ':' + id, draftOf: options.draftTakeID,
                     clientRequestId: index === 1 ? options.clientRequestId : undefined,
                     ratings: { video: null, audio: null }, memo: '', agentMemo: '', createdAt: now,
+                    ...(qcCriteria !== undefined ? { qcCriteriaVersion: qcCriteria.version } : {}),
                 });
             });
             return updated.takes.find((take) => take.id === id)!;
@@ -1151,11 +1207,13 @@ export class Operations {
         return result.versions.at(-1)!.version;
     }
 
-    /** 複数テイクの評価を1回の書き込みで更新する。
+    /** 人間が複数テイクの全体評価を1回の書き込みで更新する。
+     * 動画テイクの映像評価を指定すると手動の固定になり、null を指定すると固定を外してカット評価からの算出へ戻す。
      * @param projectID 作品 ID
      * @param sessionID セッション ID
      * @param takeIDs 対象の ID 一覧
      * @param ratings 映像・音声の評価
+     * @param options 画面からの人間操作時に未確認状態を解除するか
      * @returns 更新したセッション
      */
     async rateTakes(projectID: string, sessionID: string, takeIDs: string[], ratings: Partial<Take['ratings']>, options?: { markViewed?: boolean }): Promise<SessionView> {
@@ -1163,13 +1221,283 @@ export class Operations {
         const operationId = randomUUID();
         const result = await this.changeSession(projectID, sessionID, (session) => {
             const takes = this.selectTakes(session, takeIDs);
-            this.captureUndo(session, takes, 'ratings', operationId, valid);
+            captureRatingUndo(session, { id: operationId, actor: 'human', takes: takes.map((take) => ({ takeId: take.id, ratingKeys: Object.keys(valid) as (keyof Ratings)[] })) });
             for (const take of takes) {
                 take.ratings = { ...take.ratings, ...valid };
+                // 画像テイクはテイク単位の評価だけを持つので、手動の固定と旧形式の印は動画テイクにだけ付ける
+                if (session.kind === 'video' && valid.video !== undefined) {
+                    // 人間が新たに評価したので、改修前の評価ではなく確定した人間の評価として扱う
+                    take.isLegacyRating = false;
+                    take.isVideoRatingManual = valid.video !== null;
+                    recomputeDerivedRatings(take, session.kind);
+                }
                 if (options?.markViewed) delete take.isUnviewed;
             }
         });
         return { ...result, operationId };
+    }
+
+    /** 人間が複数カットの評価を1回の書き込みで更新し、人間の全体評価を算出し直す。
+     * 改修前の評価のままのテイクは、手動の固定を外してカット評価からの算出へ切り替える (1回の取り消しで戻せる)。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param targets 評価するカット (テイク ID とカット ID の組)
+     * @param rating カットの評価 (null は未評価に戻す)
+     * @param options 画面からの人間操作時に未確認状態を解除するか
+     * @returns 更新したセッションと取り消し用の操作 ID
+     */
+    async rateCuts(projectID: string, sessionID: string, targets: { takeId: string; cutId: string }[], rating: CutRating, options?: { markViewed?: boolean }): Promise<SessionView> {
+        const validTargets = z.array(z.object({ takeId: z.string().uuid(), cutId: z.string().min(1) })).min(1).parse(targets);
+        const validRating = cutRatingSchema.parse(rating);
+        // 同じカットを重複して指定しても1回の変更として扱う
+        const uniqueTargets = [...new Map(validTargets.map((target) => [`${target.takeId}/${target.cutId}`, target])).values()];
+        const operationId = randomUUID();
+        const result = await this.changeSession(projectID, sessionID, (session) => {
+            const cuts = uniqueTargets.map(({ takeId, cutId }) => {
+                const take = this.selectTakes(session, [takeId])[0];
+                const cut = take.cuts?.find((item) => item.id === cutId);
+                if (cut === undefined) throw new Error(`テイク ${take.number} に指定したカットがありません。カット解析の結果が変わった可能性があるため、テイクを読み直してください。`);
+                return { take, cut };
+            });
+            captureRatingUndo(session, { id: operationId, actor: 'human', cuts: uniqueTargets });
+            for (const { cut } of cuts) cut.rating = validRating;
+            for (const take of new Set(cuts.map(({ take }) => take))) {
+                // 改修前の評価は人間が新たにカットを評価した時点で外し、以後はカット評価から算出する
+                if (take.isLegacyRating === true) {
+                    take.isLegacyRating = false;
+                    take.isVideoRatingManual = false;
+                }
+                recomputeDerivedRatings(take, session.kind);
+                if (options?.markViewed) delete take.isUnviewed;
+            }
+        });
+        return { ...result, operationId };
+    }
+
+    /** 人間のカットのメモを保存する。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param takeID テイク ID
+     * @param cutID カット ID
+     * @param memo メモ
+     * @param options 画面からの人間操作時に未確認状態を解除するか
+     * @returns 更新したセッション
+     */
+    async saveCutMemo(projectID: string, sessionID: string, takeID: string, cutID: string, memo: string, options?: { markViewed?: boolean }): Promise<SessionView> {
+        z.string().parse(memo);
+        return this.changeSession(projectID, sessionID, (session) => {
+            const take = this.selectTakes(session, [takeID])[0];
+            const cut = take.cuts?.find((item) => item.id === cutID);
+            if (cut === undefined) throw new Error(`テイク ${take.number} に指定したカットがありません。カット解析の結果が変わった可能性があるため、テイクを読み直してください。`);
+            cut.memo = memo;
+            if (options?.markViewed) delete take.isUnviewed;
+        });
+    }
+
+    /** セッションの事前検品ルーブリックを保存する。
+     * 現行版がまだ生成や検品に使われていなければその版を書き換え、使われて凍結済みなら次の版を作る。内容が現行版と同じなら書き込まない。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param input ルーブリックの内容 (カット別の参照は作品ルートか作品フォルダからのパス)
+     * @returns 更新したセッション
+     */
+    async saveSessionQcCriteria(projectID: string, sessionID: string, input: z.input<typeof qcCriteriaInputSchema>): Promise<SessionView> {
+        const valid = qcCriteriaInputSchema.parse(input);
+        // 既存のルーブリックに記録された参照の身元を引き継ぎ、改名・移動された参照でも再保存時に現在地へ追随できるようにする
+        const existingSession = (await this.readSession(projectID, sessionID)).session;
+        const knownReferencesByPath = new Map<string, { identity: FileIdentity; path: string }>();
+        for (const version of existingSession.qcCriteria?.versions ?? []) {
+            for (const expectation of version.cutExpectations) {
+                for (const reference of expectation.references) knownReferencesByPath.set(reference.path, reference);
+            }
+        }
+        const referenceSearch = this.sync.referenceSearch();
+        // 参照はファイルの改名や移動に追随できるよう、ロックの外で身元を調べてパスと組で記録する
+        const cutExpectations = await Promise.all(valid.cutExpectations.map(async (expectation) => ({
+            cutNumber: expectation.cutNumber,
+            summary: expectation.summary,
+            references: await Promise.all(expectation.references.map(async (inputPath) => {
+                const { rootPath } = await this.resolveProjectPath(projectID, inputPath);
+                const filePath = await resolveInside(this.config.projectsRoot, rootPath);
+                try {
+                    const kind = this.mediaKind(filePath);
+                    if (kind === undefined) throw new Error(`カット別の参照 ${inputPath} は画像・動画・音声のファイルを指定してください。`);
+                    return { identity: await identify(filePath), path: rootPath };
+                } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+                    const known = knownReferencesByPath.get(rootPath);
+                    const knownKind = known ? this.mediaKind(known.path) : undefined;
+                    if (known === undefined || knownKind === undefined) throw error;
+                    const located = await locateReference(this.config.projectsRoot, { refId: randomUUID(), identity: known.identity, path: known.path, kind: knownKind }, referenceSearch);
+                    return { identity: located.reference.identity, path: located.reference.path };
+                }
+            })),
+        })));
+        if (new Set(cutExpectations.map((expectation) => expectation.cutNumber)).size !== cutExpectations.length) throw new Error('カット別の期待内容で、同じカット番号が重複しています。');
+
+        /** 版番号・更新日時・凍結の印を除いた、比較と保存に使う内容を同じキーの順にそろえる。
+         * @param version 事前検品ルーブリックの版、または入力から作った内容
+         * @returns ルーブリックの内容
+         */
+        const contentOf = (version: Omit<SessionQcCriteriaVersion, 'version' | 'updatedAt' | 'isFrozen'>) => ({
+            mustHavePositive: version.mustHavePositive, mustAvoidNegative: version.mustAvoidNegative,
+            niceToHavePositive: version.niceToHavePositive, niceToHaveNegative: version.niceToHaveNegative,
+            cutExpectations: version.cutExpectations.map((expectation) => ({
+                cutNumber: expectation.cutNumber, summary: expectation.summary,
+                references: expectation.references.map((reference) => ({ identity: reference.identity, path: reference.path })),
+            })),
+        });
+        const content = contentOf({ ...valid, cutExpectations });
+        return this.changeSession(projectID, sessionID, (session) => {
+            const current = session.qcCriteria?.versions.find((version) => version.version === session.qcCriteria?.currentVersion);
+            // 同じ内容の再保存は版を上げずにそのまま返す
+            if (current !== undefined && JSON.stringify(contentOf(current)) === JSON.stringify(content)) return false;
+            const updatedAt = new Date().toISOString();
+            // 凍結していない現行版は、まだどのテイクにも使われていないので上書きする
+            if (current !== undefined && current.isFrozen !== true) {
+                Object.assign(current, content, { updatedAt });
+                return;
+            }
+            const version = Math.max(0, ...session.qcCriteria?.versions.map((item) => item.version) ?? []) + 1;
+            session.qcCriteria = {
+                currentVersion: version,
+                versions: [...session.qcCriteria?.versions ?? [], { version, updatedAt, isFrozen: false, ...content }],
+            };
+        });
+    }
+
+    /** AI レビュアー1人分のカットの検品結果を記録し、AI の合議評価を算出し直す。
+     * 人間の評価とメモには触れず、人間の取り消しの枠を押し出さないよう取り消し履歴にも積まない。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param takeID テイク ID
+     * @param review 検品したファイルの指紋とカット境界・レビュアー・カットごとの採点
+     * @returns 更新したセッション
+     */
+    async reviewTake(projectID: string, sessionID: string, takeID: string, review: z.input<typeof takeReviewInputSchema>): Promise<SessionView> {
+        const valid = takeReviewInputSchema.parse(review);
+        // 音声を視聴できるのは Neon だけで、機械的な要件検査の結果は Sol だけが記録する
+        if (valid.audio !== undefined && valid.reviewer !== 'neon') throw new Error('音声の評価 (audio) は、動画の音声を視聴できる neon だけが記録できます。');
+        if (valid.reviewer !== 'sol' && valid.cuts.some((cut) => cut.gate !== undefined || cut.violations !== undefined)) throw new Error('要件検査の結果 (gate・violations) は、機械的な要件検査を担う sol だけが記録できます。');
+        if (new Set(valid.cuts.map((cut) => cut.cutId)).size !== valid.cuts.length) throw new Error('同じカットの採点が重複しています。カットごとに1件ずつ指定してください。');
+        return this.changeSession(projectID, sessionID, (session) => {
+            const take = this.selectTakes(session, [takeID])[0];
+            if (take.status === 'deleted' || take.file === undefined) throw new Error(`テイク ${take.number} にはファイルがありません。一覧を読み直してください。`);
+            // 検品中に同じパスへ別の動画が上書きされていたら、別の映像の採点を記録しない
+            if (take.file.identity.fingerprint !== valid.contentFingerprint) throw new Error(`テイク ${take.number} のファイルが検品の後に差し替えられました。get_session でテイクを読み直してから検品し直してください。`);
+            const cuts = take.cuts ?? [];
+            if (cuts.length === 0 || take.cutsAnalysis?.contentFingerprint !== valid.contentFingerprint) throw new Error(`テイク ${take.number} のカット解析が終わっていません。解析の完了後にテイクを読み直してから検品してください。`);
+            // 検品中に再解析でカット境界が変わっていたら、採点を別のカットへ誤って当てない
+            const cutSignature = cuts.map((cut) => `${cut.id}:${cut.startFrame}-${cut.endFrame}`);
+            if (JSON.stringify(cutSignature) !== JSON.stringify(valid.cutSignature)) throw new Error(`テイク ${take.number} のカット境界が検品の後に変わりました。get_session でカットを読み直してから検品し直してください。`);
+            if (valid.qcCriteriaVersion !== undefined) {
+                const criteria = session.qcCriteria?.versions.find((version) => version.version === valid.qcCriteriaVersion);
+                if (criteria === undefined) throw new Error(`事前検品ルーブリックの版 ${valid.qcCriteriaVersion} はありません。get_session で現行の版を確認してください。`);
+                // 検品に使った版は以後書き換えず、変更するときは新しい版にする
+                criteria.isFrozen = true;
+            }
+            const reviewedAt = new Date().toISOString();
+            for (const input of valid.cuts) {
+                const cut = cuts.find((item) => item.id === input.cutId);
+                if (cut === undefined) throw new Error(`テイク ${take.number} にカット ${input.cutId} がありません。get_session でカットを読み直してください。`);
+                const entry: AgentCutReviewEntry = {
+                    reviewer: valid.reviewer, model: valid.model, rating: input.rating ?? null, memo: input.memo ?? '', reviewedAt,
+                    ...(valid.effort !== undefined ? { effort: valid.effort } : {}),
+                    ...(input.gate !== undefined ? { gate: input.gate } : {}),
+                    ...(input.expectedCutNumber !== undefined ? { expectedCutNumber: input.expectedCutNumber } : {}),
+                    ...(input.violations !== undefined ? { violations: input.violations } : {}),
+                    ...(valid.qcCriteriaVersion !== undefined ? { qcCriteriaVersion: valid.qcCriteriaVersion } : {}),
+                };
+                // 同じレビュアーの記録は検品し直した最新の1件だけを残す
+                cut.agentReviews = [...cut.agentReviews.filter((item) => item.reviewer !== valid.reviewer), entry];
+            }
+            if (valid.takeMemo !== undefined) take.agentMemo = valid.takeMemo;
+            recomputeDerivedRatings(take, session.kind);
+            // 音声の AI 評価はカットから算出しないので、Neon の採点をそのまま記録する
+            if (valid.audio !== undefined) take.agentRatings = { video: take.agentRatings?.video ?? null, audio: valid.audio };
+        });
+    }
+
+    /** AI の検品ジャッジが評価の目線を合わせるための、人間が付けた評価とメモの事例を抽出する。
+     * 改修前の評価 (人間と AI が同じ欄へ書き込んでいた) は人間の教師データとして使わない。
+     * ダメ出し → 人間と AI の評価の乖離 → 人間が本命としたメモ付きの評価の順に、1テイク2件まで、同じセッションと新しいテイクを優先して返す。
+     * @param projectID 作品 ID
+     * @param options sessionID は優先するセッション、excludeTakeIds は除外するテイク (検品対象のテイク)、limit は最大件数 (既定 8)
+     * @returns 人間較正事例
+     */
+    async getHumanCalibrationExamples(projectID: string, options: { sessionID?: string; excludeTakeIds?: string[]; limit?: number } = {}): Promise<HumanCalibrationExample[]> {
+        const valid = z.object({
+            sessionID: z.string().uuid().optional(),
+            excludeTakeIds: z.array(z.string().uuid()).default([]),
+            limit: z.number().int().positive().max(50).default(8),
+        }).parse(options);
+        const project = await this.findProject(projectID);
+        await this.sync.scanProject(project.path);
+        const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path));
+        const excluded = new Set(valid.excludeTakeIds);
+        const priorities: Record<HumanCalibrationCategory, number> = { human_rejection: 0, divergence: 1, human_favorite: 2 };
+
+        /** 人間の評価とメモ、AI の評価から事例の分類を決める。
+         * @param humanRating 人間の評価
+         * @param humanMemo 人間のメモ
+         * @param agentRating AI の評価 (未評価は null)
+         * @param favoriteRating 本命とみなす人間の評価 (カットは4、テイク全体は4以上)
+         * @param rejectionRating ダメ出しとみなす人間の評価の上限 (カットもテイク全体も2以下)
+         * @returns 事例の分類 (事例にしないときは undefined)
+         */
+        const categorize = (humanRating: number, humanMemo: string, agentRating: number | null, favoriteRating: number, rejectionRating: number): HumanCalibrationCategory | undefined => {
+            const hasMemo = humanMemo.trim() !== '';
+            if (hasMemo && humanRating <= rejectionRating) return 'human_rejection';
+            if (agentRating !== null && Math.abs(humanRating - agentRating) >= 2) return 'divergence';
+            if (hasMemo && humanRating >= favoriteRating) return 'human_favorite';
+            return undefined;
+        };
+        const candidates: (HumanCalibrationExample & { createdAt: string })[] = [];
+        for (const { data: session } of sessions) {
+            // カット単位の検品の目線合わせなので、テイク単位の評価だけを持つ画像のセッションは対象にしない
+            if (session.kind !== 'video') continue;
+            for (const take of session.takes) {
+                if (take.status === 'deleted' || take.isLegacyRating === true || excluded.has(take.id)) continue;
+                const base = { sessionID: session.id, sessionName: session.name, takeID: take.id, takeNumber: take.number, createdAt: take.createdAt };
+                for (const [index, cut] of (take.cuts ?? []).entries()) {
+                    if (cut.rating === null) continue;
+                    const category = categorize(cut.rating, cut.memo, cut.agentRating, 4, 2);
+                    if (category === undefined) continue;
+                    candidates.push({
+                        ...base, cutId: cut.id, cutNumber: index + 1, startFrame: cut.startFrame, endFrame: cut.endFrame, startSec: cut.startSec, endSec: cut.endSec,
+                        humanRating: cut.rating, humanMemo: cut.memo, agentRating: cut.agentRating,
+                        agentReviewsSummary: cut.agentReviews.map((item) => ({ reviewer: item.reviewer, model: item.model, rating: item.rating, ...(item.gate !== undefined ? { gate: item.gate } : {}), memo: item.memo })),
+                        category,
+                    });
+                }
+                // 人間が全体評価を手動で固定したテイクは、テイク全体の事例としても扱う
+                if (take.isVideoRatingManual === true && take.ratings.video !== null) {
+                    const category = categorize(take.ratings.video, take.memo, take.agentRatings?.video ?? null, 4, 2);
+                    if (category === undefined) continue;
+                    candidates.push({
+                        ...base, cutId: null, cutNumber: null, startFrame: null, endFrame: null, startSec: null, endSec: null,
+                        humanRating: take.ratings.video, humanMemo: take.memo, agentRating: take.agentRatings?.video ?? null, agentReviewsSummary: [], category,
+                    });
+                }
+            }
+        }
+        candidates.sort((left, right) => priorities[left.category] - priorities[right.category]
+            || Number(right.sessionID === valid.sessionID) - Number(left.sessionID === valid.sessionID)
+            || right.createdAt.localeCompare(left.createdAt));
+        // 同じテイクの事例に偏らないよう、1テイク2件までにする
+        const countByTake = new Map<string, number>();
+        const examples: HumanCalibrationExample[] = [];
+        for (const candidate of candidates) {
+            if (examples.length >= valid.limit) break;
+            const count = countByTake.get(candidate.takeID) ?? 0;
+            if (count >= 2) continue;
+            countByTake.set(candidate.takeID, count + 1);
+            // 並べ替えにだけ使ったテイクの作成日時は返さない
+            const example: Partial<typeof candidate> = { ...candidate };
+            delete example.createdAt;
+            examples.push(example as HumanCalibrationExample);
+        }
+        return examples;
     }
 
     /** テイクのメモを保存する。
@@ -1195,10 +1523,10 @@ export class Operations {
      * @param sessionID セッション ID
      * @param takeIDs 対象の ID 一覧
      * @param isRejected 不採用にするか
-     * @param options 画面からの人間操作時に未確認状態を解除するか
+     * @param options markViewed は画面からの人間操作時に未確認状態を解除するか、actor は取り消し履歴に記録する操作の主体 (既定は人間)
      * @returns 更新したセッション
      */
-    async setRejected(projectID: string, sessionID: string, takeIDs: string[], isRejected: boolean, options?: { markViewed?: boolean }): Promise<SessionView> {
+    async setRejected(projectID: string, sessionID: string, takeIDs: string[], isRejected: boolean, options?: { markViewed?: boolean; actor?: UndoEntry['actor'] }): Promise<SessionView> {
         z.boolean().parse(isRejected);
         const operationId = randomUUID();
         const result = await this.changeSession(projectID, sessionID, async (session, directory) => {
@@ -1213,7 +1541,7 @@ export class Operations {
                 }
             }
             await this.moveFiles(moves);
-            this.captureUndo(session, takes, 'files', operationId);
+            this.captureFileUndo(session, takes, operationId, options?.actor ?? 'human');
             for (const take of takes) {
                 for (const file of [take.file, take.tile]) {
                     if (file) file.name = (isRejected ? 'Rejected/' : '') + path.basename(file.name);
@@ -1248,25 +1576,24 @@ export class Operations {
      * @param projectID 作品 ID
      * @param sessionID セッション ID
      * @param operationId 操作 ID
+     * @param options allowedActor に agent を指定すると、操作 ID を指定した AI の操作だけを取り消せる (AI が人間の操作を巻き戻さないため)
      * @returns 更新したセッション
      */
-    async undoTakeOperation(projectID: string, sessionID: string, operationId?: string): Promise<SessionView> {
+    async undoTakeOperation(projectID: string, sessionID: string, operationId?: string, options?: { allowedActor?: UndoEntry['actor'] }): Promise<SessionView> {
         z.string().uuid().optional().parse(operationId);
+        // 直前の操作は人間の操作の可能性があるため、AI からの取り消しでは操作 ID を必ず指定させる
+        if (options?.allowedActor === 'agent' && operationId === undefined) throw new Error('AI から取り消せるのは、operationId を指定した AI 自身の操作だけです。取り消す操作の operationId を指定してください。');
         return this.changeSession(projectID, sessionID, async (session, directory) => {
             const index = operationId ? session.undo?.findIndex((entry) => entry.id === operationId) ?? -1 : (session.undo?.length ?? 0) - 1;
             const undo = session.undo?.[index];
             if (!undo) throw new Error('指定した操作は取り消し済みか、直近10操作の範囲外です。');
-            // 後から変更された値を保持し、その操作を取り消したときに戻す値を更新する
-            const snapshots = structuredClone(undo.takes);
+            // 人間の取り消しは AI の操作も対象にできるが、AI の取り消しは AI 自身の操作に限る
+            if (options?.allowedActor === 'agent' && undo.actor !== 'agent') throw new Error('この操作は人間が画面で行ったものなので、AI からは取り消せません。取り消しが必要なら、画面の「元に戻す」で人間が取り消してください。');
+            // ファイルの移動は、後から同じテイクを移動した操作があれば現在の場所を保持し、その操作を取り消したときに戻す場所を更新する
+            // 評価の値の取り消しは applyRatingUndo が同じ規則で連鎖させる
+            const snapshots = structuredClone(undo.takes).filter((snapshot) => snapshot.file !== undefined || snapshot.tile !== undefined);
             for (const snapshot of snapshots) {
                 const later = session.undo!.slice(index + 1).flatMap((entry) => entry.takes).filter((entry) => entry.id === snapshot.id);
-                for (const key of ['video', 'audio'] as const) {
-                    const next = later.find((entry) => entry.ratings?.[key] !== undefined);
-                    if (next && snapshot.ratings?.[key] !== undefined) {
-                        next.ratings = { ...next.ratings, [key]: snapshot.ratings[key] };
-                        delete snapshot.ratings[key];
-                    }
-                }
                 for (const key of ['file', 'tile'] as const) {
                     const next = later.find((entry) => entry[key]);
                     if (next && snapshot[key]) { next[key] = snapshot[key]; delete snapshot[key]; }
@@ -1284,8 +1611,9 @@ export class Operations {
                 }
             }
             await this.moveFiles(moves);
+            // カット評価・全体評価・手動の固定と旧形式の印を、ファイルの差し替えの検知を含めて操作前へ戻す
+            applyRatingUndo(session, index);
             for (const { snapshot, take } of entries) {
-                if (snapshot.ratings) take.ratings = { ...take.ratings, ...snapshot.ratings };
                 for (const key of ['file', 'tile'] as const) {
                     if (take[key] && snapshot[key] && sameFile(take[key]!.identity, snapshot[key]!.identity)) take[key]!.name = snapshot[key]!.name;
                 }
@@ -1306,7 +1634,8 @@ export class Operations {
         const directory = await resolveInside(this.config.projectsRoot, project.path);
         // 走査による ID の修復前に、曖昧な ID を使った編集を拒否する
         await serialize(directory, () => this.findSession(directory, sessionID));
-        await this.sync.scanProject(project.path, true);
+        // 監視の稼働中は変更通知のあった作品だけを走査し、監視していなければ毎回走査する (判定は scanProject が行う)
+        await this.sync.scanProject(project.path);
         return serialize(directory, async () => {
             const entry = await this.findSession(directory, sessionID);
             const filePath = path.join(entry.path, 'Session.json');
@@ -1314,7 +1643,15 @@ export class Operations {
             await serialize(filePath, async () => {
                 entry.data = await readJSON(filePath, sessionSchema);
                 const before = new Map(entry.data.takes.map((take) => [take.id, JSON.stringify(generationBudgetEntry(take))]));
+                const cutsBefore = new Map(entry.data.takes.map((take) => [take.id, JSON.stringify([take.cuts, take.cutsAnalysis])]));
                 if (await change(entry.data, entry.path) === false) return;
+                // 今回の変更でカットが変わったテイクだけ、不変条件を満たさない保存を断る
+                // 手編集で壊れた別のテイクがあっても、ほかの操作でセッション全体を保存できなくならないようにする
+                for (const take of entry.data.takes) {
+                    if (cutsBefore.get(take.id) === JSON.stringify([take.cuts, take.cutsAnalysis])) continue;
+                    const problems = validateTakeCutsInvariants(take);
+                    if (problems.length > 0) throw new Error(`テイク ${take.number} のカットの記録が不整合なため保存できません。${problems.join('')}`);
+                }
                 // Session.json の保存が成功した後に、課金の変化を台帳へ反映する
                 const entries = entry.data.takes.flatMap((take) => {
                     const record = generationBudgetEntry(take);
@@ -1343,17 +1680,15 @@ export class Operations {
         });
     }
 
-    /** 取り消しに必要な操作前の値をセッションへ記録する。
+    /** 採否の取り消しに必要な、操作前のファイルとタイルの場所をセッションへ記録する。
+     * 評価の取り消しは ratings.ts の captureRatingUndo で記録する。
      * @param session セッションの正本
      * @param takes 操作対象
-     * @param kind 取り消す属性
      * @param operationId 操作 ID
-     * @param ratings 変更対象の評価
+     * @param actor 操作した主体
      */
-    private captureUndo(session: Session, takes: Take[], kind: 'ratings' | 'files', operationId: string, ratings?: Partial<Take['ratings']>): void {
-        session.undo = [...(session.undo ?? []), { id: operationId, actor: 'human' as const, takes: takes.map((take) => structuredClone(kind === 'ratings'
-            ? { id: take.id, ratings: { ...(ratings?.video !== undefined ? { video: take.ratings.video } : {}), ...(ratings?.audio !== undefined ? { audio: take.ratings.audio } : {}) } }
-            : { id: take.id, file: take.file, tile: take.tile })) }].slice(-10);
+    private captureFileUndo(session: Session, takes: Take[], operationId: string, actor: UndoEntry['actor']): void {
+        session.undo = [...(session.undo ?? []), { id: operationId, actor, takes: takes.map((take) => structuredClone({ id: take.id, file: take.file, tile: take.tile })) }].slice(-10);
     }
 
     /** 衝突を先に確認してファイルを移す。途中の失敗時は移動済みの分を戻す。
@@ -1402,7 +1737,7 @@ export class Operations {
         await this.saveUIState({ lastUploadDestination: uploadDestinationSchema.parse(destination) });
         this.sync.notify();
         const duration = kind === 'image' ? undefined : await this.media.read(filePath, () => referenceDuration(filePath, path.join(this.dataDirectory, 'cache/durations')));
-        return { path: this.relative(filePath), name: path.basename(filePath), identity: await identify(filePath), kind, description: '', duration };
+        return { path: this.relative(filePath), name: path.basename(filePath), identity: await identify(filePath), kind, description: '', category: 'projectID' in destination ? 'reference' : 'character', duration };
     }
 
     /** 参照のアップロードとフレームの切り出しで共通の保存先を解決する。
@@ -1448,22 +1783,43 @@ export class Operations {
         this.sync.notify();
     }
 
-    /** 名前と説明文で作品・共有ライブラリの参照を検索する。
+    /** 名前と説明文で作品・共有ライブラリの参照と素材を検索する。
+     * 共有キャラクター・02_Reference・03_Previs/Exports・04_Media (タイル画像と生成テイクの不採用を除く) を対象にする。
+     * 動画と音声の尺の取得は素材が多いと重いため、includeMediaDetails を指定したときだけ行う。
      * @param query 部分一致する文字列
      * @param projectID 作品 ID。省略時は共有ライブラリのみ
+     * @param options kind は絞り込むメディアの種類、includeMediaDetails は尺と所属するテイクも返すか
      * @returns 一致した参照
      */
-    async searchReferences(query = '', projectID?: string): Promise<ReferenceView[]> {
-        const roots = [path.join(this.config.projectsRoot, 'Library/Characters')];
-        let generatedImagesRoot: string | undefined;
+    async searchReferences(
+        query = '', projectID?: string,
+        options: { kind?: ReferenceView['kind']; includeMediaDetails?: boolean; includeRejected?: boolean } = {},
+    ): Promise<ReferenceView[]> {
+        const roots: { directory: string; category: ReferenceView['category'] }[] = [{ directory: path.join(this.config.projectsRoot, 'Library/Characters'), category: 'character' }];
+        let generatedRoot: string | undefined;
+        // 所属するテイクは、生成テイクの配信パス (作品ルートからのパス) から引けるようにする
+        const takesByPath = new Map<string, NonNullable<ReferenceView['take']>>();
         if (projectID) {
             const project = await this.findProject(projectID);
-            roots.push(await resolveInside(this.config.projectsRoot, path.join(project.path, '02_Reference')));
-            generatedImagesRoot = await resolveInside(this.config.projectsRoot, path.join(project.path, '04_Media/Generated/Images'));
-            roots.push(generatedImagesRoot);
+            const directory = await resolveInside(this.config.projectsRoot, project.path);
+            roots.push(
+                { directory: await resolveInside(this.config.projectsRoot, path.join(project.path, '02_Reference')), category: 'reference' },
+                { directory: await resolveInside(this.config.projectsRoot, path.join(project.path, '03_Previs/Exports')), category: 'previs' },
+                { directory: await resolveInside(this.config.projectsRoot, path.join(project.path, '04_Media')), category: 'media' },
+            );
+            generatedRoot = await resolveInside(this.config.projectsRoot, path.join(project.path, '04_Media/Generated'));
+            if (options.includeMediaDetails === true) {
+                for (const session of await listSessions(directory)) {
+                    for (const take of session.data.takes) {
+                        if (take.file === undefined || take.status === 'deleted') continue;
+                        takesByPath.set(this.relative(path.join(session.path, take.file.name)), { sessionId: session.data.id, sessionName: session.data.name, takeId: take.id, number: take.number });
+                    }
+                }
+            }
         }
         const queryLower = query.toLocaleLowerCase();
-        const rootResults = await Promise.all(roots.map(async (root) => {
+        const durationCacheDirectory = path.join(this.dataDirectory, 'cache/durations');
+        const rootResults = await Promise.all(roots.map(async ({ directory: root, category }) => {
             const paths = await walk(root);
             const folders = new Map<string, z.infer<typeof folderSchema>>();
             await Promise.all(paths.filter((entry) => path.basename(entry) === 'R2VStation.Folder.json').map(async (filePath) => {
@@ -1472,16 +1828,27 @@ export class Operations {
             // 参照の候補が多くてもファイルを同時に開きすぎないよう、身元と尺の取得は同時実行数を絞る
             const matched = await mapConcurrent(paths, fileConcurrency, async (filePath): Promise<ReferenceView | null> => {
                 const kind = this.mediaKind(filePath);
-                if (!kind) return null;
-                // 生成画像は、セッション内の Rejected フォルダの外にある画像を候補にする
-                if (root === generatedImagesRoot && kind === 'image' && path.relative(root, filePath).split(path.sep).slice(1, -1).includes('Rejected')) return null;
+                if (!kind || (options.kind !== undefined && kind !== options.kind)) return null;
+                const name = path.basename(filePath);
+                // 取り込み途中の一時ファイルと、テイクから作るタイル画像は素材ではないので外す
+                if (name.startsWith('.') || /_tile\.jpg$/i.test(name)) return null;
+                // 生成テイクは、既定でセッション内の Rejected フォルダの外にあるものを候補にする (includeRejected 指定時は含める)
+                const isRejectedTake = generatedRoot !== undefined && filePath.startsWith(generatedRoot + path.sep) && path.relative(generatedRoot, filePath).split(path.sep).slice(2, -1).includes('Rejected');
+                if (isRejectedTake && options.includeRejected !== true) return null;
                 const identity = await identify(filePath);
                 const metadata = folders.get(path.dirname(filePath))?.files.find((file) => sameFile(file.identity, identity));
-                const name = path.basename(filePath);
                 const description = metadata?.description ?? '';
-                if (!`${name}\n${description}`.toLocaleLowerCase().includes(queryLower)) return null;
-                const duration = kind === 'image' ? undefined : await this.media.read(filePath, () => referenceDuration(filePath, path.join(this.dataDirectory, 'cache/durations')));
-                return { path: this.relative(filePath), name, identity, kind, description, duration };
+                const relativePath = this.relative(filePath);
+                if (!`${name}\n${relativePath}\n${description}`.toLocaleLowerCase().includes(queryLower)) return null;
+                const result: ReferenceView = { path: relativePath, name, identity, kind, description, category };
+                if (options.includeMediaDetails !== true) return result;
+                const take = takesByPath.get(relativePath);
+                if (take !== undefined) result.take = take;
+                if (kind === 'image') return result;
+                // 壊れた動画が1本あっても検索結果全体は返し、その素材に尺を取得できなかった理由を添える
+                try { result.duration = await this.media.read(filePath, () => referenceDuration(filePath, durationCacheDirectory)); }
+                catch (error) { result.durationError = error instanceof Error ? error.message : String(error); }
+                return result;
             });
             return matched.filter((item): item is ReferenceView => item !== null);
         }));
