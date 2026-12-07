@@ -34,11 +34,13 @@ GPU を使うジョブは1件ずつ実行し、後続のジョブとプレビュ
 
 ## ジョブ API
 
-すべての処理は同じジョブ API を使います。`options` は JSON 文字列で送ります。
+すべての処理は同じジョブ API を使います。`POST /api/jobs` の `options` は JSON 文字列で送ります。
 
 | メソッド・パス | 入力 | 出力 |
 | --- | --- | --- |
 | `POST /api/jobs` | multipart の `file`、`options`、任意の `initial_cutout` | 202、ジョブの状態 |
+| `POST /api/image/anime-dehalo` | multipart の `file` と撮影馴染み補正の設定 | 202、ジョブの状態 |
+| `POST /api/video/anime-dehalo` | multipart の `file` と撮影馴染み補正の設定 | 202、ジョブの状態 |
 | `GET /api/jobs/{id}` | ジョブの識別子 | 状態・進捗・エラー・結果の取得先 |
 | `GET /api/jobs/{id}/files/{name}` | 成功したジョブの `files` にあるファイル名 | ファイル本体 |
 | `DELETE /api/jobs/{id}` | ジョブの識別子 | 取消要求後の状態 |
@@ -71,6 +73,8 @@ FFmpeg、SAM、MatAnyone2 は子プロセスとその子孫プロセスを終了
 | `image-ben3` / `image-rmbg` | 追加設定なし | なし |
 | `image-anime-matte` | `should_decontaminate=true` | なし |
 | `image-color-deburn` | `preset="standard"`、`strength=1` | なし |
+| `image-anime-dehalo` | `preset="day"`、`mask_mode="foreground"`、[撮影馴染み補正](#撮影馴染み補正) | なし |
+| `video-anime-dehalo` | `preset="day"`、`mask_mode="foreground"`、`should_keep_audio=true`、[撮影馴染み補正](#撮影馴染み補正) | なし |
 | `video-ben3` / `video-rmbg` | `temporal_stability=0.32`、`edge_stability=0.42`、`small_object_stability=0.55`、`small_object_max_area=1800` | なし |
 | `matanyone2` | `initial_mask_mode="Auto"`、`warmup_frames=10`、`erode_kernel=8`、`dilate_kernel=8`、`max_size=720`、`use_anime_line_refinement=false` | `initial_mask.png` |
 | `sam3` | `method="matting"`、`prompt="person"`、`should_keep_audio=true`、`scene_threshold=0.3`、`reset_seconds=0`、`max_size=720` | `processing.json` |
@@ -114,6 +118,39 @@ MatAnyone2 の `use_anime_line_refinement` を `true` にすると、先頭フ�
 1080p の動画では GPU メモリの使用量が 720p で処理する既定の設定の約4倍 (48フレームで約 14GB) になり、処理時間も長くなります。  
 動画のフレームは1枚ずつ読み込んで推論するため、RAM の使用量は動画の長さによらずほぼ一定です。  
 `initial_cutout` を添付した場合は、添付した初期マスクを使い、各フレームの補正だけを適用します。
+
+### 撮影馴染み補正
+
+**アニメ調の素材の主線に沿った白い縁取りを弱め、ガンマと彩度を調整します。**  
+`line_warmth` を指定すると、細い主線を周囲の色に合わせた温かい茶灰色へ寄せられます。  
+専用の POST API には下記の項目をフォームで送ります。`POST /api/jobs` では `tool` と各設定を `options` の JSON で送ります。
+
+| パラメータ | 対象 | 入力値と既定値 |
+| --- | --- | --- |
+| `file` | 画像・動画 | 処理するファイル。必須 |
+| `preset` | 画像・動画 | `day` (既定)、`night`、`reference` |
+| `mask_mode` | 画像・動画 | `foreground` (既定) は前景、`full` は画面全体 |
+| `dehalo_strength` | 画像・動画 | 白い縁取りを弱める強さ。0〜1 |
+| `edge_softness` | 画像・動画 | 主線の外側の明るい帯を軟化する強さ。0〜0.5 |
+| `gamma` | 画像・動画 | RGB のガンマ指数。0.70〜1.20 |
+| `saturation` | 画像・動画 | 彩度の倍率。0.80〜1.40 |
+| `line_warmth` | 画像・動画 | 細い主線を温かい茶灰色へ寄せる強さ。0〜0.5 |
+| `should_keep_audio` | 動画 | 音声のストリームをコピーするか。既定は `true` |
+
+5つの補正値のうち、省略した項目には下表のプリセット値を使います。
+
+| プリセット | `dehalo_strength` | `edge_softness` | `gamma` | `saturation` | `line_warmth` |
+| --- | --- | --- | --- | --- | --- |
+| `day` | 0.90 | 0.16 | 0.88 | 1.10 | 0.0 |
+| `night` | 0.85 | 0.14 | 0.96 | 1.06 | 0.0 |
+| `reference` | 0.95 | 0.18 | 0.85 | 1.14 | 0.0 |
+
+`foreground` では、透過済みの画像は元のアルファを使い、その他の画像と動画は BEN3 で前景を推定します。  
+画像はアルファを保持した PNG で返します。`dehalo_strength`、`edge_softness`、`line_warmth` が0で、`gamma` と `saturation` が1の場合、入力の PNG をそのまま返します。
+
+動画はフレームごとに補正し、H.264 MP4 (`yuv420p`、CRF 17) で返します。  
+`foreground` ではフレーム間でマスクを安定化し、補正時にマスクが0の画素は入力のままエンコーダーへ渡します。MP4 の圧縮によって、補正範囲外の画素値にも差が出る場合があります。  
+`should_keep_audio=true` の場合、元の音声を再圧縮せずコピーするため、MP4 へ格納できる音声形式の入力を使用してください。
 
 ## 依存と品質チェック
 

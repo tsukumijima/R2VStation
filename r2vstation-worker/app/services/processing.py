@@ -8,6 +8,8 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Annotated
 
+import av
+import cv2
 import numpy as np
 from huggingface_hub.constants import HF_HUB_CACHE
 from numpy.typing import NDArray
@@ -17,18 +19,21 @@ from pydantic import BaseModel, Field
 from app.schemas import (
     AnimeMatteOptions,
     ColorDeburnOptions,
+    ImageAnimeDehaloOptions,
     ImageOptions,
     MatAnyoneOptions,
     SAMOptions,
     SAMPreviewOptions,
     ToolOptions,
+    VideoAnimeDehaloOptions,
     VideoRMBGOptions,
 )
+from app.services.anime_dehalo import ApplyAnimeDehalo, ResolveAnimeDehaloSettings
 from app.services.anime_matte import ANIME_MATTE_MAXIMUM_SIDE, BuildAnimeMatte
 from app.services.color_deburn import DeburnColors
 from app.services.media import MediaProcessor, Progress
 from app.services.models import BEN3Model, RMBGModel
-from app.services.processes import ProcessManager
+from app.services.processes import ProcessingCancelled, ProcessManager
 
 
 MATANYONE2_FOLDER = Path(__file__).resolve().parents[2] / 'tools' / 'MatAnyone2'
@@ -58,7 +63,7 @@ class VideoProbe(BaseModel):
 
 class MaterialProcessor:
     """
-    画像と動画の背景除去、画像の色ムラ除去、動画マット、対象指定による切り抜きをジョブ内で実行する。
+    背景除去、色ムラ除去、撮影馴染み補正、動画マット、対象指定による切り抜きをジョブ内で実行する。
     SAM 3.1 と MatAnyone2 の子プロセスを起動する前には、この Worker が保持する RMBG 2.0 と BEN3 を解放して GPU メモリを空ける。
     """
 
@@ -275,6 +280,178 @@ class MaterialProcessor:
         )
         return next(output.glob('*/pha'))
 
+    def process_anime_dehalo_image(self, source: Path, output: Path, options: ImageAnimeDehaloOptions) -> None:
+        """
+        画像の透明度とビット深度を保持しながら RGB を補正し、PNG に保存する。
+
+        Args:
+            source (Path): 入力画像
+            output (Path): 結果 PNG の保存先
+            options (ImageAnimeDehaloOptions): 適用範囲と補正値
+        """
+
+        settings = ResolveAnimeDehaloSettings(options)
+        alpha: NDArray[np.uint8 | np.uint16] | None = None
+        rgb: NDArray[np.uint8 | np.uint16]
+        with Image.open(source) as image:
+            is_sixteen_bit_png = False
+            # 補正なしの PNG はカラーモードや透過色も含めて入力ファイルをそのまま返す
+            if image.format == 'PNG':
+                if settings.is_identity is True:
+                    shutil.copyfile(source, output)
+                    return
+                # PNG の IHDR からビット深度を読み、Pillow が8ビット化する RGB や RGBA も原寸の階調で読み込む
+                with source.open('rb') as input_file:
+                    is_sixteen_bit_png = input_file.read(25)[24] == 16
+
+            if is_sixteen_bit_png is True:
+                pixels = cv2.imdecode(np.fromfile(source, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+                if pixels is None:
+                    raise ValueError('16ビット PNG を読み込めませんでした。')
+                levels = np.asarray(pixels, dtype=np.uint16)
+                transparency = image.info.get('transparency')
+                # 透過色は階調を丸める前の値で照合し、近い階調の不透明な画素と区別する
+                if levels.ndim == 2:
+                    rgb = np.repeat(levels[..., None], 3, axis=-1)
+                    if isinstance(transparency, int):
+                        alpha = np.where(levels == transparency, 0, 65535).astype(np.uint16)
+                else:
+                    rgb = levels[..., 2::-1].copy()
+                    if levels.shape[-1] == 4:
+                        alpha = levels[..., 3]
+            elif image.has_transparency_data is True:
+                rgba = np.asarray(image.convert('RGBA'), dtype=np.uint8)
+                rgb = rgba[..., :3]
+                alpha = rgba[..., 3]
+            else:
+                rgb = np.asarray(image.convert('RGB'), dtype=np.uint8)
+
+        # 透過済みの入力ではアルファを使い、不透明な入力では BEN3 のアルファを適用量にする
+        mask_alpha: NDArray[np.float32] | None = None
+        max_value = np.iinfo(rgb.dtype).max
+        if options.mask_mode == 'foreground' and settings.is_identity is False:
+            if alpha is not None and int(alpha.min()) * 255 < 250 * max_value:
+                mask_alpha = alpha.astype(np.float32) / np.float32(max_value)
+            else:
+                self.progress(0.05, desc='Detecting foreground')
+                self.used_models.append(self.ben3)
+                rgb_image = Image.fromarray(np.rint(rgb.astype(np.float32) * (255.0 / max_value)).astype(np.uint8))
+                mask = self.ben3.predict_mask(rgb_image)
+                mask_alpha = np.asarray(mask, dtype=np.float32) / 255.0
+
+        self.progress(0.6, desc='Correcting image')
+        # 適用範囲にかかわらず、出力の透明度には元画像のアルファを添える
+        corrected = ApplyAnimeDehalo(rgb, settings, mask_alpha)
+        if max_value == 65535:
+            bgr = corrected[..., ::-1]
+            pixels = bgr if alpha is None else np.dstack((bgr, alpha))
+            is_encoded, encoded = cv2.imencode('.png', pixels)
+            if is_encoded is False:
+                raise RuntimeError('16ビット PNG を書き出せませんでした。')
+            output.write_bytes(encoded.tobytes())
+        else:
+            pixels = corrected if alpha is None else np.dstack((corrected, alpha))
+            Image.fromarray(pixels).save(output)
+
+    def process_anime_dehalo_video(self, source: Path, output: Path, options: VideoAnimeDehaloOptions) -> None:
+        """
+        FFmpeg のデコーダーとエンコーダーを接続し、フレームと音声を順に MP4 へ書き出す。
+
+        Args:
+            source (Path): 入力動画
+            output (Path): 結果 MP4 の保存先
+            options (VideoAnimeDehaloOptions): 適用範囲、補正値、音声の指定
+        """
+
+        settings = ResolveAnimeDehaloSettings(options)
+        previous_mask: Image.Image | None = None
+        should_predict_mask = options.mask_mode == 'foreground' and settings.is_identity is False
+        if should_predict_mask is True:
+            self.used_models.append(self.ben3)
+
+        # MP4 のヘッダーに回転を書けるよう、音声の書き出しより先に表示方向を取得する
+        ## 映像より先に音声が続く入力でも、冒頭の音声パケットを RAM に蓄積せずに順にコピーできる
+        with av.open(str(source), 'r') as probe:
+            if len(probe.streams.video) == 0:
+                raise ValueError('入力に映像ストリームがありません。')
+            frame = next(probe.decode(video=0), None)
+            if frame is None:
+                raise ValueError('入力の映像フレームを読み込めませんでした。')
+            rotation = frame.rotation
+            del frame
+
+        with (
+            av.open(str(source), 'r') as input_video,
+            av.open(str(output), 'w', options={'movflags': '+faststart'}) as result,
+        ):
+            video = input_video.streams.video[0]
+            rate = video.average_rate or video.guessed_rate or Fraction(30)
+            time_base = video.time_base or 1 / rate
+            encoder = result.add_stream('libx264', rate=rate, options={'crf': '17'})
+            # yuv420p の偶数制約に合わせ、奇数辺は末尾の画素を1列または1行だけ延長する
+            encoder.width = video.width + video.width % 2
+            encoder.height = video.height + video.height % 2
+            encoder.pix_fmt = 'yuv420p'
+            encoder.codec_context.time_base = time_base
+            encoder.codec_context.sample_aspect_ratio = video.sample_aspect_ratio or Fraction(1)
+            encoder.set_display_rotation(rotation)
+            audio_streams = input_video.streams.audio if options.should_keep_audio is True else ()
+            audio_outputs = {stream.index: result.add_stream_from_template(stream) for stream in audio_streams}
+            total_frames = video.frames or max(1, round((video.duration or 0) * time_base * rate))
+            frame_count = 0
+            last_pts = -1
+
+            # 映像と音声を入力順に読み、音声の圧縮データはそのまま出力へ渡す
+            for packet in input_video.demux(video, *audio_streams):
+                if self.processes.cancel.is_set() is True:
+                    raise ProcessingCancelled()
+                if packet.stream.index in audio_outputs:
+                    if packet.size > 0:
+                        packet.stream = audio_outputs[packet.stream.index]
+                        result.mux(packet)
+                    continue
+
+                for frame in video.decode(packet):
+                    self.progress(
+                        min(0.95, 0.05 + 0.9 * frame_count / total_frames),
+                        desc=f'Correcting video frame {frame_count + 1}',
+                    )
+                    rgb = np.asarray(frame.to_ndarray(format='rgb24'), dtype=np.uint8)
+                    mask_alpha: NDArray[np.float32] | None = None
+                    if should_predict_mask is True:
+                        current_mask = self.ben3.predict_mask(Image.fromarray(rgb))
+                        previous_mask = self.media.stabilize_video_mask(
+                            current_mask,
+                            previous_mask,
+                            temporal_stability=0.32,
+                            edge_stability=0.42,
+                            small_object_stability=0.55,
+                            small_object_max_area=1800,
+                        )
+                        mask_alpha = np.asarray(previous_mask, dtype=np.float32) / 255.0
+
+                    rgb = ApplyAnimeDehalo(rgb, settings, mask_alpha)
+                    if rgb.shape[:2] != (encoder.height, encoder.width):
+                        rgb = np.pad(
+                            rgb,
+                            ((0, encoder.height - rgb.shape[0]), (0, encoder.width - rgb.shape[1]), (0, 0)),
+                            mode='edge',
+                        )
+                    corrected = av.VideoFrame.from_ndarray(rgb, format='rgb24')
+                    # 可変フレームレートの入力も元の表示時刻を使い、時刻がないフレームだけ公称間隔で進める
+                    corrected.time_base = time_base
+                    if frame.pts is not None:
+                        corrected.pts = round(frame.pts * (frame.time_base or time_base) / time_base)
+                        corrected.duration = round(frame.duration * (frame.time_base or time_base) / time_base)
+                    else:
+                        corrected.pts = last_pts + max(1, round(1 / (rate * time_base))) if frame_count > 0 else 0
+                    last_pts = corrected.pts
+                    result.mux(encoder.encode(corrected))
+                    frame_count += 1
+
+            self.progress(0.98, desc='Finishing MP4')
+            result.mux(encoder.encode())
+
     def run(self, source: Path, folder: Path, options: ToolOptions, initial_cutout: Path | None) -> list[Path]:
         """
         指定された素材ツールを実行し、結果ファイルの一覧を返す。
@@ -347,6 +524,16 @@ class MaterialProcessor:
                 on_progress=OnDeburnProgress,
             )
             Image.fromarray(corrected).save(output)
+            return [output]
+
+        # 撮影馴染み補正は背景のある素材を直接扱い、動画もフレームの連番を作らず処理する
+        if isinstance(options, ImageAnimeDehaloOptions):
+            output = folder / 'result.png'
+            self.process_anime_dehalo_image(source, output, options)
+            return [output]
+        if isinstance(options, VideoAnimeDehaloOptions):
+            output = folder / 'result.mp4'
+            self.process_anime_dehalo_video(source, output, options)
             return [output]
 
         fps = self.probe_fps(source)

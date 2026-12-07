@@ -68,6 +68,47 @@ class ColorDeburnOptions(BaseModel):
     strength: Annotated[float, Field(ge=0, le=1, description='補正の適用量 (0 で入力と同じ画像を返す)')] = 1.0
 
 
+AnimeDehaloPreset = Literal['day', 'night', 'reference']
+AnimeDehaloMaskMode = Literal['foreground', 'full']
+DehaloStrength = Annotated[float, Field(ge=0, le=1)]
+EdgeSoftness = Annotated[float, Field(ge=0, le=0.5)]
+DehaloGamma = Annotated[float, Field(ge=0.70, le=1.20)]
+DehaloSaturation = Annotated[float, Field(ge=0.80, le=1.40)]
+LineWarmth = Annotated[float, Field(ge=0, le=0.5)]
+
+
+class AnimeDehaloOptions(BaseModel):
+    """
+    アニメ調の素材に適用する撮影馴染み補正の共通設定。
+    """
+
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    preset: Annotated[AnimeDehaloPreset, Field(description='補正値のプリセット')] = 'day'
+    mask_mode: Annotated[AnimeDehaloMaskMode, Field(description='前景だけ、または画面全体に適用')] = 'foreground'
+    dehalo_strength: Annotated[DehaloStrength | None, Field(description='白ハローを弱める強さ')] = None
+    edge_softness: Annotated[EdgeSoftness | None, Field(description='主線外側の遷移帯を軟化する強さ')] = None
+    gamma: Annotated[DehaloGamma | None, Field(description='RGB に掛ける逆ガンマの指数')] = None
+    saturation: Annotated[DehaloSaturation | None, Field(description='彩度の倍率')] = None
+    line_warmth: Annotated[LineWarmth | None, Field(description='主線を温かい茶灰色へ寄せる強さ')] = None
+
+
+class ImageAnimeDehaloOptions(AnimeDehaloOptions):
+    """
+    撮影馴染み補正を適用した画像を PNG で返す。
+    """
+
+    tool: Annotated[Literal['image-anime-dehalo'], Field(description='画像の撮影馴染み補正')]
+
+
+class VideoAnimeDehaloOptions(AnimeDehaloOptions):
+    """
+    撮影馴染み補正を適用した動画を H.264 MP4 で返す。
+    """
+
+    tool: Annotated[Literal['video-anime-dehalo'], Field(description='動画の撮影馴染み補正')]
+    should_keep_audio: Annotated[bool, Field(description='元動画の音声をコピーするか')] = True
+
+
 class VideoRMBGOptions(VideoOptions):
     """
     フレームごとの背景除去と時間方向の安定化の設定。
@@ -145,6 +186,8 @@ ToolOptions = Annotated[
     ImageOptions
     | AnimeMatteOptions
     | ColorDeburnOptions
+    | ImageAnimeDehaloOptions
+    | VideoAnimeDehaloOptions
     | VideoRMBGOptions
     | MatAnyoneOptions
     | SAMOptions

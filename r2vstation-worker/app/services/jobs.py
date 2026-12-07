@@ -1,5 +1,6 @@
 """GPU でジョブを1件ずつ実行し、モデルのロードと解放を管理する。"""
 
+import shutil
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -7,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
+from typing import BinaryIO
 
 from app import logging
 from app.schemas import JobResponse, ResultFile, ToolOptions
@@ -53,6 +55,40 @@ class JobManager:
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='materials')
         self.active_processes: ProcessManager | None = None
         self.idle_seconds = idle_seconds
+
+    def create_from_upload(
+        self,
+        file: BinaryIO,
+        filename: str,
+        options: ToolOptions,
+        initial_cutout: BinaryIO | None = None,
+    ) -> JobResponse:
+        """
+        アップロードを一時領域に保存してジョブを作る。
+
+        Args:
+            file (BinaryIO): 画像または動画のアップロード
+            filename (str): 入力ファイルの名前
+            options (ToolOptions): 検証済みの処理設定
+            initial_cutout (BinaryIO | None): 任意の初期マスクのアップロード
+
+        Returns:
+            JobResponse: 受付直後の状態
+        """
+
+        # 入力名は拡張子だけを使い、受信途中で失敗したファイルは一時領域とともに片付ける
+        with TemporaryDirectory(dir=self.folder, prefix='upload-') as temporary:
+            folder = Path(temporary)
+            source = folder / f'input{Path(filename).suffix}'
+            with source.open('wb') as output:
+                shutil.copyfileobj(file, output)
+            mask: Path | None = None
+            # 初期マスクの添付がある場合は、入力と一緒にジョブへ引き渡す
+            if initial_cutout is not None:
+                mask = folder / 'initial_cutout.png'
+                with mask.open('wb') as output:
+                    shutil.copyfileobj(initial_cutout, output)
+            return self.create(source, options, mask)
 
     def create(self, source: Path, options: ToolOptions, initial_cutout: Path | None) -> JobResponse:
         """
