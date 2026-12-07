@@ -1351,7 +1351,7 @@ export class Operations {
      * @param ratings 変更対象の評価
      */
     private captureUndo(session: Session, takes: Take[], kind: 'ratings' | 'files', operationId: string, ratings?: Partial<Take['ratings']>): void {
-        session.undo = [...(session.undo ?? []), { id: operationId, takes: takes.map((take) => structuredClone(kind === 'ratings'
+        session.undo = [...(session.undo ?? []), { id: operationId, actor: 'human' as const, takes: takes.map((take) => structuredClone(kind === 'ratings'
             ? { id: take.id, ratings: { ...(ratings?.video !== undefined ? { video: take.ratings.video } : {}), ...(ratings?.audio !== undefined ? { audio: take.ratings.audio } : {}) } }
             : { id: take.id, file: take.file, tile: take.tile })) }].slice(-10);
     }

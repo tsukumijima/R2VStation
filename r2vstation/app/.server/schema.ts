@@ -51,7 +51,78 @@ export const ratingsSchema = z.object({
     audio: z.union([z.literal(1), z.literal(2), z.literal(3), z.null()]),
 });
 export const ratingChangeSchema = ratingsSchema.partial().refine((value) => Object.keys(value).length > 0, '変更する評価を指定してください。');
+/** 動画のカット単位の評価 (1: 不可・2: 消極的・3: 構成点はクリア・4: 本命、null は未評価) */
+export const cutRatingSchema = z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.null()]);
 const fileSchema = z.object({ name: relativePathSchema, identity: identitySchema, isIdentityPending: z.boolean().optional() });
+
+/** セッションの事前検品ルーブリックの1版。版番号でテイクの生成・検品時点の要件を固定する */
+export const sessionQcCriteriaVersionSchema = z.object({
+    version: z.number().int().positive(),
+    updatedAt: z.string(),
+    // 凍結した版は以後の編集で書き換えず、変更するときは新しい版を作る
+    isFrozen: z.boolean().default(false),
+    mustHavePositive: z.array(z.string()),
+    mustAvoidNegative: z.array(z.string()),
+    niceToHavePositive: z.array(z.string()).default([]),
+    niceToHaveNegative: z.array(z.string()).default([]),
+    cutExpectations: z.array(z.object({
+        cutNumber: z.number().int().positive(),
+        summary: z.string(),
+        // ファイルの改名や移動に追随できるよう、参照はファイルの身元とパスで指す
+        references: z.array(z.object({ identity: identitySchema, path: relativePathSchema })).default([]),
+    })).default([]),
+});
+export const sessionQcCriteriaSchema = z.object({
+    currentVersion: z.number().int().positive(),
+    versions: z.array(sessionQcCriteriaVersionSchema),
+});
+
+/** AI レビュアー (Sol・Opus・Neon) ごとの1カットの採点と講評の記録 */
+export const agentCutReviewEntrySchema = z.object({
+    reviewer: z.enum(['sol', 'opus', 'neon']),
+    model: z.string(),
+    effort: z.string().optional(),
+    // Sol の機械的な要件検査の結果。fatal は致命的な要件違反を表す
+    gate: z.enum(['pass', 'fatal']).optional(),
+    rating: cutRatingSchema.default(null),
+    memo: z.string().default(''),
+    // 事前検品ルーブリックのどのカットに対応すると判断したか (null は対応するカットがない)
+    expectedCutNumber: z.number().int().positive().nullable().optional(),
+    violations: z.array(z.object({
+        criterion: z.string(),
+        frames: z.array(z.number().int().nonnegative()).default([]),
+        note: z.string().default(''),
+    })).optional(),
+    qcCriteriaVersion: z.number().int().positive().optional(),
+    reviewedAt: z.string(),
+});
+
+/** テイク内の1カットの境界・人間の評価・AI の合議評価。フレーム番号は0始まりの半開区間 [startFrame, endFrame) */
+export const takeCutSchema = z.object({
+    id: z.string().min(1),
+    startFrame: z.number().int().nonnegative(),
+    endFrame: z.number().int().positive(),
+    startSec: z.number().nonnegative(),
+    endSec: z.number().positive(),
+    // 人間のカット評価とメモ
+    rating: cutRatingSchema.default(null),
+    memo: z.string().default(''),
+    // agentReviews から算出する AI の合議評価と、Opus と Neon の採点が割れているか
+    agentRating: cutRatingSchema.default(null),
+    hasAgentSplit: z.boolean().default(false),
+    agentReviews: z.array(agentCutReviewEntrySchema).default([]),
+});
+
+/** カット解析のメタデータ。同じファイル名への別の動画の上書きの検知と、再解析の判定に使う */
+export const takeCutsAnalysisSchema = z.object({
+    contentFingerprint: z.string().min(1),
+    analyzerVersion: z.number().int().positive(),
+    totalFrames: z.number().int().positive(),
+    timeBase: z.string(),
+    // 独立して復号できる Closed GOP の IDR フレームの番号 (表示順)
+    closedGopIdrFrames: z.array(z.number().int().nonnegative()),
+    analyzedAt: z.string(),
+});
 /** Runway 履歴など外部から取り込んだ手動テイクの読み取り専用来歴メタ */
 export const runwaySourceSchema = z.object({
     model: z.string(),
@@ -102,6 +173,17 @@ export const takeSchema = z.object({
     // 生成完了後に画面で人間がまだ一度も確認していないテイクか (確認後に削除する)
     isUnviewed: z.boolean().optional(),
     draftOf: z.string().uuid().optional(), ratings: ratingsSchema, memo: z.string(), agentMemo: z.string().default(''), createdAt: z.string(),
+    // カットの不変条件 (連続・重複なし) は手編集で作品を開けなくしないよう読み込み時には検査せず、ratings.ts の validateTakeCutsInvariants で書き込み前に検査する
+    cuts: z.array(takeCutSchema).optional(),
+    cutsAnalysis: takeCutsAnalysisSchema.optional(),
+    // 動画の全体評価を人間が手動で固定したか。未記録 (undefined) を旧データの判別に使うため既定値を持たせない
+    isVideoRatingManual: z.boolean().optional(),
+    // 人間と AI が同じ欄へ書き込んでいた改修前の全体評価か。人間の教師データから除外する
+    isLegacyRating: z.boolean().optional(),
+    // AI の全体評価。人間の ratings とは別に記録し、video は cuts[].agentRating から算出する
+    agentRatings: ratingsSchema.optional(),
+    // このテイクに適用する事前検品ルーブリックの版 (sessionQcCriteriaVersionSchema の version)
+    qcCriteriaVersion: z.number().int().positive().optional(),
 }).refine((take) => take.origin === 'manual' || take.engine !== undefined, '生成テイクのエンジン設定がありません。')
     .transform((take) => {
         // 手動追加には生成元がないため、既存の記録に混入した設定も読み出し時に外す
@@ -111,10 +193,29 @@ export const takeSchema = z.object({
 export const projectSchema = z.object({
     schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), description: z.string().optional(), createdAt: z.string(),
 });
-const undoSchema = z.object({ id: z.string().uuid().optional(), takes: z.array(z.object({
-    id: z.string().uuid(), ratings: ratingsSchema.partial().optional(),
-    file: fileSchema.optional(), tile: fileSchema.optional(),
-})) });
+const undoSchema = z.object({
+    id: z.string().uuid().optional(),
+    // 誰の操作か。actor の記録より前の履歴は人間の操作として扱う
+    actor: z.enum(['human', 'agent']).default('human'),
+    // takes[].ratings は評価の取り消しの旧形式で、新しい評価の操作は takeRatingChanges に記録する
+    takes: z.array(z.object({
+        id: z.string().uuid(), ratings: ratingsSchema.partial().optional(),
+        file: fileSchema.optional(), tile: fileSchema.optional(),
+    })).default([]),
+    cutChanges: z.array(z.object({
+        takeId: z.string().uuid(),
+        cutId: z.string().min(1),
+        previousRating: cutRatingSchema,
+        contentFingerprint: z.string().optional(),
+    })).optional(),
+    takeRatingChanges: z.array(z.object({
+        takeId: z.string().uuid(),
+        previousRatings: ratingsSchema.partial(),
+        previousIsVideoRatingManual: z.boolean().optional(),
+        previousIsLegacyRating: z.boolean().optional(),
+        contentFingerprint: z.string().optional(),
+    })).optional(),
+});
 export const blockSchema = z.object({
     schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), content: blockContentSchema, updatedAt: z.string(),
 });
@@ -128,7 +229,23 @@ export const autoPolicySchema = z.object({
         maxJpy: z.number().nonnegative().nullable(),
     })),
 });
-export const sessionSchema = z.object({
+// 改修前の動画テイクの全体評価は、手動で固定した旧形式の評価として読み出す
+// 改修前は MCP の評価操作が人間と AI の評価を同じ ratings.video へ書き込んでいたため、既存の星を消さずに残しつつ人間の教師データから区別する
+export const sessionSchema = z.preprocess((value) => {
+    if (typeof value !== 'object' || value === null || !('takes' in value) || !Array.isArray(value.takes)) return value;
+    // 画像のセッションはテイク単位の評価のままなので移行しない (kind の省略は動画)
+    if ('kind' in value && value.kind !== undefined && value.kind !== 'video') return value;
+    return {
+        ...value,
+        takes: value.takes.map((take: unknown) => {
+            // isVideoRatingManual を一度でも記録したテイクは改修後のデータなので触らない
+            if (typeof take !== 'object' || take === null || 'isVideoRatingManual' in take && take.isVideoRatingManual !== undefined) return take;
+            const ratings = 'ratings' in take ? take.ratings : undefined;
+            const video = typeof ratings === 'object' && ratings !== null && 'video' in ratings ? ratings.video : null;
+            return video === null || video === undefined ? take : { ...take, isVideoRatingManual: true, isLegacyRating: true };
+        }),
+    };
+}, z.object({
     schemaVersion: z.literal(1), id: z.string().uuid(), name: z.string(), createdAt: z.string(),
     kind: z.enum(['video', 'image']).default('video'),
     draft: compositionSchema,
@@ -141,15 +258,17 @@ export const sessionSchema = z.object({
     autoPolicy: autoPolicySchema.optional(),
     runway: z.object({ sessionUrl: z.string().url(), pendingTakeID: z.string().uuid().optional() }).optional(),
     identityRepair: z.object({ previousID: z.string().uuid(), repairedAt: z.string(), reason: z.string() }).optional(),
+    qcCriteria: sessionQcCriteriaSchema.optional(),
     // 取り消す前の値だけを残し、現在の採否はファイルの置き場所から求める
     undo: z.preprocess((value) => value && !Array.isArray(value) ? [value] : value, z.array(undoSchema).max(10).optional()),
-});
+}));
 export const folderSchema = z.object({
     schemaVersion: z.literal(1), files: z.array(z.object({
         identity: identitySchema, name: z.string(), description: z.string().optional(),
         derivedFrom: z.object({
             identity: identitySchema, name: z.string(),
-            tool: z.enum(['ben3-image', 'rmbg-image', 'anime-matte-image', 'color-deburn-image', 'anime-dehalo-image', 'ben3-video', 'rmbg-video', 'anime-dehalo-video', 'matanyone', 'sam-cutout', 'tile', 'grid']),
+            // cut_export はテイクのカットの単体書き出し、previs は 3D プリビズのショットの描画
+            tool: z.enum(['ben3-image', 'rmbg-image', 'anime-matte-image', 'color-deburn-image', 'anime-dehalo-image', 'ben3-video', 'rmbg-video', 'anime-dehalo-video', 'matanyone', 'sam-cutout', 'tile', 'grid', 'cut_export', 'previs']),
             settings: z.record(z.string(), z.unknown()), createdAt: z.string(),
         }).optional(),
     })),
@@ -163,6 +282,13 @@ export type Folder = z.infer<typeof folderSchema>;
 export type PromptBlock = z.infer<typeof blockSchema>;
 export type AutoPolicy = z.infer<typeof autoPolicySchema>;
 export type Reference = z.infer<typeof referenceSchema>;
+export type Ratings = z.infer<typeof ratingsSchema>;
+export type CutRating = z.infer<typeof cutRatingSchema>;
+export type TakeCut = z.infer<typeof takeCutSchema>;
+export type TakeCutsAnalysis = z.infer<typeof takeCutsAnalysisSchema>;
+export type AgentCutReviewEntry = z.infer<typeof agentCutReviewEntrySchema>;
+export type SessionQcCriteriaVersion = z.infer<typeof sessionQcCriteriaVersionSchema>;
+export type UndoEntry = NonNullable<Session['undo']>[number];
 
 /** 複製・削除をまたいで、同じ生成の課金を識別する。
  * @param take 計上するテイク
@@ -200,6 +326,68 @@ export const characterSchema = z.object({
     description: z.string().default(''),
 });
 
+/** キャラクターの部分更新用スキーマ (省略した項目を既定値で上書きしないため default を持たない) */
+export const characterPatchSchema = z.object({
+    heightCm: z.number().positive().max(400).optional(),
+    headRatio: z.number().positive().max(20).optional(),
+    color: hexColorSchema.optional(),
+    description: z.string().optional(),
+});
+
+/** Vコンテのキーフレームと 3D プリビズのショットが共有するカメラの設定 */
+const vconCameraSchema = z.object({
+    position: vector3Schema,
+    target: vector3Schema,
+    // 35mm 判換算の焦点距離
+    fovMm: z.number().min(10).max(300),
+    fStop: z.number().min(1.4).max(22),
+    focusDistance: z.number().nonnegative(),
+    bokehStrength: z.number().nonnegative(),
+    exposureEv: z.number(),
+    lensShiftY: z.number(),
+    panFocus: z.boolean(),
+    roll: z.number().default(0),
+    aspect: z.number().positive().default(16 / 9),
+    verticalCorrection: z.boolean().default(false),
+    clipNear: z.number().positive().default(0.05),
+});
+/** 3D プリビズのショットのカメラ。保存と読み込みで正確に再現できない内部値 (lensShiftY) は持たない */
+export const previsCameraSchema = vconCameraSchema.omit({ lensShiftY: true });
+/** ワールドの基本配置に対する姿勢の上書き。キーはワールドのオブジェクト ID かキャラクターの配置 ID */
+const objectOverridesSchema = z.record(z.string(), z.object({
+    position: vector3Schema,
+    rotation: vector3Schema,
+    scale: vector3Schema.optional(),
+    headYaw: z.number().optional(),
+    headPitch: z.number().optional(),
+    pose: poseSchema.optional(),
+}));
+
+/** 03_Previs/Worlds/<ワールド>/World.json の1つのカメラアングル */
+export const previsShotSchema = z.object({
+    id: z.string().min(1),
+    name: z.string(),
+    camera: previsCameraSchema,
+    objects: objectOverridesSchema.default({}),
+    output: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }),
+    // 深度画像はカメラからの距離 [nearMeters, farMeters] を線形に正規化する
+    depth: z.object({
+        nearMeters: z.number().nonnegative(),
+        farMeters: z.number().positive(),
+        // 床を深度画像から除くか
+        excludeFloor: z.boolean().default(false),
+    }).refine((depth) => depth.nearMeters < depth.farMeters, '深度の手前の距離は奥の距離より小さくしてください。'),
+    // 最後に描画した結果。パスは作品フォルダからの相対パスで、signature は描画に使った設定の要約
+    outputs: z.object({
+        colorPath: relativePathSchema.optional(),
+        depthPath: relativePathSchema.optional(),
+        revision: z.number().int().positive(),
+        signature: z.string(),
+        renderedAt: z.string(),
+    }).optional(),
+    updatedAt: z.string(),
+});
+
 /** 03_Previs/Worlds/<ワールド>/World.json */
 export const worldSchema = z.object({
     schemaVersion: z.literal(1),
@@ -221,6 +409,8 @@ export const worldSchema = z.object({
         rotation: vector3Schema,
         scale: vector3Schema,
         color: hexColorSchema.optional(),
+        // 床として扱い、深度画像で床を除く指定のときに隠すか
+        isFloor: z.boolean().optional(),
     }).refine((object) => object.kind !== 'glb' || object.assetPath !== undefined, '.glb のオブジェクトには assetPath を指定してください。')).default([]),
     characters: z.array(z.object({
         id: z.string().min(1),
@@ -231,6 +421,10 @@ export const worldSchema = z.object({
         headPitch: z.number().default(0),
         pose: poseSchema.default('stand'),
     })).default([]),
+    // 作品ごとのキャラクターの外観の上書き。VCon.json を使わずにワールドだけで同じ頭身で描画するために持つ
+    characterOverrides: z.record(z.string(), characterPatchSchema).default({}),
+    // ショットの ID の重複は、MCP の入力 (worldSchema.omit) を壊さないよう書き込み時に検査する
+    shots: z.array(previsShotSchema).default([]),
 });
 
 /** カット内のキーフレーム (この時刻の状態を固定し、次のキーフレームまで補間または保持する) */
@@ -238,31 +432,9 @@ export const vconFrameSchema = z.object({
     id: z.string().min(1),
     offsetSec: z.number().nonnegative(),
     easing: z.enum(['linear', 'ease-in-out', 'ease-in', 'ease-out', 'quick']).default('linear'),
-    camera: z.object({
-        position: vector3Schema,
-        target: vector3Schema,
-        // 35mm 判換算の焦点距離
-        fovMm: z.number().min(10).max(300),
-        fStop: z.number().min(1.4).max(22),
-        focusDistance: z.number().nonnegative(),
-        bokehStrength: z.number().nonnegative(),
-        exposureEv: z.number(),
-        lensShiftY: z.number(),
-        panFocus: z.boolean(),
-        roll: z.number().default(0),
-        aspect: z.number().positive().default(16 / 9),
-        verticalCorrection: z.boolean().default(false),
-        clipNear: z.number().positive().default(0.05),
-    }).optional(),
+    camera: vconCameraSchema.optional(),
     // キーはワールドのオブジェクト ID かキャラクターの配置 ID
-    objects: z.record(z.string(), z.object({
-        position: vector3Schema,
-        rotation: vector3Schema,
-        scale: vector3Schema.optional(),
-        headYaw: z.number().optional(),
-        headPitch: z.number().optional(),
-        pose: poseSchema.optional(),
-    })).optional(),
+    objects: objectOverridesSchema.optional(),
     layers2d: z.array(z.object({
         id: z.string().min(1),
         filePath: projectFileSchema,
@@ -339,14 +511,6 @@ export const vconVideoItemSchema = z.object({
     takeRef: z.object({ sessionId: z.string().uuid(), takeId: z.string().uuid() }).optional(),
 }).refine((item) => item.outSec > item.inSec, '動画アイテムの終了位置は開始位置より後にしてください。');
 
-/** キャラクターの部分更新用スキーマ (省略した項目を既定値で上書きしないため default を持たない) */
-export const characterPatchSchema = z.object({
-    heightCm: z.number().positive().max(400).optional(),
-    headRatio: z.number().positive().max(20).optional(),
-    color: hexColorSchema.optional(),
-    description: z.string().optional(),
-});
-
 export const vconSchema = z.object({
     schemaVersion: z.literal(1),
     fps: z.number().int().positive().max(120).default(24),
@@ -384,6 +548,8 @@ export const vconSchema = z.object({
 
 export type Character = z.infer<typeof characterSchema>;
 export type World = z.infer<typeof worldSchema>;
+export type PrevisCamera = z.infer<typeof previsCameraSchema>;
+export type PrevisShot = z.infer<typeof previsShotSchema>;
 export type VCon = z.infer<typeof vconSchema>;
 export type VConCut = z.infer<typeof vconCutSchema>;
 export type VConFrame = z.infer<typeof vconFrameSchema>;

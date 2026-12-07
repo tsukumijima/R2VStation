@@ -58,7 +58,8 @@ if (IS_DEVELOPMENT) {
     app.use(await import(pathToFileURL(path.join(BUILD_DIRECTORY, 'server/index.js')).href).then((module) => module.app));
 }
 // 画面の読み込みに失敗した状態で、生成の再開だけが先に始まるのを防ぐ
-const backgroundServices = await startServices(fileURLToPath(new URL('.', import.meta.url)), IS_DEVELOPMENT);
+// リーダーの常駐処理 (自動操作の Chrome から自分の画面を開く処理など) が使えるよう、待ち受けるポートも渡す
+const backgroundServices = await startServices(fileURLToPath(new URL('.', import.meta.url)), IS_DEVELOPMENT, PORT);
 const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server is running on http://0.0.0.0:${server.address().port}`);
 });
