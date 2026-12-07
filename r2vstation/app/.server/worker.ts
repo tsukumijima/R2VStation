@@ -30,7 +30,11 @@ const animeDehaloOptions = {
 export const workerOptionsSchema = z.discriminatedUnion('tool', [
     z.strictObject({ tool: z.literal('image-ben3') }),
     z.strictObject({ tool: z.literal('image-rmbg') }),
-    z.strictObject({ tool: z.literal('image-anime-matte'), should_decontaminate: z.boolean().default(true) }),
+    z.strictObject({
+        tool: z.literal('image-anime-matte'),
+        should_decontaminate: z.boolean().default(true),
+        is_white_background: z.boolean().default(false),
+    }),
     z.strictObject({
         tool: z.literal('image-color-deburn'),
         preset: z.enum(['standard', 'gentle']).default('standard'),

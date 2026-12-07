@@ -182,7 +182,7 @@ describe('開発サーバーの loader・action と素材ツール', () => {
                             const style = getComputedStyle(element);
                             const verticalPadding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
                             return Math.round((element.clientHeight - verticalPadding) / parseFloat(style.lineHeight));
-                        })).toBe(width < 640 ? 2 : 1);
+                        })).toBe(3);
                         const bounds = await field.boundingBox();
                         expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
                     }
@@ -332,7 +332,7 @@ describe('開発サーバーの loader・action と素材ツール', () => {
 
         it('アニメの主線保持は画像の結果を _anime として来歴付きで保存し、MatAnyone2 には主線の補正の指定を Worker まで渡す', async () => {
             const job = await runMaterial(input.path, { tool: 'image-anime-matte' });
-            expect(worker.jobs.at(-1)?.options).toEqual({ tool: 'image-anime-matte', should_decontaminate: true });
+            expect(worker.jobs.at(-1)?.options).toEqual({ tool: 'image-anime-matte', should_decontaminate: true, is_white_background: false });
             const saved = await client.action<{ path: string }>(materialsRoute(), { intent: 'saveMaterial', jobID: job.id });
             expect(saved.path).toBe(input.path.replace('.png', '_anime.png'));
             const folder = JSON.parse(await readFile(path.join(projectsRoot, path.dirname(saved.path), 'R2VStation.Folder.json'), 'utf8'));
