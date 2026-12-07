@@ -22,6 +22,31 @@ const pageInput = {
 const readOnly = { readOnlyHint: true, openWorldHint: false };
 const pathNote = 'パスは作品フォルダからのパス (02_Reference/... ) と、作品ルートからのパス (作品フォルダ名/... や Library/...) のどちらでも指定できます。';
 
+/** Zod の既定値や任意ラップを外して素のスキーマを取り出す。
+ * @param schema 対象のスキーマ
+ * @returns ラップを外したスキーマ
+ */
+function unwrapOptionSchema(schema: z.ZodType): z.ZodType {
+    let current = schema;
+    while (current instanceof z.ZodDefault || current instanceof z.ZodOptional) {
+        current = current.unwrap() as z.ZodType;
+    }
+    return current;
+}
+
+/** 異なるツールで同じ名前の列挙キーを使うとき、MCP 入力スキーマ上で選択肢を統合する。
+ * @param existing 先に登録されたスキーマ
+ * @param incoming 後から見つかったスキーマ
+ * @returns 統合後のスキーマ
+ */
+function mergeOptionSchema(existing: z.ZodType, incoming: z.ZodType): z.ZodType {
+    if (existing instanceof z.ZodEnum && incoming instanceof z.ZodEnum) {
+        const merged = [...new Set([...existing.options, ...incoming.options].map(String))];
+        if (merged.length > 0) return z.enum(merged as [string, ...string[]]);
+    }
+    return existing;
+}
+
 /** 素材ツールの設定キーごとに、値の形と使えるツールをまとめた入力スキーマ。
  * Worker のスキーマ (workerOptionsSchema) から作り、LLM がキー名を推測せずに済むようにする。
  */
@@ -29,7 +54,9 @@ const materialOptionKeys = new Map<string, { schema: z.ZodType; tools: string[] 
 for (const member of workerOptionsSchema.options) {
     for (const [key, schema] of Object.entries(member.shape)) {
         if (key === 'tool') continue;
-        const entry = materialOptionKeys.get(key) ?? { schema: schema instanceof z.ZodDefault ? schema.unwrap() as z.ZodType : schema, tools: [] as string[] };
+        const unwrapped = unwrapOptionSchema(schema);
+        const entry = materialOptionKeys.get(key) ?? { schema: unwrapped, tools: [] as string[] };
+        entry.schema = mergeOptionSchema(entry.schema, unwrapped);
         entry.tools.push(member.shape.tool.value);
         materialOptionKeys.set(key, entry);
     }
@@ -558,7 +585,7 @@ export function createMcpServer(operations: Operations): McpServer {
     // ---- 素材ツール ----
 
     server.registerTool('run_material_tool', {
-        description: `素材ツールを実行します。tool が grid のときは paths (2枚以上の画像) を並べて1枚にし、1枚目の隣へすぐ保存します。image-ben3 / image-rmbg は画像、video-ben3 / video-rmbg は動画の背景を除去します。各ツール名の ben3 は BEN3、rmbg は RMBG 2.0 を使います。image-anime-matte はアニメ調の画像で、細い主線や毛先を残しつつ髪の輪の内側のような背景も抜いた透過 PNG を作ります。image-color-deburn は GPT-Image などの生成画像で塗りに出る色ムラと横縞を均し、主線・瞳の描き込み・頬の赤みと透明度はそのまま残します。アルファが 240 を超えるほぼ不透明な画素だけを補正し、半透明と透明の画素は色も入力のまま返すので、背景を除去した画像に使うとキャラクターの塗りだけを整えられます (preset は standard か、陰影を残す弱めの gentle 、strength は 0〜1 の適用量)。matanyone2・sam3・sam3-preview も動画用で、matanyone2 の use_anime_line_refinement を true にすると、アニメ調の動画で主線と髪の隙間を原寸のまま追いかけます (GPU メモリを多く使い、処理も遅くなります)。grid 以外は path の素材を Worker で処理する一時ジョブを作ります。list_material_jobs で完了を確認し、view_media で結果を見て、manage_material_job で保存か破棄をしてください。options は各キーの説明にある使えるツールのものだけを指定でき、省略したキーは既定値です。initialCutoutPath は matanyone2 の初期マスク画像です。${pathNote}`,
+        description: `素材ツールを実行します。tool が grid のときは paths (2枚以上の画像) を並べて1枚にし、1枚目の隣へすぐ保存します。image-ben3 / image-rmbg は画像、video-ben3 / video-rmbg は動画の背景を除去します。各ツール名の ben3 は BEN3、rmbg は RMBG 2.0 を使います。image-anime-matte はアニメ調の画像で、細い主線や毛先を残しつつ髪の輪の内側のような背景も抜いた透過 PNG を作ります。image-color-deburn は生成画像で塗りに出る色ムラと横縞を均し、主線・瞳の描き込み・頬の赤みと透明度はそのまま残します。アルファが 240 を超えるほぼ不透明な画素だけを補正し、半透明と透明の画素は色も入力のまま返すので、背景を除去した画像に使うとキャラクターの塗りだけを整えられます (preset は standard か、陰影を残す弱めの gentle 、strength は 0〜1 の適用量)。image-anime-dehalo / video-anime-dehalo はアニメ調の画像・動画に対し、瞳や実写背景を壊さずに主線外側の白い縁 (ハロー) を抑え、暗沈みを持ち上げる逆ガンマと彩度復元・任意の主線茶灰化を行います (preset は day・night・reference、mask_mode は foreground で人物内のみ・full で全体、dehalo_strength 0〜1・edge_softness 0〜0.5・gamma 0.7〜1.2・saturation 0.8〜1.4・line_warmth 0〜0.5 を個別指定可能、動画は should_keep_audio で元音声を保持)。matanyone2・sam3・sam3-preview も動画用で、matanyone2 の use_anime_line_refinement を true にすると、アニメ調の動画で主線と髪の隙間を原寸のまま追いかけます (GPU メモリを多く使い、処理も遅くなります)。grid 以外は path の素材を Worker で処理する一時ジョブを作ります。list_material_jobs で完了を確認し、view_media で結果を見て、manage_material_job で保存か破棄をしてください。options は各キーの説明にある使えるツールのものだけを指定でき、省略したキーは既定値です。initialCutoutPath は matanyone2 の初期マスク画像です。${pathNote}`,
         inputSchema: {
             projectID: sessionInput.projectID, tool: z.enum(['grid', ...workerOptionsSchema.options.map((member) => member.shape.tool.value)] as [string, ...string[]]),
             path: z.string().optional(), paths: z.array(z.string()).optional(), options: materialOptionsInput.optional(), initialCutoutPath: z.string().optional(),
@@ -593,7 +620,7 @@ export function createMcpServer(operations: Operations): McpServer {
     });
 
     server.registerTool('manage_material_job', {
-        description: '素材ツールの一時ジョブを操作します。save は完了した結果を入力の隣に接尾辞付き (_ben3・_rmbg・_anime・_deburn・_matte・_cutout) で保存して来歴を記録し (結果が複数あるときは name でファイル名を指定)、cancel は処理中のジョブを取り消し、discard は完了・失敗・取消済みの一時結果を破棄します。',
+        description: '素材ツールの一時ジョブを操作します。save は完了した結果を入力の隣に接尾辞付き (_ben3・_rmbg・_anime・_deburn・_dehalo・_matte・_cutout) で保存して来歴を記録し (結果が複数あるときは name でファイル名を指定)、cancel は処理中のジョブを取り消し、discard は完了・失敗・取消済みの一時結果を破棄します。',
         inputSchema: { projectID: sessionInput.projectID, jobID: z.string().uuid(), action: z.enum(['save', 'cancel', 'discard']), name: z.string().optional() },
     }, async ({ projectID, jobID, action, name }) => {
         // 保存・取り消し・破棄を、画面の素材ツールと同じ操作関数で行う

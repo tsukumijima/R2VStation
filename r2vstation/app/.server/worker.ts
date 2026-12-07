@@ -18,6 +18,15 @@ const videoBackgroundRemovalOptions = {
     small_object_stability: z.number().min(0).max(0.9).default(0.55),
     small_object_max_area: z.number().int().min(0).max(20000).default(1800),
 };
+const animeDehaloOptions = {
+    preset: z.enum(['day', 'night', 'reference']).default('day'),
+    mask_mode: z.enum(['foreground', 'full']).default('foreground'),
+    dehalo_strength: z.number().min(0).max(1).optional(),
+    edge_softness: z.number().min(0).max(0.5).optional(),
+    gamma: z.number().min(0.7).max(1.2).optional(),
+    saturation: z.number().min(0.8).max(1.4).optional(),
+    line_warmth: z.number().min(0).max(0.5).optional(),
+};
 export const workerOptionsSchema = z.discriminatedUnion('tool', [
     z.strictObject({ tool: z.literal('image-ben3') }),
     z.strictObject({ tool: z.literal('image-rmbg') }),
@@ -27,8 +36,10 @@ export const workerOptionsSchema = z.discriminatedUnion('tool', [
         preset: z.enum(['standard', 'gentle']).default('standard'),
         strength: z.number().min(0).max(1).default(1),
     }),
+    z.strictObject({ tool: z.literal('image-anime-dehalo'), ...animeDehaloOptions }),
     z.strictObject({ tool: z.literal('video-ben3'), ...videoBackgroundRemovalOptions }),
     z.strictObject({ tool: z.literal('video-rmbg'), ...videoBackgroundRemovalOptions }),
+    z.strictObject({ tool: z.literal('video-anime-dehalo'), ...animeDehaloOptions, should_keep_audio: z.boolean().default(true) }),
     z.strictObject({
         tool: z.literal('matanyone2'), ...videoOptions,
         initial_mask_mode: z.enum(['Auto', 'Alpha channel', 'White foreground', 'Black foreground']).default('Auto'),

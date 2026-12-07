@@ -381,6 +381,54 @@ describe('開発サーバーの loader・action と素材ツール', () => {
             expect(JSON.stringify(mismatched)).toContain('画像には画像のツールを');
         });
 
+        it('撮影馴染み補正は画像・動画とも _dehalo で保存でき、MCP からもプリセットと個別パラメータを指定できる', async () => {
+            const imageJob = await runMaterial(input.path, { tool: 'image-anime-dehalo' });
+            expect(worker.jobs.at(-1)?.options).toEqual({ tool: 'image-anime-dehalo', preset: 'day', mask_mode: 'foreground' });
+            const savedImage = await client.action<{ path: string }>(materialsRoute(), { intent: 'saveMaterial', jobID: imageJob.id });
+            expect(savedImage.path).toBe(input.path.replace('.png', '_dehalo.png'));
+            const folder = JSON.parse(await readFile(path.join(projectsRoot, path.dirname(savedImage.path), 'R2VStation.Folder.json'), 'utf8'));
+            const record = folder.files.find((entry: { name: string }) => entry.name === path.basename(savedImage.path));
+            expect(record.derivedFrom).toMatchObject({ identity: input.identity, tool: 'anime-dehalo-image', settings: { tool: 'image-anime-dehalo' } });
+
+            const videoInput = session.path + '/source.mp4';
+            const videoJob = await runMaterial(videoInput, { tool: 'video-anime-dehalo', preset: 'night', gamma: 0.95, should_keep_audio: true });
+            expect(worker.jobs.at(-1)?.options).toEqual({ tool: 'video-anime-dehalo', preset: 'night', mask_mode: 'foreground', gamma: 0.95, should_keep_audio: true });
+            const savedVideo = await client.action<{ path: string }>(materialsRoute(), { intent: 'saveMaterial', jobID: videoJob.id });
+            expect(savedVideo.path.endsWith('_dehalo.mp4')).toBe(true);
+
+            const mcp = new Client({ name: 'material-dehalo-verification', version: '1' });
+            await mcp.connect(new StreamableHTTPClientTransport(new URL('/mcp', server.base)));
+            try {
+                const result = await mcp.callTool({
+                    name: 'run_material_tool',
+                    arguments: {
+                        projectID: project.id, tool: 'video-anime-dehalo', path: videoInput,
+                        options: { preset: 'reference', mask_mode: 'foreground', dehalo_strength: 0.85, gamma: 0.9, saturation: 1.12, line_warmth: 0.15 },
+                    },
+                });
+                expect(result.isError, JSON.stringify(result)).toBeFalsy();
+                const { jobID } = JSON.parse((result.content as { text: string }[])[0].text);
+                expect(worker.jobs.at(-1)?.options).toMatchObject({
+                    tool: 'video-anime-dehalo', preset: 'reference', mask_mode: 'foreground',
+                    dehalo_strength: 0.85, gamma: 0.9, saturation: 1.12, line_warmth: 0.15, should_keep_audio: true,
+                });
+                await waitFor('anime dehalo MP4', async () => {
+                    const entry = (await client.loader<MaterialsLoaderData>(materialsRoute())).jobs.find(item => item.id === jobID);
+                    return entry?.worker.status === 'succeeded' && entry;
+                });
+                await client.action(materialsRoute(), { intent: 'discardMaterial', jobID });
+
+                // 別ツール用のプリセット値は拒否される
+                const wrongPreset = await mcp.callTool({
+                    name: 'run_material_tool',
+                    arguments: { projectID: project.id, tool: 'image-anime-dehalo', path: input.path, options: { preset: 'gentle' } },
+                });
+                expect(wrongPreset.isError).toBe(true);
+            } finally {
+                await mcp.close();
+            }
+        });
+
         it('素材画面で画像と動画の加工方法を選べる', async () => {
             const browser = await launchBrowser();
             const screenshotDirectory = process.env.R2VSTATION_TEST_SCREENSHOTS;
@@ -423,6 +471,20 @@ describe('開発サーバーの loader・action と素材ツール', () => {
                             }
                             if (screenshotDirectory) {
                                 await page.screenshot({ path: path.join(screenshotDirectory, `material-${kind}-anime-${width}.png`) });
+                            }
+                            // 撮影馴染みツールはプリセット・人物マスク切替・スライダーが全幅で崩れずに操作できる
+                            const dehalo = page.getByRole('button', { name: '撮影馴染み', exact: true });
+                            await dehalo.click();
+                            expect(await dehalo.getAttribute('aria-pressed')).toBe('true');
+                            expect(await page.getByRole('button', { name: '撮影馴染みを適用', exact: true }).isEnabled()).toBe(true);
+                            const nightPreset = page.getByRole('button', { name: /夜・暗所/ });
+                            await nightPreset.click();
+                            expect(await nightPreset.getAttribute('aria-pressed')).toBe('true');
+                            const maskSwitch = page.getByRole('switch', { name: '人物だけ補正 (背景を守る)' });
+                            await maskSwitch.waitFor();
+                            expect(await maskSwitch.isChecked()).toBe(true);
+                            if (screenshotDirectory) {
+                                await page.screenshot({ path: path.join(screenshotDirectory, `material-${kind}-dehalo-${width}.png`) });
                             }
                         }
                     } finally {

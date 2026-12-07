@@ -30,8 +30,10 @@ const tools = {
     'image-rmbg': { suffix: '_rmbg', provenance: 'rmbg-image' },
     'image-anime-matte': { suffix: '_anime', provenance: 'anime-matte-image' },
     'image-color-deburn': { suffix: '_deburn', provenance: 'color-deburn-image' },
+    'image-anime-dehalo': { suffix: '_dehalo', provenance: 'anime-dehalo-image' },
     'video-ben3': { suffix: '_ben3', provenance: 'ben3-video' },
     'video-rmbg': { suffix: '_rmbg', provenance: 'rmbg-video' },
+    'video-anime-dehalo': { suffix: '_dehalo', provenance: 'anime-dehalo-video' },
     matanyone2: { suffix: '_matte', provenance: 'matanyone' },
     sam3: { suffix: '_cutout', provenance: 'sam-cutout' },
     'sam3-preview': { suffix: '_cutout', provenance: 'sam-cutout' },
@@ -180,7 +182,7 @@ export class Materials {
         const input = this.matchInput(candidates, projectPath, relativePath);
         if (!input) throw new Error('作品か Library の画像・動画を選んでください。');
         const valid = workerOptionsSchema.parse(options);
-        const isImageTool = valid.tool === 'image-ben3' || valid.tool === 'image-rmbg' || valid.tool === 'image-anime-matte' || valid.tool === 'image-color-deburn';
+        const isImageTool = valid.tool === 'image-ben3' || valid.tool === 'image-rmbg' || valid.tool === 'image-anime-matte' || valid.tool === 'image-color-deburn' || valid.tool === 'image-anime-dehalo';
         if (isImageTool !== (input.kind === 'image')) throw new Error('画像には画像のツールを、動画には動画のツールを選んでください。');
         const filePath = await resolveInside(this.config.projectsRoot, input.path);
         let initialCutout: string | undefined;
