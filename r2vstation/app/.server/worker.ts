@@ -11,15 +11,24 @@ const videoOptions = {
     output_format: z.enum(['Transparent WebP', 'Transparent APNG', 'H.264 MP4']).default('Transparent WebP'),
     mp4_background: z.enum(['BB (Blue Background)', 'GB (Green Background)', 'RB (Red Background)']).default('GB (Green Background)'),
 };
+const videoBackgroundRemovalOptions = {
+    ...videoOptions,
+    temporal_stability: z.number().min(0).max(0.9).default(0.32),
+    edge_stability: z.number().min(0).max(0.9).default(0.42),
+    small_object_stability: z.number().min(0).max(0.9).default(0.55),
+    small_object_max_area: z.number().int().min(0).max(20000).default(1800),
+};
 export const workerOptionsSchema = z.discriminatedUnion('tool', [
+    z.strictObject({ tool: z.literal('image-ben3') }),
     z.strictObject({ tool: z.literal('image-rmbg') }),
+    z.strictObject({ tool: z.literal('image-anime-matte'), should_decontaminate: z.boolean().default(true) }),
     z.strictObject({
-        tool: z.literal('video-rmbg'), ...videoOptions,
-        temporal_stability: z.number().min(0).max(0.9).default(0.32),
-        edge_stability: z.number().min(0).max(0.9).default(0.42),
-        small_object_stability: z.number().min(0).max(0.9).default(0.55),
-        small_object_max_area: z.number().int().min(0).max(20000).default(1800),
+        tool: z.literal('image-color-deburn'),
+        preset: z.enum(['standard', 'gentle']).default('standard'),
+        strength: z.number().min(0).max(1).default(1),
     }),
+    z.strictObject({ tool: z.literal('video-ben3'), ...videoBackgroundRemovalOptions }),
+    z.strictObject({ tool: z.literal('video-rmbg'), ...videoBackgroundRemovalOptions }),
     z.strictObject({
         tool: z.literal('matanyone2'), ...videoOptions,
         initial_mask_mode: z.enum(['Auto', 'Alpha channel', 'White foreground', 'Black foreground']).default('Auto'),
@@ -27,6 +36,7 @@ export const workerOptionsSchema = z.discriminatedUnion('tool', [
         erode_kernel: z.number().int().min(0).max(30).default(8),
         dilate_kernel: z.number().int().min(0).max(30).default(8),
         max_size: z.number().int().min(-1).max(2160).default(720),
+        use_anime_line_refinement: z.boolean().default(false),
     }),
     z.strictObject({
         tool: z.literal('sam3'), ...videoOptions,

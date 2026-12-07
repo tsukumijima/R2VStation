@@ -26,7 +26,11 @@ const materialJobSchema = z.object({
 type MaterialJob = z.infer<typeof materialJobSchema>;
 const terminalStatuses = new Set(['succeeded', 'failed', 'cancelled']);
 const tools = {
+    'image-ben3': { suffix: '_ben3', provenance: 'ben3-image' },
     'image-rmbg': { suffix: '_rmbg', provenance: 'rmbg-image' },
+    'image-anime-matte': { suffix: '_anime', provenance: 'anime-matte-image' },
+    'image-color-deburn': { suffix: '_deburn', provenance: 'color-deburn-image' },
+    'video-ben3': { suffix: '_ben3', provenance: 'ben3-video' },
     'video-rmbg': { suffix: '_rmbg', provenance: 'rmbg-video' },
     matanyone2: { suffix: '_matte', provenance: 'matanyone' },
     sam3: { suffix: '_cutout', provenance: 'sam-cutout' },
@@ -176,7 +180,8 @@ export class Materials {
         const input = this.matchInput(candidates, projectPath, relativePath);
         if (!input) throw new Error('作品か Library の画像・動画を選んでください。');
         const valid = workerOptionsSchema.parse(options);
-        if ((valid.tool === 'image-rmbg') !== (input.kind === 'image')) throw new Error('画像には画像の背景除去を、動画には動画のツールを選んでください。');
+        const isImageTool = valid.tool === 'image-ben3' || valid.tool === 'image-rmbg' || valid.tool === 'image-anime-matte' || valid.tool === 'image-color-deburn';
+        if (isImageTool !== (input.kind === 'image')) throw new Error('画像には画像のツールを、動画には動画のツールを選んでください。');
         const filePath = await resolveInside(this.config.projectsRoot, input.path);
         let initialCutout: string | undefined;
         let initialCutoutRecord: { path: string; identity: z.infer<typeof identitySchema> } | undefined;

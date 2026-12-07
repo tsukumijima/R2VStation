@@ -149,7 +149,7 @@ export const folderSchema = z.object({
         identity: identitySchema, name: z.string(), description: z.string().optional(),
         derivedFrom: z.object({
             identity: identitySchema, name: z.string(),
-            tool: z.enum(['rmbg-image', 'rmbg-video', 'matanyone', 'sam-cutout', 'tile', 'grid']),
+            tool: z.enum(['ben3-image', 'rmbg-image', 'anime-matte-image', 'color-deburn-image', 'ben3-video', 'rmbg-video', 'matanyone', 'sam-cutout', 'tile', 'grid']),
             settings: z.record(z.string(), z.unknown()), createdAt: z.string(),
         }).optional(),
     })),

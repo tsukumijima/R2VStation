@@ -69,7 +69,8 @@ export async function startWorkerMock(directory: string, options: { jobDelay?: n
                     files.set('mask.png', image);
                     files.set('preview.png', image);
                 } else {
-                    const extension = jobOptions.tool === 'image-rmbg' ? 'png' : jobOptions.output_format === 'H.264 MP4' ? 'mp4' : jobOptions.output_format === 'Transparent APNG' ? 'apng' : 'webp';
+                    const isImageTool = jobOptions.tool === 'image-rmbg' || jobOptions.tool === 'image-ben3' || jobOptions.tool === 'image-anime-matte' || jobOptions.tool === 'image-color-deburn';
+                    const extension = isImageTool ? 'png' : jobOptions.output_format === 'H.264 MP4' ? 'mp4' : jobOptions.output_format === 'Transparent APNG' ? 'apng' : 'webp';
                     files.set(`result.${extension}`, extension === 'mp4' ? video : extension === 'webp' ? webp : image);
                     if (jobOptions.tool === 'matanyone2') files.set('initial_mask.png', image);
                     if (jobOptions.tool === 'sam3') files.set('processing.json', Buffer.from(JSON.stringify({ frames: 25 })));

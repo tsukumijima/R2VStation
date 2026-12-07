@@ -4,6 +4,8 @@ import { get, type ClientRequest, type IncomingMessage } from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import dayjs from 'dayjs';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -262,7 +264,7 @@ describe('開発サーバーの loader・action と素材ツール', () => {
          * @param initialCutoutPath 任意の初期マスク
          * @returns 完了ジョブ
          */
-        async function runMaterial(source: string, options: Record<string, string>, initialCutoutPath?: string): Promise<MaterialJob> {
+        async function runMaterial(source: string, options: Record<string, string | number | boolean>, initialCutoutPath?: string): Promise<MaterialJob> {
             const job = await client.action<{ id: string }>(materialsRoute(), { intent: 'executeMaterial', path: source, options, initialCutoutPath });
             const completed = await waitFor('material result', async () => {
                 const entry = (await client.loader<MaterialsLoaderData>(materialsRoute())).jobs.find((item) => item.id === job.id);
@@ -294,9 +296,147 @@ describe('開発サーバーの loader・action と素材ツール', () => {
             }
         });
 
+        it('MCP から BEN3 の画像加工を実行して画面から保存し、RMBG 2.0 と区別して来歴を記録する', async () => {
+            const mcp = new Client({ name: 'material-verification', version: '1' });
+            await mcp.connect(new StreamableHTTPClientTransport(new URL('/mcp', server.base)));
+            try {
+                const result = await mcp.callTool({
+                    name: 'run_material_tool', arguments: { projectID: project.id, tool: 'image-ben3', path: input.path },
+                });
+                expect(result.isError, JSON.stringify(result)).toBeFalsy();
+                const { jobID } = JSON.parse((result.content as { text: string }[])[0].text);
+                const job = await waitFor('BEN3 PNG', async () => {
+                    const entry = (await client.loader<MaterialsLoaderData>(materialsRoute())).jobs.find(item => item.id === jobID);
+                    return entry?.worker.status === 'succeeded' && entry.files.length > 0 && entry;
+                });
+                expect(job.files.map(file => file.name)).toEqual(['result.png']);
+                expect(worker.jobs.at(-1)?.options).toEqual({ tool: 'image-ben3' });
+                const saved = await client.action<{ path: string }>(materialsRoute(), { intent: 'saveMaterial', jobID });
+                expect(saved.path).toBe(input.path.replace('.png', '_ben3.png'));
+                const folder = JSON.parse(await readFile(path.join(projectsRoot, path.dirname(saved.path), 'R2VStation.Folder.json'), 'utf8'));
+                const record = folder.files.find((entry: { name: string }) => entry.name === path.basename(saved.path));
+                expect(record.derivedFrom).toMatchObject({ identity: input.identity, tool: 'ben3-image', settings: { tool: 'image-ben3' } });
+                const mismatched = await client.rejectedAction(materialsRoute(), {
+                    intent: 'executeMaterial', path: input.path, options: { tool: 'video-ben3' },
+                });
+                expect(JSON.stringify(mismatched)).toContain('画像には画像のツールを');
+            } finally {
+                await mcp.close();
+            }
+        });
+
+        it('アニメの主線保持は画像の結果を _anime として来歴付きで保存し、MatAnyone2 には主線の補正の指定を Worker まで渡す', async () => {
+            const job = await runMaterial(input.path, { tool: 'image-anime-matte' });
+            expect(worker.jobs.at(-1)?.options).toEqual({ tool: 'image-anime-matte', should_decontaminate: true });
+            const saved = await client.action<{ path: string }>(materialsRoute(), { intent: 'saveMaterial', jobID: job.id });
+            expect(saved.path).toBe(input.path.replace('.png', '_anime.png'));
+            const folder = JSON.parse(await readFile(path.join(projectsRoot, path.dirname(saved.path), 'R2VStation.Folder.json'), 'utf8'));
+            const record = folder.files.find((entry: { name: string }) => entry.name === path.basename(saved.path));
+            expect(record.derivedFrom).toMatchObject({ identity: input.identity, tool: 'anime-matte-image', settings: { tool: 'image-anime-matte' } });
+            const matte = await runMaterial(session.path + '/source.mp4', { tool: 'matanyone2', use_anime_line_refinement: true });
+            expect(worker.jobs.at(-1)?.options).toMatchObject({ tool: 'matanyone2', use_anime_line_refinement: true });
+            await client.action(materialsRoute(), { intent: 'discardMaterial', jobID: matte.id });
+        });
+
+        it('色ムラ除去は既定の強さを Worker まで渡して画像の結果を _deburn として来歴付きで保存し、MCP からは強さと適用量を指定できる', async () => {
+            const job = await runMaterial(input.path, { tool: 'image-color-deburn' });
+            expect(worker.jobs.at(-1)?.options).toEqual({ tool: 'image-color-deburn', preset: 'standard', strength: 1 });
+            const saved = await client.action<{ path: string }>(materialsRoute(), { intent: 'saveMaterial', jobID: job.id });
+            expect(saved.path).toBe(input.path.replace('.png', '_deburn.png'));
+            const folder = JSON.parse(await readFile(path.join(projectsRoot, path.dirname(saved.path), 'R2VStation.Folder.json'), 'utf8'));
+            const record = folder.files.find((entry: { name: string }) => entry.name === path.basename(saved.path));
+            expect(record.derivedFrom).toMatchObject({ identity: input.identity, tool: 'color-deburn-image', settings: { tool: 'image-color-deburn' } });
+
+            const mcp = new Client({ name: 'material-verification', version: '1' });
+            await mcp.connect(new StreamableHTTPClientTransport(new URL('/mcp', server.base)));
+            try {
+                const result = await mcp.callTool({
+                    name: 'run_material_tool',
+                    arguments: { projectID: project.id, tool: 'image-color-deburn', path: input.path, options: { preset: 'gentle', strength: 0.5 } },
+                });
+                expect(result.isError, JSON.stringify(result)).toBeFalsy();
+                const { jobID } = JSON.parse((result.content as { text: string }[])[0].text);
+                expect(worker.jobs.at(-1)?.options).toEqual({ tool: 'image-color-deburn', preset: 'gentle', strength: 0.5 });
+                await waitFor('color deburn PNG', async () => {
+                    const entry = (await client.loader<MaterialsLoaderData>(materialsRoute())).jobs.find(item => item.id === jobID);
+                    return entry?.worker.status === 'succeeded' && entry;
+                });
+                await client.action(materialsRoute(), { intent: 'discardMaterial', jobID });
+
+                // 設定キーを書き間違えた指定は、既定値で処理せずに入力の誤りとして断り、Worker へジョブを送らない
+                const jobCount = worker.jobs.length;
+                const misspelled = await mcp.callTool({
+                    name: 'run_material_tool',
+                    arguments: { projectID: project.id, tool: 'image-color-deburn', path: input.path, options: { strenght: 0 } },
+                });
+                expect(misspelled.isError).toBe(true);
+                expect(JSON.stringify(misspelled.content)).toContain('strenght');
+                expect(worker.jobs.length).toBe(jobCount);
+            } finally {
+                await mcp.close();
+            }
+            const mismatched = await client.rejectedAction(materialsRoute(), {
+                intent: 'executeMaterial', path: session.path + '/source.mp4', options: { tool: 'image-color-deburn' },
+            });
+            expect(JSON.stringify(mismatched)).toContain('画像には画像のツールを');
+        });
+
+        it('素材画面で画像と動画の加工方法を選べる', async () => {
+            const browser = await launchBrowser();
+            const screenshotDirectory = process.env.R2VSTATION_TEST_SCREENSHOTS;
+            try {
+                for (const [width, height] of [[1680, 750], [1200, 750], [390, 844], [360, 780]]) {
+                    const page = await openIsolatedPage(browser, { width, height });
+                    try {
+                        for (const [source, selectedModel, alternativeModel, kind] of [
+                            [input.path, 'BEN3', 'RMBG 2.0', 'image'],
+                            [session.path + '/source.mp4', 'RMBG 2.0', 'BEN3', 'video'],
+                        ]) {
+                            await gotoApp(page, `${server.base}${materialsRoute()}?path=${encodeURIComponent(source)}`);
+                            if (width >= 1200) await page.getByRole('button', { name: '加工する', exact: true }).click();
+                            const current = page.getByRole('button', { name: selectedModel, exact: true });
+                            await current.waitFor();
+                            expect(await current.getAttribute('aria-pressed')).toBe('true');
+                            const alternative = page.getByRole('button', { name: alternativeModel, exact: true });
+                            await alternative.click();
+                            expect(await alternative.getAttribute('aria-pressed')).toBe('true');
+                            expect(await page.getByRole('button', { name: '背景を除去', exact: true }).isEnabled()).toBe(true);
+                            if (screenshotDirectory) {
+                                await page.screenshot({ path: path.join(screenshotDirectory, `material-${kind}-${width}.png`) });
+                            }
+                            // 画像はアニメの主線保持と色ムラ除去、動画は MatAnyone2 の主線の補正も同じ一覧から選べる
+                            if (kind === 'image') {
+                                const anime = page.getByRole('button', { name: 'アニメ', exact: true });
+                                await anime.click();
+                                expect(await anime.getAttribute('aria-pressed')).toBe('true');
+                                expect(await page.getByRole('button', { name: '背景を除去', exact: true }).isEnabled()).toBe(true);
+                                const deburn = page.getByRole('button', { name: '色ムラ', exact: true });
+                                await deburn.click();
+                                expect(await deburn.getAttribute('aria-pressed')).toBe('true');
+                                expect(await page.getByRole('button', { name: '色ムラを除去', exact: true }).isEnabled()).toBe(true);
+                                await page.getByLabel('補正の強さ', { exact: true }).first().waitFor();
+                            } else {
+                                await page.getByRole('button', { name: 'MatAnyone2', exact: true }).click();
+                                const refinement = page.getByRole('switch', { name: 'アニメの主線と髪の隙間を保つ' });
+                                await refinement.waitFor();
+                                expect(await refinement.isChecked()).toBe(false);
+                            }
+                            if (screenshotDirectory) {
+                                await page.screenshot({ path: path.join(screenshotDirectory, `material-${kind}-anime-${width}.png`) });
+                            }
+                        }
+                    } finally {
+                        await page.close();
+                    }
+                }
+            } finally {
+                await browser.close();
+            }
+        });
+
         it('動画の背景除去・MatAnyone2・SAM の出力に名前を付け、テイクの一覧には加えない', async () => {
             const videoInput = session.path + '/source.mp4';
-            for (const [tool, suffix] of [['video-rmbg', '_rmbg'], ['matanyone2', '_matte'], ['sam3', '_cutout']]) {
+            for (const [tool, suffix] of [['video-ben3', '_ben3'], ['video-rmbg', '_rmbg'], ['matanyone2', '_matte'], ['sam3', '_cutout']]) {
                 const job = await runMaterial(videoInput, tool === 'sam3' ? { tool } : { tool, output_format: 'H.264 MP4' }, tool === 'matanyone2' ? input.path : undefined);
                 const count = (await sessionJSON()).takes.length;
                 const saved = await client.action<{ path: string }>(materialsRoute(), { intent: 'saveMaterial', jobID: job.id });
