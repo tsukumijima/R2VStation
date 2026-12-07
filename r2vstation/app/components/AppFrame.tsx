@@ -28,8 +28,8 @@ interface NavEntry {
 
 /** 作品を開いているときに上部へ並べる制作セクション */
 const PROJECT_SECTIONS: NavEntry[] = [
-    { key: 'vcon', label: 'Vコンテ', icon: 'solar:clapperboard-edit-linear' },
     { key: 'sessions', label: 'セッション', icon: 'solar:clapperboard-play-linear' },
+    { key: 'vcon', label: 'Vコンテ', icon: 'solar:clapperboard-edit-linear' },
     { key: 'materials', label: '素材', icon: 'solar:magic-stick-3-linear' },
 ];
 
@@ -93,9 +93,9 @@ function isInSession(pathname: string): boolean {
 /**
  * 全画面に共通の枠
  *
- * PC は左端の縦バーに「Vコンテ」「セッション」「素材」を上段、「ライブラリ」(と予約があるときだけ「承認待ち」) を下段に並べる。
+ * PC は左端の縦バーに「セッション」「Vコンテ」「素材」を上段、「ライブラリ」(と予約があるときだけ「承認待ち」) を下段に並べる。
  * 作品はすべての制作画面を包含する概念のためタブには置かず、各画面左上の切替ボタンから共通の ProjectManagerModal を開く。
- * 起動時やルート (/) 訪問時は、前回または最新の作品の Vコンテ画面を自動で開く。
+ * 起動時やルート (/) 訪問時は、前回または最新の作品のセッション一覧を自動で開く。
  *
  * @param props.children 画面の本体
  * @returns 共通フレーム
@@ -114,7 +114,7 @@ export function AppFrame({ children }: { children: ReactNode }) {
     const latestProjectId = [...projects].sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0]?.id ?? null;
     const activeProjectId = routeProjectId ?? lastActiveProjectId.value ?? lastLocation?.projectID ?? latestProjectId;
 
-    // ルート (/) を開いたときは、前回または最新の作品の Vコンテへ即座に移る (作品が0件なら作品管理モーダルを開く)
+    // ルート (/) を開いたときは、前回または最新の作品のセッション一覧へ移る (作品が0件なら作品管理モーダルを開く)
     useEffect(() => {
         if (location.pathname !== '/') {
             hasRestoredLastLocation.value = true;
@@ -124,7 +124,7 @@ export function AppFrame({ children }: { children: ReactNode }) {
         if (targetId !== null) {
             hasRestoredLastLocation.value = true;
             lastActiveProjectId.value = targetId;
-            navigate(`/projects/${encodeURIComponent(targetId)}/vcon`, { replace: true });
+            navigate(`/projects/${encodeURIComponent(targetId)}`, { replace: true });
         } else if (hasRestoredLastLocation.peek() === false) {
             hasRestoredLastLocation.value = true;
             isProjectManagerOpen.value = true;
@@ -175,24 +175,15 @@ export function AppFrame({ children }: { children: ReactNode }) {
     };
 
     /**
-     * 作品マネージャーから別作品を選んだとき、現在の画面セクションを保ったまま対象作品へ移る
+     * 作品マネージャーで選んだ作品のセッションを開く。
      *
      * @param nextProjectId 切り替え先の作品 ID
      */
     const switchProject = (nextProjectId: string) => {
         rememberCurrentSession();
         lastActiveProjectId.value = nextProjectId;
-        const encoded = encodeURIComponent(nextProjectId);
-        if (current === 'materials') {
-            navigate(`/projects/${encoded}/materials`);
-            return;
-        }
-        if (current === 'sessions') {
-            const remembered = lastSessionPathByProject.peek()[nextProjectId];
-            navigate(remembered ?? `/projects/${encoded}`);
-            return;
-        }
-        navigate(`/projects/${encoded}/vcon`);
+        const remembered = lastSessionPathByProject.peek()[nextProjectId];
+        navigate(remembered ?? `/projects/${encodeURIComponent(nextProjectId)}`);
     };
 
     /**
@@ -279,17 +270,17 @@ export function AppFrame({ children }: { children: ReactNode }) {
             {isDesktop === true && (
                 <nav className={styles['app-frame__rail']} aria-label="R2VStation のナビゲーション">
                     <Link
-                        to={activeProjectId !== null ? pathFor('vcon') : '/'}
+                        to={pathFor('sessions')}
                         viewTransition
                         className={styles['app-frame__brand']}
-                        aria-label={activeProjectId !== null ? '現在の作品の Vコンテへ' : 'R2VStation'}
+                        aria-label={activeProjectId !== null ? '現在の作品のセッションへ' : 'R2VStation'}
                         onClick={(event) => {
                             if (activeProjectId === null) {
                                 event.preventDefault();
                                 isProjectManagerOpen.value = true;
                                 return;
                             }
-                            if (current === 'vcon' && event.metaKey === false && event.ctrlKey === false && event.shiftKey === false && event.altKey === false) {
+                            if (current === 'sessions' && event.metaKey === false && event.ctrlKey === false && event.shiftKey === false && event.altKey === false) {
                                 event.preventDefault();
                                 return;
                             }
@@ -331,7 +322,7 @@ export function AppFrame({ children }: { children: ReactNode }) {
                 onSelectProject={switchProject}
                 onOpenCreatedProject={(createdId) => {
                     lastActiveProjectId.value = createdId;
-                    navigate(`/projects/${encodeURIComponent(createdId)}/vcon`);
+                    navigate(`/projects/${encodeURIComponent(createdId)}`);
                 }}
             />
         </div>

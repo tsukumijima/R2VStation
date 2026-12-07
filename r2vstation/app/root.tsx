@@ -19,6 +19,14 @@ import styles from '~/styles/global.scss?url';
 
 export { rootLoader as loader } from '~/.server/route-handlers';
 
+/**
+ * ブラウザの再読み込みで稼働中のビルドの HTML を取得する。
+ * @returns HTML のキャッシュを再検証するヘッダー
+ */
+export function headers() {
+    return { 'Cache-Control': 'no-cache' };
+}
+
 
 export const meta: MetaFunction = () => {
     return [

@@ -74,7 +74,7 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
      * @param patch 更新項目
      */
     const patchProvider = (key: string, patch: Partial<ProviderAutoPolicy>) => {
-        const current = policy.providers[key] ?? defaultProviders[key] ?? { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: null };
+        const current = policy.providers[key] ?? { ...defaultProviders[key], enabled: false };
         onChange({
             ...policy,
             providers: {
@@ -85,16 +85,14 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
     };
 
     /**
-     * 入力途中のドラフトを確定し、正の数値なら保存する (空欄のまま確定しても無制限へ勝手に変えない)
+     * 上限の入力を確定する。本数は整数、クレジットと円額は小数も保存する。
      *
      * @param providerKey プロバイダキー
      * @param field 対象フィールド
-     * @param minValue 最小許容値
      */
     const commitDraft = (
         providerKey: string,
         field: 'maxTakes' | 'maxCredits' | 'maxJpy',
-        minValue: number,
     ) => {
         const draftKey = `${providerKey}:${field}`;
         const raw = editingDrafts.peek()[draftKey];
@@ -105,9 +103,10 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
 
         const trimmed = raw.trim();
         if (trimmed === '') return;
-        const num = Number(trimmed);
-        if (Number.isFinite(num) && num >= minValue) {
-            patchProvider(providerKey, { [field]: Math.round(num) });
+        const value = Number(trimmed);
+        // 空欄と無制限の切り替えは別の操作として扱う
+        if (Number.isFinite(value) && value >= 0 && (field !== 'maxTakes' || Number.isInteger(value))) {
+            patchProvider(providerKey, { [field]: value });
         }
     };
 
@@ -119,8 +118,6 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
      * @param label 表示ラベル
      * @param currentValue 現在の確定値 (null で無制限)
      * @param isDisabled 無効か
-     * @param minValue 最小値
-     * @param step 刻み値
      * @param defaultNumeric 数値上限へ戻すときの既定値
      * @returns 入力要素
      */
@@ -130,8 +127,6 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
         label: string,
         currentValue: number | null,
         isDisabled: boolean,
-        minValue: number,
-        step: number,
         defaultNumeric: number,
     ) => {
         const draftKey = `${providerKey}:${field}`;
@@ -142,15 +137,15 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
                 <span>{label}</span>
                 <input
                     type="number"
-                    min={minValue}
-                    step={step}
+                    min={0}
+                    step={field === 'maxTakes' ? 1 : 'any'}
                     value={draftValue !== undefined ? draftValue : (currentValue ?? '')}
                     placeholder="無制限"
                     disabled={isDisabled}
                     onChange={(e) => {
                         editingDrafts.value = { ...editingDrafts.peek(), [draftKey]: e.target.value };
                     }}
-                    onBlur={() => commitDraft(providerKey, field, minValue)}
+                    onBlur={() => commitDraft(providerKey, field)}
                     onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                             e.currentTarget.blur();
@@ -201,7 +196,8 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
             {policy.enabled === true && (
                 <div className={styles['auto-policy__grid']}>
                     {PROVIDER_META.map((provider) => {
-                        const row = policy.providers[provider.key] ?? defaultProviders[provider.key] ?? { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: null };
+                        // 保存済みのポリシーに項目がない提供元は、サーバーで投入が許可されていない
+                        const row = policy.providers[provider.key] ?? { ...defaultProviders[provider.key], enabled: false };
                         return (
                             <div
                                 key={provider.key}
@@ -216,9 +212,9 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
                                     <span>{provider.label}</span>
                                 </label>
                                 <div className={styles['auto-policy__limits']}>
-                                    {renderLimitControl(provider.key, 'maxTakes', '最大本数', row.maxTakes, row.enabled === false, 1, 1, 3)}
-                                    {provider.isCreditBased === true && renderLimitControl(provider.key, 'maxCredits', '上限 cr', row.maxCredits, row.enabled === false, 0, 50, 500)}
-                                    {provider.isFree === false && renderLimitControl(provider.key, 'maxJpy', '上限 ¥', row.maxJpy, row.enabled === false, 0, 100, 500)}
+                                    {renderLimitControl(provider.key, 'maxTakes', '最大本数', row.maxTakes, row.enabled === false, 3)}
+                                    {provider.isCreditBased === true && renderLimitControl(provider.key, 'maxCredits', '上限 cr', row.maxCredits, row.enabled === false, 500)}
+                                    {provider.isFree === false && renderLimitControl(provider.key, 'maxJpy', '上限 ¥', row.maxJpy, row.enabled === false, 500)}
                                 </div>
                             </div>
                         );

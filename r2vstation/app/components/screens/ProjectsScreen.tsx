@@ -2,7 +2,7 @@ import { Button, Input } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import dayjs from 'dayjs';
-import { useLoaderData, useNavigate } from 'react-router';
+import { Link, useLoaderData, useNavigate } from 'react-router';
 
 import { AppLogo } from '~/components/AppLogo';
 import { ScreenHeader } from '~/components/screens/ScreenHeader';
@@ -59,7 +59,7 @@ export function ProjectsScreen() {
         }
         newName.value = '';
         void showSnackbar('success', `作品「${result.result.name}」を作り、6つのフォルダを用意しました。`);
-        navigate(`/projects/${result.result.id}/vcon`);
+        navigate(`/projects/${result.result.id}`);
     });
 
     /**
@@ -77,7 +77,7 @@ export function ProjectsScreen() {
         void showSnackbar('success', result.result.missingFolders.length > 0
             ? `${path} を作品として開きました。足りないフォルダ (${result.result.missingFolders.join('・')}) はセッション画面から作れます。`
             : `${path} を作品として開きました。`);
-        navigate(`/projects/${result.result.id}/vcon`);
+        navigate(`/projects/${result.result.id}`);
     });
 
     /**
@@ -144,10 +144,9 @@ export function ProjectsScreen() {
                         )}
                         {projects.map(project => (
                             <li key={project.id} className="rounded-lg border border-app bg-app-normal/60">
-                                <button
-                                    type="button"
+                                <Link
+                                    to={`/projects/${project.id}`}
                                     className="flex w-full items-center gap-3 rounded-lg px-4 py-3 text-left hover:bg-app-light-hover/40"
-                                    onClick={() => navigate(`/projects/${project.id}/vcon`)}
                                 >
                                     <Icon icon="solar:folder-linear" width="22" className="shrink-0 text-app-primary-light" />
                                     <span className="min-w-0 flex-1">
@@ -155,7 +154,7 @@ export function ProjectsScreen() {
                                         <span className="block truncate text-xs text-app-placeholder">{project.path} · {dayjs(project.createdAt).format('YYYY/M/D')} に作成</span>
                                     </span>
                                     <Icon icon="solar:alt-arrow-right-linear" width="18" className="shrink-0 text-app-placeholder" />
-                                </button>
+                                </Link>
                                 {/* 型に合っていない作品は、足りないフォルダの作成だけを提案する */}
                                 {project.missingFolders.length > 0 && (
                                     <div className="flex flex-wrap items-center gap-2 border-t border-app px-4 py-2 text-xs text-warning">

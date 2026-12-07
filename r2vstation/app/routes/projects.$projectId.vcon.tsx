@@ -4,7 +4,7 @@ export { vconLoader as loader, vconAction as action } from '~/.server/route-hand
 export type { VConLoaderData } from '~/.server/route-handlers';
 
 /**
- * Vコンテ (作品の主画面: 字コンテ・絵コンテ・Vコンテ・3D プリビズ統合スタジオ)
+ * 字コンテ・絵コンテ・Vコンテ・3D プリビズをまとめて編集する画面。
  *
  * @returns 画面
  */
