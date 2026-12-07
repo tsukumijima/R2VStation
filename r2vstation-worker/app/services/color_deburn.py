@@ -398,7 +398,8 @@ def DeburnColors(
     original_luma = original_channels[0]
 
     # 暗い主線は閉処理との差 (Black-Hat) で検出し、2〜3px 幅の線まで拾う
-    ## 線とその両脇の 2px は平均に使わず補正もしないため、線の色が周りの塗りへにじまず、線の縁の画素も元のまま残る
+    ## 混色防止の遮断壁・近傍除外と、出力差分を戻す際の保護マスクを分離する
+    ## 太いボックス膨張を出力保護に使うと主線の外側に元色の帯が残り平坦面との境目が偽境界として浮き出るため、3×3 の最小限の膨張に留める
     blackhat = np.maximum.reduce(
         [
             cv2.morphologyEx(
@@ -410,27 +411,51 @@ def DeburnColors(
         ]
     )
     line = Smoothstep((blackhat - 11.5) / 8.2)
-    line_protect = np.clip(ndimage.maximum_filter(line, size=OddSize(2)) * 2.2, 0, 1)
+    line_dilated = cv2.dilate(line, np.ones((3, 3), dtype=np.uint8), borderType=cv2.BORDER_REPLICATE)
+    line_sample_protect = np.clip(line_dilated * 2.2, 0, 1).astype(np.float32, copy=False)
+    line_output_core = np.clip(line_dilated, 0, 1).astype(np.float32, copy=False)
 
     # 瞳・まつ毛・髪飾り・衣装の柄のように線と色境界や多色細部が密集した領域は、内側の淡いグラデーションごと補正を弱める
-    ## 主線そのものは line_protect と barrier で保護・遮断されているため、主線だけの密度で幅の狭い単色帯 (前髪や髪先など) まで巻き込まないようにする
-    ## 主線の 3×3 膨張を除いた非主線の色境界密度と、線や色境界が密集した非主線領域の色差標準偏差の2条件で細部保護を決める
+    ## 主線そのものは line_sample_protect と barrier で保護・遮断されているため、主線だけの密度で幅の狭い単色帯 (前髪や髪先など) まで巻き込まないようにする
+    ## ボックス平均では孤立したハイライト周りに四角い保護の境目が出るため、ガウシアン平滑で等方かつ滑らかに遷移させる
     original_range = LocalRange(original_channels)
-    line_footprint = np.clip(ndimage.maximum_filter(line, size=3) * 2.2, 0, 1)
-    non_line_detail = original_range * (1 - line_footprint)
-    detail_kernel = (OddSize(10), OddSize(10))
-    non_line_density = cv2.blur(non_line_detail, detail_kernel, borderType=cv2.BORDER_REPLICATE)
-    non_line_edge_protect = Smoothstep((non_line_density - 0.05) / 0.09)
+    non_line_detail = original_range * (1 - line_sample_protect)
+    detail_sigma = 6.0 * scale
+    non_line_density = np.asarray(
+        cv2.GaussianBlur(non_line_detail, (0, 0), detail_sigma, borderType=cv2.BORDER_REPLICATE),
+        dtype=np.float32,
+    )
+    non_line_edge_protect = Smoothstep((non_line_density - 0.08) / 0.14)
 
     # 非主線画素の局所的な色差標準偏差を求め、主線で細かく区切られた多色細部 (瞳・髪飾り・柄など) も保護する
-    all_detail_density = cv2.blur(np.maximum(line, original_range), detail_kernel, borderType=cv2.BORDER_REPLICATE)
-    non_line_mask = (region & (line_protect < 0.5)).astype(np.float32)
-    mask_mean = np.maximum(cv2.blur(non_line_mask, detail_kernel, borderType=cv2.BORDER_REPLICATE), 1e-6)
+    all_detail_density = np.asarray(
+        cv2.GaussianBlur(np.maximum(line, original_range), (0, 0), detail_sigma, borderType=cv2.BORDER_REPLICATE),
+        dtype=np.float32,
+    )
+    non_line_mask = (region & (line_sample_protect < 0.5)).astype(np.float32)
+    mask_mean = np.maximum(
+        np.asarray(
+            cv2.GaussianBlur(non_line_mask, (0, 0), detail_sigma, borderType=cv2.BORDER_REPLICATE), dtype=np.float32
+        ),
+        1e-6,
+    )
     chroma_variances: list[NDArray[np.float32]] = []
     for channel in original_channels[1:]:
-        channel_mean = cv2.blur(channel * non_line_mask, detail_kernel, borderType=cv2.BORDER_REPLICATE) / mask_mean
+        channel_mean = (
+            np.asarray(
+                cv2.GaussianBlur(channel * non_line_mask, (0, 0), detail_sigma, borderType=cv2.BORDER_REPLICATE),
+                dtype=np.float32,
+            )
+            / mask_mean
+        )
         channel_mean_sq = (
-            cv2.blur(channel * channel * non_line_mask, detail_kernel, borderType=cv2.BORDER_REPLICATE) / mask_mean
+            np.asarray(
+                cv2.GaussianBlur(
+                    channel * channel * non_line_mask, (0, 0), detail_sigma, borderType=cv2.BORDER_REPLICATE
+                ),
+                dtype=np.float32,
+            )
+            / mask_mean
         )
         chroma_variances.append(np.maximum(channel_mean_sq - channel_mean * channel_mean, 0).astype(np.float32))
     chroma_std = np.sqrt(chroma_variances[0] + chroma_variances[1])
@@ -438,12 +463,11 @@ def DeburnColors(
     detail_protect = np.maximum(non_line_edge_protect, multicolor_protect)
 
     # 内側に線のない瞳の階調や頬の赤みの縁のように、1px あたり1階調を超えて明るさが変わる意図した階調を保護する
-    ## 生成画像の色ムラと縞は 1px あたり 0.5 階調に満たない緩やかな揺れのため、勾配の急さで両者を分けられる
-    ## 線のない階調は輪郭に接する側だけ近傍が偏り、平滑化すると端の階調が輪郭の色へ引っ張られる
-    blurred_luma = cv2.GaussianBlur(original_luma, (0, 0), 1.5 * scale)
+    ## 通常のガウシアンぼかしでは主線やハイライトの強い段差が数 px 外側の平坦面へ滲み出して偽境界を作るため、バイラテラル平滑でエッジを跨がずに平坦面のノイズだけを抑える
+    smoothed_luma = cv2.bilateralFilter(original_luma, OddSize(3), 12.0, 1.5 * scale)
     gradient = np.hypot(
-        cv2.Sobel(blurred_luma, cv2.CV_32F, 1, 0, ksize=3, scale=0.125),
-        cv2.Sobel(blurred_luma, cv2.CV_32F, 0, 1, ksize=3, scale=0.125),
+        cv2.Sobel(smoothed_luma, cv2.CV_32F, 1, 0, ksize=3, scale=0.125),
+        cv2.Sobel(smoothed_luma, cv2.CV_32F, 0, 1, ksize=3, scale=0.125),
     )
     gradient_protect = Smoothstep((gradient - 0.8) / 0.8)
 
@@ -463,7 +487,9 @@ def DeburnColors(
     ## 標本の間隔を空けた探索は幅 2px の主線を飛び越えるため、明るさが同じで色味だけが近い隣の塗り (肌と金髪など) の色を拾ってにじませる
     ## 画像全体で連結した領域に分けると、離れた場所にある主線の切れ目1つで隣の塗りと同じ領域になるため、近傍ごとに間の線分を調べる
     ## 色境界の帯は 2px 程度の幅しかないため、線分の上は原寸で 2px おき、半分に縮小した広域パスでは 1px おきに調べる
-    barrier = (line_protect >= 0.5) | (original_range >= 0.5) | (chroma_continuity >= 0.5) | (gradient_protect >= 0.5)
+    barrier = (
+        (line_sample_protect >= 0.5) | (original_range >= 0.5) | (chroma_continuity >= 0.5) | (gradient_protect >= 0.5)
+    )
     barrier |= ~region
 
     # 中域パスで細かな色の揺れと短周期の縞を均し、最後に広域パスで長周期の縞を均す
@@ -481,11 +507,20 @@ def DeburnColors(
         progress_start = index / len(passes)
         progress_span = 1 / len(passes)
 
-        # 保護の重みが大きい画素ほど補正を弱め、近傍としても平均に使わない
-        protect = np.maximum.reduce(
-            [LocalRange(channels), chroma_continuity, line_protect, detail_protect, gradient_protect, cheek_protect]
+        # 近傍標本からの除外には主線とそのアンチエイリアス縁を確実に外す sample_protect を使う
+        current_range = LocalRange(channels)
+        sample_protect = np.maximum.reduce(
+            [current_range, chroma_continuity, line_sample_protect, detail_protect, gradient_protect, cheek_protect]
         )
-        sample_weight = (region_weight * np.clip(1 - protect * 0.95, 0, 1)).astype(np.float32, copy=False)
+        sample_weight = (region_weight * np.clip(1 - sample_protect * 0.95, 0, 1)).astype(np.float32, copy=False)
+
+        # 出力へ差分を戻す際の保護は、境界の芯を保ったまま外側へ滑らかにガウシアン減衰させ、平坦面との境目に偽の縁取りを作らない
+        edge_core_protect = np.maximum.reduce([current_range, chroma_continuity, line_output_core, gradient_protect])
+        edge_smooth_protect = np.asarray(
+            cv2.GaussianBlur(edge_core_protect, (0, 0), 1.2 * scale, borderType=cv2.BORDER_REPLICATE),
+            dtype=np.float32,
+        )
+        output_protect = np.maximum.reduce([edge_core_protect, edge_smooth_protect, detail_protect, cheek_protect])
 
         # 広域パスは長周期の縞だけが対象のため、半分に縮小した画像で平滑化して処理時間を約4分の1にする
         ## 縮小した画像では平滑化による変化量だけを原寸へ戻し、元の解像度の細部を保つ
@@ -528,9 +563,9 @@ def DeburnColors(
             changes = [smoothed_channel - channel for smoothed_channel, channel in zip(smoothed, channels, strict=True)]
 
         # 平滑化した値との差だけを混合率に応じて RGB へ戻し、変化量が0の画素は元の RGB をそのまま保つ
-        luma_change = changes[0] * ((1 - protect) * luma_blend * region_weight)
-        cb_change = changes[1] * ((1 - protect) * chroma_blend * region_weight)
-        cr_change = changes[2] * ((1 - protect) * chroma_blend * region_weight)
+        luma_change = changes[0] * ((1 - output_protect) * luma_blend * region_weight)
+        cb_change = changes[1] * ((1 - output_protect) * chroma_blend * region_weight)
+        cr_change = changes[2] * ((1 - output_protect) * chroma_blend * region_weight)
         current_rgb[:, :, 0] += luma_change + 1.402 * cr_change
         current_rgb[:, :, 1] += luma_change - 0.344136 * cb_change - 0.714136 * cr_change
         current_rgb[:, :, 2] += luma_change + 1.772 * cb_change
@@ -541,7 +576,7 @@ def DeburnColors(
             generator = np.random.default_rng(DITHER_SEED)
             dither = generator.random((window_height, window_width, 3), dtype=np.float32)
             dither -= generator.random((window_height, window_width, 3), dtype=np.float32)
-            is_flat = ~barrier & (protect < 0.5)
+            is_flat = ~barrier & (output_protect < 0.5)
             current_rgb += dither * (DITHER_AMPLITUDE * is_flat[:, :, None])
         np.clip(current_rgb, 0, 255, out=current_rgb)
 

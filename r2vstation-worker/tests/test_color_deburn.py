@@ -311,6 +311,29 @@ def test_keeps_multicolor_fine_details_and_highlights_protected() -> None:
     )
 
 
+def test_avoids_false_boundary_step_just_outside_dark_line_at_high_resolution() -> None:
+    # 2K 相当 (scale = 2.0) の解像度で、横縞の乗った平坦な塗りの中央に幅 3px の暗い主線を置く
+    ## 出力保護の膨張が太すぎるか勾配保護が主線から外側へ滲み出すと、主線から 3〜6px 外側に元色の帯が残り平坦面との間に偽境界の段差が生じる
+    rgb = MakeStripedFill(1882, 1882, (100, 85, 130))
+    rgb[:, 940:943] = (35, 25, 45)
+    alpha = np.zeros((1882, 1882), dtype=np.uint8)
+    alpha[820:1060, 820:1060] = 255
+    rgba = ToRGBA(rgb, alpha)
+    result = DeburnColors(rgba)
+
+    # 主線そのものは入力のまま保たれる
+    assert np.array_equal(result[840:1040, 940:943], rgba[840:1040, 940:943])
+
+    # 主線のすぐ外側 (3〜6px) でも横縞が十分に均され、外側の平坦面との間に不連続な段差 (偽境界) が生じないことを確認する
+    rows = slice(850, 1030)
+    for near_columns, far_columns in ((slice(934, 938), slice(910, 926)), (slice(946, 950), slice(958, 974))):
+        assert StripeAmplitude(result, rows, near_columns) < 0.45 * StripeAmplitude(rgba, rows, near_columns)
+        near_profile = result[rows, near_columns, :3].astype(np.float32).mean(axis=1)
+        far_profile = result[rows, far_columns, :3].astype(np.float32).mean(axis=1)
+        # 各行で主線のすぐ外側と平坦面の色差が小さく、元色の帯が残る段差がないことを確かめる
+        assert float(np.abs(near_profile - far_profile).max()) < 1.5
+
+
 def test_returns_input_when_there_is_nothing_to_correct() -> None:
     # 適用量が0の指定と、不透明な画素がない画像は入力をそのまま返す
     rgba = ToRGBA(MakeStripedFill(120, 160, (150, 160, 200)))
