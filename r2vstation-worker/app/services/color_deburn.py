@@ -412,12 +412,30 @@ def DeburnColors(
     line = Smoothstep((blackhat - 11.5) / 8.2)
     line_protect = np.clip(ndimage.maximum_filter(line, size=OddSize(2)) * 2.2, 0, 1)
 
-    # 瞳・まつ毛・髪飾り・衣装の柄のように線と色境界が密集した領域は、内側の淡いグラデーションごと補正を弱める
-    ## 線の画素だけを外しても、虹彩の内側のような低コントラストの階調は平滑化で平らになるため、周囲の線の密度で領域ごと保護する
+    # 瞳・まつ毛・髪飾り・衣装の柄のように線と色境界や多色細部が密集した領域は、内側の淡いグラデーションごと補正を弱める
+    ## 主線そのものは line_protect と barrier で保護・遮断されているため、主線だけの密度で幅の狭い単色帯 (前髪や髪先など) まで巻き込まないようにする
+    ## 主線の 3×3 膨張を除いた非主線の色境界密度と、線や色境界が密集した非主線領域の色差標準偏差の2条件で細部保護を決める
     original_range = LocalRange(original_channels)
-    detail = np.maximum(line, original_range)
-    detail_density = cv2.blur(detail, (OddSize(10), OddSize(10)), borderType=cv2.BORDER_REPLICATE)
-    detail_protect = Smoothstep((detail_density - 0.12) / 0.16)
+    line_footprint = np.clip(ndimage.maximum_filter(line, size=3) * 2.2, 0, 1)
+    non_line_detail = original_range * (1 - line_footprint)
+    detail_kernel = (OddSize(10), OddSize(10))
+    non_line_density = cv2.blur(non_line_detail, detail_kernel, borderType=cv2.BORDER_REPLICATE)
+    non_line_edge_protect = Smoothstep((non_line_density - 0.05) / 0.09)
+
+    # 非主線画素の局所的な色差標準偏差を求め、主線で細かく区切られた多色細部 (瞳・髪飾り・柄など) も保護する
+    all_detail_density = cv2.blur(np.maximum(line, original_range), detail_kernel, borderType=cv2.BORDER_REPLICATE)
+    non_line_mask = (region & (line_protect < 0.5)).astype(np.float32)
+    mask_mean = np.maximum(cv2.blur(non_line_mask, detail_kernel, borderType=cv2.BORDER_REPLICATE), 1e-6)
+    chroma_variances: list[NDArray[np.float32]] = []
+    for channel in original_channels[1:]:
+        channel_mean = cv2.blur(channel * non_line_mask, detail_kernel, borderType=cv2.BORDER_REPLICATE) / mask_mean
+        channel_mean_sq = (
+            cv2.blur(channel * channel * non_line_mask, detail_kernel, borderType=cv2.BORDER_REPLICATE) / mask_mean
+        )
+        chroma_variances.append(np.maximum(channel_mean_sq - channel_mean * channel_mean, 0).astype(np.float32))
+    chroma_std = np.sqrt(chroma_variances[0] + chroma_variances[1])
+    multicolor_protect = Smoothstep((all_detail_density - 0.16) / 0.16) * Smoothstep((chroma_std - 6.0) / 5.0)
+    detail_protect = np.maximum(non_line_edge_protect, multicolor_protect)
 
     # 内側に線のない瞳の階調や頬の赤みの縁のように、1px あたり1階調を超えて明るさが変わる意図した階調を保護する
     ## 生成画像の色ムラと縞は 1px あたり 0.5 階調に満たない緩やかな揺れのため、勾配の急さで両者を分けられる

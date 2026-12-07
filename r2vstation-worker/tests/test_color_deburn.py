@@ -255,6 +255,62 @@ def test_keeps_dark_lines_and_eye_like_details_unchanged() -> None:
     )
 
 
+def test_flattens_stripes_inside_a_narrow_line_bounded_band() -> None:
+    # 基準解像度 (短辺 941px) 相当で、幅 2px の主線に両脇を挟まれた幅 16px の細い単色帯 (髪先モデル) を作る
+    ## 周囲の主線密度だけで細部保護が上がると帯の内部が補正されず縞が残るため、中央の不透明領域で低減を確かめる
+    rgb = MakeStripedFill(941, 941, (240, 220, 210))
+    rgb[:, 462:478] = MakeStripedFill(941, 16, (80, 70, 100))
+    rgb[:, 460:462] = (30, 25, 40)
+    rgb[:, 478:480] = (30, 25, 40)
+    alpha = np.zeros((941, 941), dtype=np.uint8)
+    alpha[350:590, 380:560] = 255
+    rgba = ToRGBA(rgb, alpha)
+    result = DeburnColors(rgba)
+
+    # 細い単色帯の内部の縞が十分に低減され、主線そのものと隣の塗りへのにじみがないことを確認する
+    interior = (slice(380, 560), slice(465, 475))
+    assert StripeAmplitude(result, *interior) < 0.30 * StripeAmplitude(rgba, *interior)
+    mean_shift = np.abs(result[interior].astype(np.float32).mean(axis=(0, 1)) - rgba[interior].mean(axis=(0, 1)))
+    assert mean_shift.max() < 1
+    assert np.array_equal(result[380:560, 460:462], rgba[380:560, 460:462])
+    assert np.array_equal(result[380:560, 478:480], rgba[380:560, 478:480])
+
+
+def test_keeps_multicolor_fine_details_and_highlights_protected() -> None:
+    # 基準解像度 (短辺 941px) 相当で、狭い領域に複数色・ハイライト・暗い線が密集した瞳と多色細部モデルを作る
+    ## 虹彩内の階調は勾配保護の閾値より緩やか (約 0.5 階調/px) にし、detail_protect が効いていることを確かめる
+    rgb = MakeStripedFill(941, 941, (235, 210, 200))
+    rows, columns = np.indices((941, 941))
+    distance = np.hypot(rows - 470, columns - 470)
+    iris = distance < 22
+    rgb[iris] = np.stack(
+        [60 + (rows[iris] - 448) * 0.4, 130 + (rows[iris] - 448) * 0.5, 110 + (rows[iris] - 448) * 0.4],
+        axis=1,
+    )
+    rgb[(distance >= 22) & (distance < 25)] = (35, 25, 40)
+    pupil = np.hypot(rows - 470, (columns - 470) * 1.4) < 7
+    primary_highlight = np.hypot(rows - 462, columns - 477) < 4
+    secondary_highlight = np.hypot(rows - 480, columns - 463) < 3
+    rgb[pupil] = (25, 30, 35)
+    rgb[primary_highlight] = (255, 255, 255)
+    rgb[secondary_highlight] = (230, 255, 240)
+    alpha = np.zeros((941, 941), dtype=np.uint8)
+    alpha[350:590, 350:590] = 255
+    rgba = ToRGBA(rgb, alpha)
+    result = DeburnColors(rgba)
+
+    # 瞳孔・ハイライト・輪郭は入力のまま保たれ、虹彩全体の平均差分も小さく溶けないことを確認する
+    assert np.array_equal(result[pupil], rgba[pupil])
+    assert np.array_equal(result[primary_highlight], rgba[primary_highlight])
+    assert np.array_equal(result[secondary_highlight], rgba[secondary_highlight])
+    detail_diff = np.abs(result[distance < 25, :3].astype(np.float32) - rgba[distance < 25, :3].astype(np.float32))
+    assert detail_diff.mean() < 0.5
+    # 細部から離れた平坦な塗りの縞は従来どおり低減される
+    assert StripeAmplitude(result, slice(370, 570), slice(370, 420)) < 0.35 * StripeAmplitude(
+        rgba, slice(370, 570), slice(370, 420)
+    )
+
+
 def test_returns_input_when_there_is_nothing_to_correct() -> None:
     # 適用量が0の指定と、不透明な画素がない画像は入力をそのまま返す
     rgba = ToRGBA(MakeStripedFill(120, 160, (150, 160, 200)))
