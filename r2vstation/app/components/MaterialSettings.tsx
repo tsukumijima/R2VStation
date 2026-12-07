@@ -64,7 +64,7 @@ const ANIME_DEHALO_IMAGE_DEFAULTS: MaterialOptionValues = {
 export const MATERIAL_DEFAULTS: Record<MaterialToolId, MaterialOptionValues> = {
     'image-ben3': {},
     'image-rmbg': {},
-    'image-anime-matte': { should_decontaminate: true },
+    'image-anime-matte': { should_decontaminate: true, is_white_background: false },
     'image-color-deburn': { preset: 'standard', strength: 1 },
     'image-anime-dehalo': ANIME_DEHALO_IMAGE_DEFAULTS,
     'video-ben3': VIDEO_BACKGROUND_REMOVAL_DEFAULTS,
@@ -118,6 +118,7 @@ const MATERIAL_FIELDS: Record<MaterialToolId, Field[]> = {
     'image-ben3': [],
     'image-rmbg': [],
     'image-anime-matte': [
+        { key: 'is_white_background', label: '白背景の主線を輝度で抜く (白背景素材向け)', type: 'switch' },
         { key: 'should_decontaminate', label: '輪郭に混ざった背景色を取り除く', type: 'switch', isAdvanced: true },
     ],
     'image-color-deburn': [
@@ -522,7 +523,7 @@ function SettingField({ field, value, onChange }: { field: Field; value: string 
     }
     if (field.type === 'switch') {
         return (
-            <Switch size="sm" isSelected={value === true} onValueChange={onChange} classNames={{ label: 'text-sm text-app-light' }}>
+            <Switch size="sm" isSelected={value === true} onValueChange={onChange} className="col-span-2" classNames={{ label: 'text-sm text-app-light' }}>
                 {field.label}
             </Switch>
         );
