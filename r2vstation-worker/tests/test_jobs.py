@@ -23,9 +23,11 @@ from app.services.jobs import JobManager
         # 上限のない数値の設定でも、無限大は処理の時刻や間隔として使えない
         '{"tool": "sam3-preview", "preview_seconds": Infinity}',
         '{"tool": "sam3", "reset_seconds": Infinity}',
-        # 輪郭の色の補正は主線を保持する背景除去だけの設定で、ほかのツールでは使えない
+        # 輪郭の色の補正と白背景モードは主線を保持する背景除去だけの設定で、ほかのツールでは使えない
         '{"tool": "image-rmbg", "should_decontaminate": false}',
         '{"tool": "image-ben3", "should_decontaminate": true}',
+        '{"tool": "image-rmbg", "is_white_background": true}',
+        '{"tool": "image-ben3", "is_white_background": false}',
     ],
 )
 def test_rejects_invalid_options_with_json_error(options: str) -> None:

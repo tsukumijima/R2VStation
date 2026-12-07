@@ -42,6 +42,38 @@ BACKGROUND_COLORS = {
     'GB (Green Background)': (0, 255, 0),
     'RB (Red Background)': (255, 0, 0),
 }
+SIXTEEN_BIT_GRAYSCALE_MODES = ('I;16', 'I;16L', 'I;16B', 'I;16N')
+
+
+def NormalizeImageTo8Bit(image: Image.Image) -> Image.Image:
+    """
+    16ビットのグレースケール画像を含め、明るさの範囲と透過色 (tRNS) を保った8ビットの RGB または RGBA 画像へ変換する。
+
+    Pillow は16ビットのグレースケール PNG を `I;16` 系のモードで開き、`convert('RGB')` や `convert('RGBA')` で 256 以上の値をすべて 255 にして白飛びさせる。
+    0〜65535 の階調を 257 で割って 0〜255 へ換算し、透過色は8ビットへ丸める前の16ビットの値で照合することで、隣の階調の不透明な画素と区別する。
+
+    Args:
+        image (Image.Image): 入力画像
+
+    Returns:
+        Image.Image: 透過情報を持つ入力では RGBA、不透明な入力では RGB の8ビット画像
+    """
+
+    if image.mode in SIXTEEN_BIT_GRAYSCALE_MODES:
+        levels = np.asarray(image, dtype=np.uint16)
+        gray = np.rint(levels.astype(np.float32) / 257).astype(np.uint8)
+        # 透過色 (tRNS) は8ビットへ丸める前の16ビットの値で照合し、隣の階調の不透明な画素を透明にしない
+        transparency = image.info.get('transparency')
+        if isinstance(transparency, int):
+            rgba = np.empty((*gray.shape, 4), dtype=np.uint8)
+            rgba[:, :, :3] = gray[:, :, None]
+            rgba[:, :, 3] = np.where(levels == transparency, 0, 255).astype(np.uint8)
+            return Image.fromarray(rgba)
+        rgb = np.repeat(gray[:, :, None], 3, axis=-1)
+        return Image.fromarray(rgb)
+    if image.has_transparency_data is True:
+        return image.convert('RGBA')
+    return image.convert('RGB')
 
 
 class VideoStream(BaseModel):
@@ -124,7 +156,12 @@ class MaterialProcessor:
                 return fps
         return 30.0
 
-    def predict_anime_matte(self, image: Image.Image, should_decontaminate: bool) -> NDArray[np.uint8]:
+    def predict_anime_matte(
+        self,
+        image: Image.Image,
+        should_decontaminate: bool,
+        is_white_background: bool = False,
+    ) -> NDArray[np.uint8]:
         """
         RMBG 2.0 と BEN3 の両方で推論し、アニメの主線を保持したストレート RGBA を作る。
         透過済みの画像では、元から透明な領域と半透明の度合いを出力のアルファへ引き継ぐ。
@@ -132,6 +169,7 @@ class MaterialProcessor:
         Args:
             image (Image.Image): 入力画像
             should_decontaminate (bool): 輪郭の半透明画素に混ざった背景色を取り除くかどうか
+            is_white_background (bool): 白背景の素材として、前景コア内部を保護しつつ境界帯の白フチを輝度から透過するかどうか
 
         Returns:
             NDArray[np.uint8]: 入力と同じ解像度の H×W×4 のストレート RGBA
@@ -143,16 +181,24 @@ class MaterialProcessor:
                 f'アニメの主線を保持する背景除去は、縦横とも {ANIME_MATTE_MAXIMUM_SIDE}px 以下の画像で実行してください。'
             )
         self.used_models.extend([self.rmbg, self.ben3])
+        # 16ビットのグレースケール PNG も白飛びや透過色欠落を防いで8ビットへ正規化してから処理する
+        normalized = NormalizeImageTo8Bit(image)
         # 両モデルには透過情報を外した RGB を渡して前景の確信度だけを求め、入力のアルファはマットを組み立てた後に1回だけ掛ける
         ## モデルの出力へ先に入力のアルファを掛けると、半透明の塗り (アルファ 100 など) の確信度が主線や塗りを判定するしきい値を下回り、前景ごと透明になる
-        rgb = np.array(image.convert('RGB'))
+        rgb = np.array(normalized.convert('RGB'))
         rgb_image = Image.fromarray(rgb)
         rmbg = np.array(self.rmbg.predict_mask(rgb_image))
         ben3 = np.array(self.ben3.predict_mask(rgb_image))
-        rgba = BuildAnimeMatte(rgb, rmbg, ben3, should_decontaminate=should_decontaminate)
+        rgba = BuildAnimeMatte(
+            rgb,
+            rmbg,
+            ben3,
+            should_decontaminate=should_decontaminate,
+            is_white_background=is_white_background,
+        )
         # 透過済みの入力では、前景の確信度から求めたアルファに入力のアルファを掛け、元の透明度を引き継ぐ
-        if image.has_transparency_data:
-            source_alpha = np.array(image.convert('RGBA').getchannel('A'))
+        if normalized.has_transparency_data is True:
+            source_alpha = np.array(normalized.convert('RGBA').getchannel('A'))
             alpha = (rgba[:, :, 3].astype(np.uint32) * source_alpha + 127) // 255
             rgba[:, :, 3] = alpha.astype(np.uint8)
             # PNG の半透明画素の RGB は背景色を含まないストレート RGB のため、背景色を取り除く補正をせず入力の RGB を使う
@@ -319,12 +365,14 @@ class MaterialProcessor:
                     rgb = levels[..., 2::-1].copy()
                     if levels.shape[-1] == 4:
                         alpha = levels[..., 3]
-            elif image.has_transparency_data is True:
-                rgba = np.asarray(image.convert('RGBA'), dtype=np.uint8)
-                rgb = rgba[..., :3]
-                alpha = rgba[..., 3]
             else:
-                rgb = np.asarray(image.convert('RGB'), dtype=np.uint8)
+                normalized = NormalizeImageTo8Bit(image)
+                if normalized.has_transparency_data is True:
+                    rgba = np.asarray(normalized, dtype=np.uint8)
+                    rgb = rgba[..., :3]
+                    alpha = rgba[..., 3]
+                else:
+                    rgb = np.asarray(normalized, dtype=np.uint8)
 
         # 透過済みの入力ではアルファを使い、不透明な入力では BEN3 のアルファを適用量にする
         mask_alpha: NDArray[np.float32] | None = None
@@ -470,10 +518,12 @@ class MaterialProcessor:
         # 画像は元解像度のアルファ付き PNG で返す
         if isinstance(options, ImageOptions):
             with Image.open(source) as image:
+                # 16ビットのグレースケール PNG も白飛びや透過色欠落を防いで8ビットへ正規化してから推論する
+                normalized = NormalizeImageTo8Bit(image)
                 # 透過画像の入力では、どちらのモデルも元の透明度を掛けたアルファを返し、元から透明な領域を透明のまま残す
                 model = self.ben3 if options.tool == 'image-ben3' else self.rmbg
                 self.used_models.append(model)
-                result = self.media.apply_mask(image, model.predict_mask(image))
+                result = self.media.apply_mask(normalized, model.predict_mask(normalized))
                 output = folder / 'result.png'
                 result.save(output)
             return [output]
@@ -481,7 +531,11 @@ class MaterialProcessor:
         # アニメの主線保持では、RMBG 2.0 と BEN3 の両方のアルファと元の RGB から RGBA を組み立てる
         if isinstance(options, AnimeMatteOptions):
             with Image.open(source) as image:
-                rgba = self.predict_anime_matte(image, options.should_decontaminate)
+                rgba = self.predict_anime_matte(
+                    image,
+                    options.should_decontaminate,
+                    is_white_background=options.is_white_background,
+                )
             output = folder / 'result.png'
             Image.fromarray(rgba).save(output)
             return [output]
@@ -505,18 +559,7 @@ class MaterialProcessor:
                 if options.strength == 0 and image.format == 'PNG':
                     shutil.copyfile(source, output)
                     return [output]
-                # 16ビットのグレースケール PNG は Pillow が I;16 のモードで開き、convert('RGBA') は 256 以上の値をすべて 255 にして白飛びさせる
-                ## 0〜65535 の階調を 257 で割って 0〜255 へ換算し、明るさの範囲を保ったまま8ビットにしてから補正する
-                if image.mode in ('I;16', 'I;16L', 'I;16B', 'I;16N'):
-                    levels = np.asarray(image, dtype=np.uint16)
-                    gray = np.rint(levels.astype(np.float32) / 257).astype(np.uint8)
-                    rgba = np.array(Image.fromarray(gray).convert('RGBA'))
-                    # 透過色 (tRNS) は 8ビットへ丸める前の 16ビットの値で照合し、隣の階調の不透明な画素を透明にしない
-                    transparency = image.info.get('transparency')
-                    if isinstance(transparency, int):
-                        rgba[levels == transparency, 3] = 0
-                else:
-                    rgba = np.array(image.convert('RGBA'))
+                rgba = np.array(NormalizeImageTo8Bit(image).convert('RGBA'))
             corrected = DeburnColors(
                 rgba,
                 preset=options.preset,

@@ -71,7 +71,7 @@ FFmpeg、SAM、MatAnyone2 は子プロセスとその子孫プロセスを終了
 | `tool` | 設定と既定値 | 補助ファイル |
 | --- | --- | --- |
 | `image-ben3` / `image-rmbg` | 追加設定なし | なし |
-| `image-anime-matte` | `should_decontaminate=true` | なし |
+| `image-anime-matte` | `should_decontaminate=true`、`is_white_background=false` | なし |
 | `image-color-deburn` | `preset="standard"`、`strength=1` | なし |
 | `image-anime-dehalo` | `preset="day"`、`mask_mode="foreground"`、[撮影馴染み補正](#撮影馴染み補正) | なし |
 | `video-anime-dehalo` | `preset="day"`、`mask_mode="foreground"`、`should_keep_audio=true`、[撮影馴染み補正](#撮影馴染み補正) | なし |
@@ -99,6 +99,8 @@ MatAnyone2 の `warmup_frames` は1〜30、収縮と膨張のカーネルサイ�
 
 `image-anime-matte` はアニメ調の画像向けで、RMBG 2.0 と BEN3 の両方で推論し、細い主線や毛先を残しながら髪の輪の内側のような背景も透明にします。  
 `should_decontaminate` を `false` にすると、輪郭の半透明画素の色を補正せず元の色のまま返します。  
+`is_white_background` を `true` にすると、白背景の素材向けにキャラクター内部の白い服や白目を不透明のまま保護しつつ、境界帯の白フチを輝度から透過して細い主線と毛先を保ちます。
+
 背景を除去済みの透過画像を入力した場合、元から透明な部分は透明のまま、半透明の部分は元の透明度を引き継ぎ、元より不透明にはなりません。  
 縦横どちらかが 32766px を超える画像は処理できません。
 

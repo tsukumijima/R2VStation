@@ -15,7 +15,7 @@ from numpy.typing import NDArray
 from PIL import Image
 
 from app.app import app
-from app.services.anime_matte import RefineAnimeMatteFrame
+from app.services.anime_matte import BuildAnimeMatte, RefineAnimeMatteFrame
 from app.services.jobs import JobManager
 
 
@@ -207,3 +207,95 @@ def test_refined_outline_color_changes_gradually_with_fill_alpha() -> None:
     assert np.abs(np.diff(composited, axis=0)).max() <= 8
     # 塗りが不透明なフレームでは、主線は元の RGB のまま残る
     assert np.allclose(outline_rgb[-1], rgb[outline].astype(np.float32).mean(axis=0), atol=1)
+
+
+def test_white_background_mode_removes_white_fringe_while_preserving_outline_and_inner_white() -> None:
+    # 純白背景の中央に、内部の白いハイライト・肌色の塗り・暗い茶灰色の主線・外側の AA 混色を描いた合成画像を作る
+    size = 240
+    rows, columns = np.indices((size, size))
+    distance = np.hypot(rows - size / 2, columns - size / 2)
+    inner_white = distance <= 18
+    fill = distance <= 60
+    outline = (distance > 60) & (distance <= 62)
+    aa_ring = (distance > 62) & (distance <= 63)
+    white_fringe = (distance > 63.5) & (distance <= 65.5)
+
+    rgb = np.full((size, size, 3), 255, dtype=np.uint8)
+    rgb[fill] = (222, 170, 150)
+    rgb[inner_white] = (255, 255, 255)
+    rgb[outline] = (42, 30, 46)
+    rgb[aa_ring] = (148, 142, 150)
+
+    # 背景除去モデルが主線の外側 3〜4px の白背景を誤って拾ったマスクを作る
+    ben3 = np.where(distance <= 65.5, 220, 0).astype(np.uint8)
+    ben3[fill | outline] = 255
+    rmbg = np.where(distance <= 65.5, 235, 0).astype(np.uint8)
+    rmbg[fill | outline] = 255
+
+    standard = BuildAnimeMatte(rgb, rmbg, ben3, should_decontaminate=True, is_white_background=False)
+    white_bg = BuildAnimeMatte(rgb, rmbg, ben3, should_decontaminate=True, is_white_background=True)
+
+    # 通常モードでは白背景のはみ出しがフリンジとして残るが、白背景モードでは完全に消える
+    assert standard[white_fringe, 3].mean() > 150
+    assert np.all(white_bg[white_fringe, 3] == 0)
+    # 暗い主線は高い不透明度で保持され、AA 混色帯は白背景逆算で白っぽさが抜ける
+    assert white_bg[outline, 3].mean() >= 240
+    assert float(white_bg[aa_ring, :3].mean()) < float(rgb[aa_ring].mean()) - 40
+    # キャラ内部の白いハイライトは不透明 (255) のまま保護される
+    assert np.all(white_bg[inner_white, 3] == 255)
+
+
+@pytest.mark.parametrize('tool', ['image-ben3', 'image-rmbg', 'image-anime-matte'])
+def test_background_removal_tools_preserve_16bit_grayscale_range_and_transparency(
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+) -> None:
+    # 16ビットのグレースケール PNG で、透過色 (tRNS=32768) と隣の階調の中間灰色 (32769 → 8ビット換算 128) を並べる
+    gray = np.full((120, 160), 32768, dtype=np.uint16)
+    gray[20:100, 30:130] = 32769
+    source = io.BytesIO()
+    Image.fromarray(gray).save(source, format='PNG', transparency=32768)
+
+    def PredictForeground(image: Image.Image) -> Image.Image:
+        """
+        入力画像の中央領域を前景とし、透過情報があれば元のアルファを掛ける代わりのモデル。
+
+        Args:
+            image (Image.Image): 8ビットへ正規化済みの入力画像
+
+        Returns:
+            Image.Image: L モードのアルファマスク
+        """
+
+        # 正規化後の入力は白飛びせず、前景の中間灰色が 128 前後で届く
+        rgb = np.asarray(image.convert('RGB'))
+        assert 126 <= int(rgb[60, 80, 0]) <= 130
+        mask = np.full((image.height, image.width), 255, dtype=np.uint16)
+        if image.has_transparency_data is True:
+            mask = (mask * np.asarray(image.convert('RGBA').getchannel('A')) + 127) // 255
+        return Image.fromarray(mask.astype(np.uint8))
+
+    with TestClient(app) as client:
+        manager = cast(JobManager, app.state.jobs)
+        monkeypatch.setattr(manager.rmbg, 'predict_mask', PredictForeground)
+        monkeypatch.setattr(manager.ben3, 'predict_mask', PredictForeground)
+        created = client.post(
+            '/api/jobs',
+            files={'file': ('gray16.png', source.getvalue(), 'image/png')},
+            data={'options': json.dumps({'tool': tool})},
+        )
+        assert created.status_code == 202, created.text
+        job = created.json()
+        deadline = time.monotonic() + 60
+        while job['status'] in ('queued', 'running') and time.monotonic() < deadline:
+            time.sleep(0.1)
+            job = client.get(f'/api/jobs/{job["id"]}').json()
+        assert job['status'] == 'succeeded', job
+        response = client.get(f'/api/jobs/{job["id"]}/files/result.png')
+
+    result = np.asarray(Image.open(io.BytesIO(response.content)).convert('RGBA'))
+    # 透過色 (32768) は透明のまま残り、前景 (32769) は白飛びせず中間灰色 (128 前後) と不透明を保つ
+    assert np.all(result[gray == 32768, 3] == 0)
+    interior = result[35:85, 45:115]
+    assert np.all(interior[:, :, 3] == 255)
+    assert np.all(np.abs(interior[:, :, :3].astype(np.int16) - 128) <= 1)

@@ -27,6 +27,7 @@ def BuildAnimeMatte(
     ben3: NDArray[np.uint8],
     *,
     should_decontaminate: bool = True,
+    is_white_background: bool = False,
 ) -> NDArray[np.uint8]:
     """
     原寸の RGB と2種類のアルファを使い、主線と塗りを保護したストレート RGBA を構成する。
@@ -37,6 +38,7 @@ def BuildAnimeMatte(
         rmbg (NDArray[np.uint8]): H×W の RMBG 2.0 のアルファ
         ben3 (NDArray[np.uint8]): H×W の BEN3 のアルファ
         should_decontaminate (bool): 境界の混色画素から背景色を取り除くかどうか (False では元の RGB をそのまま使う)
+        is_white_background (bool): 白背景の素材として、前景コア内部を保護しつつ境界帯の白フチを輝度から透過するかどうか
 
     Returns:
         NDArray[np.uint8]: 入力と同じ解像度の H×W×4 のストレート RGBA
@@ -405,11 +407,76 @@ def BuildAnimeMatte(
             clear_pockets[rows[similar_border], columns[similar_border]] = True
         alpha[clear_pockets] = 0
 
+    # 白背景・輝度透過モードでは、キャラ内部を保護したまま境界帯の白フチを輝度で消し、細い主線と毛先を保持する
+    white_background_rgb: NDArray[np.float32] | None = None
+    if is_white_background is True:
+        bg_pixels = agreed_background | ((rmbg <= 12) & (ben3 <= 12))
+        if bg_pixels.any():
+            estimated_white_rgb = np.clip(
+                np.percentile(rgb[bg_pixels].astype(np.float32), 20, axis=0),
+                235.0,
+                255.0,
+            ).astype(np.float32)
+        else:
+            estimated_white_rgb = np.array([252.0, 252.0, 252.0], dtype=np.float32)
+        white_background_rgb = estimated_white_rgb
+        white_level = float(
+            0.2126 * estimated_white_rgb[0] + 0.7152 * estimated_white_rgb[1] + 0.0722 * estimated_white_rgb[2]
+        )
+        # 圧縮ノイズやわずかなオフホワイトのフリンジを確実に 0 へ落とすため、白レベルへ小さな余白を取る
+        effective_white = max(230.0, white_level - 2.0)
+        dark_level = 55.0
+        rgb_float = rgb.astype(np.float32)
+        luminance = 0.2126 * rgb_float[:, :, 0] + 0.7152 * rgb_float[:, :, 1] + 0.0722 * rgb_float[:, :, 2]
+        min_channel = np.minimum(np.minimum(rgb_float[:, :, 0], rgb_float[:, :, 1]), rgb_float[:, :, 2])
+        # 有彩色の明るい髪や服が輝度だけで透けすぎないよう、輝度と RGB 最小値の小さい方から白との距離を測る
+        effective_level = np.minimum(luminance, min_channel)
+        luma_alpha = np.rint(
+            np.clip((effective_white - effective_level) / (effective_white - dark_level), 0.0, 1.0) * 255.0
+        ).astype(np.uint8)
+
+        # キャラ内部の白い服・白目・ハイライトは不透明のまま保護し、背景と連結する境界帯だけを輝度透過の対象にする
+        background_seed = agreed_background | (alpha <= 12)
+        distance_from_background = _DistanceFrom(background_seed)
+        edge_width = max(4.0, 5.0 * scale)
+        # 背景から十分に内側の前景コアは主線の有無にかかわらず保護し、外縁の白フチはモデルが高確信度で拾っていても対象にする
+        protected_interior = (body_core | agreed_foreground) & (distance_from_background > edge_width)
+        edge_band = (~protected_interior) & (
+            ((alpha > 0) & (alpha < 250)) | ((alpha > 0) & (distance_from_background <= edge_width))
+        )
+        # 暗い主線を隔壁にして、背景側から主線を越えずに到達できる白フチと混色帯だけを選ぶ
+        fringe_candidates = edge_band & (luma_alpha < 240)
+        connected_fringe = _ConnectedTo(fringe_candidates | background_seed, background_seed) & fringe_candidates
+        alpha[connected_fringe] = luma_alpha[connected_fringe]
+
+        # 境界帯および背景側へ飛び出した細い主線・毛先は、輝度アルファで濃さを引き上げて保持する
+        outer_ink_zone = (
+            (~protected_interior)
+            & (~background_line)
+            & (edge_band | ((body_distance <= 8 * scale) & ((rmbg >= 24) | (ben3 >= 24))))
+        )
+        # 既存の前景へ連結する暗い主線・毛先だけを救済し、背景の孤立ノイズを拾わない
+        foreground_anchor = protected_interior | (alpha >= 128)
+        outer_ink_candidates = outer_ink_zone & (luma_alpha >= 32)
+        connected_outer_ink = (
+            _ConnectedTo(outer_ink_candidates | foreground_anchor, foreground_anchor) & outer_ink_candidates
+        )
+        alpha[connected_outer_ink] = np.maximum(alpha[connected_outer_ink], luma_alpha[connected_outer_ink])
+        ink |= connected_outer_ink & (luma_alpha >= 160)
+
     # ストレート RGB は輪郭の混色画素だけを補正し、暗い線芯と不透明な塗りは元 RGB を保持する
     output = rgba[window]
     if should_decontaminate is True:
         line = strand | thin_strand
-        output[:] = _ComposeStraightRGBA(rgb, alpha, line, line & (rmbg >= 60), ink, scale)
+        output[:] = _ComposeStraightRGBA(
+            rgb,
+            alpha,
+            line,
+            line & (rmbg >= 60),
+            ink,
+            scale,
+            fixed_background_rgb=white_background_rgb,
+        )
     else:
         output[:, :, :3] = rgb
         output[:, :, 3] = alpha
@@ -674,6 +741,8 @@ def _ComposeStraightRGBA(
     line_reference: NDArray[np.bool_],
     ink: NDArray[np.bool_],
     scale: float,
+    *,
+    fixed_background_rgb: NDArray[np.float32] | None = None,
 ) -> NDArray[np.uint8]:
     """
     境界の混色画素から近傍の背景色を取り除き、ストレート RGBA を組み立てる。
@@ -686,6 +755,7 @@ def _ComposeStraightRGBA(
         line_reference (NDArray[np.bool_]): 細い線の色の基準に使う画素
         ink (NDArray[np.bool_]): 元の RGB を保持する主線の画素
         scale (float): 基準解像度に対する入力の拡大率
+        fixed_background_rgb (NDArray[np.float32] | None): 既知の単色背景色 (指定時は近傍背景の代わりに逆算へ使う)
 
     Returns:
         NDArray[np.uint8]: H×W×4 のストレート RGBA
@@ -697,17 +767,20 @@ def _ComposeStraightRGBA(
     output[:, :, 3] = alpha
     background = _SeedBoundary(alpha <= 5)
     mixed = (alpha > 0) & (alpha < 250)
-    if mixed.any() and background.any():
-        _, labels = cv2.distanceTransformWithLabels(
-            (~background).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
-        )
-        labels = np.asarray(labels, dtype=np.int32)
-        palette = np.empty((int(labels.max()) + 1, 3), dtype=np.uint8)
-        palette[labels[background]] = rgb[background]
+    if mixed.any() and (fixed_background_rgb is not None or background.any()):
         coordinates = mixed.nonzero()
         amount = alpha[coordinates].astype(np.float32)[:, None] / 255
         observed = rgb[coordinates].astype(np.float32)
-        local_background = palette[labels[coordinates]].astype(np.float32)
+        if fixed_background_rgb is not None:
+            local_background = np.broadcast_to(fixed_background_rgb, observed.shape)
+        else:
+            _, labels = cv2.distanceTransformWithLabels(
+                (~background).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
+            )
+            labels = np.asarray(labels, dtype=np.int32)
+            palette = np.empty((int(labels.max()) + 1, 3), dtype=np.uint8)
+            palette[labels[background]] = rgb[background]
+            local_background = palette[labels[coordinates]].astype(np.float32)
         # 混色画素の前景色を F = (C - (1-α)B) / α で求める
         ## 低アルファで近傍背景の小さな色差が増幅しないよう分母を制限する
         corrected = observed + (1 - amount) * (observed - local_background) / np.maximum(amount, 0.18)

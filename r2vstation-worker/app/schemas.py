@@ -52,6 +52,10 @@ class AnimeMatteOptions(BaseModel):
         bool,
         Field(description='輪郭の半透明画素に混ざった背景色を取り除くか'),
     ] = True
+    is_white_background: Annotated[
+        bool,
+        Field(description='白背景の素材として、前景コア内部を保護しつつ境界帯の白フチを輝度から透過するか'),
+    ] = False
 
 
 class ColorDeburnOptions(BaseModel):
