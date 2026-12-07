@@ -4,29 +4,40 @@ import { useSignal } from '@preact/signals-react';
 
 
 /** 素材ツールで選べる処理 (マスクの確認は SAM 3.1 の中の操作として扱う) */
-export type MaterialToolId = 'image-rmbg' | 'video-rmbg' | 'matanyone2' | 'sam3';
+export type MaterialToolId = 'image-ben3' | 'image-rmbg' | 'image-anime-matte' | 'image-color-deburn' | 'video-ben3' | 'video-rmbg' | 'matanyone2' | 'sam3';
 
 /** 設定の値 (Worker の処理設定のキーと値) */
 export type MaterialOptionValues = Record<string, string | number | boolean>;
 
 /** 処理の説明 (入力の種類ごとに選べるものを出す) */
-export const MATERIAL_TOOLS: { id: MaterialToolId; label: string; kind: 'image' | 'video'; runLabel: string; description: string }[] = [
-    { id: 'image-rmbg', label: '背景除去', kind: 'image', runLabel: '背景を除去', description: 'キャラクターだけを残して、背景を透明にします。' },
-    { id: 'video-rmbg', label: '背景除去', kind: 'video', runLabel: '背景を除去', description: 'フレームごとに背景を除去し、ちらつきを抑えます。' },
-    { id: 'matanyone2', label: 'MatAnyone2', kind: 'video', runLabel: 'マットを作る', description: '髪の毛のような細かい輪郭まで追いかけて切り抜きます。' },
-    { id: 'sam3', label: 'SAM 3.1', kind: 'video', runLabel: '切り抜く', description: '説明文 (英語) で指定した対象を追いかけて切り抜きます。' },
+export const MATERIAL_TOOLS: { id: MaterialToolId; label: string; kind: 'image' | 'video'; icon: string; runLabel: string; description: string }[] = [
+    { id: 'image-ben3', label: 'BEN3', kind: 'image', icon: 'solar:scissors-square-linear', runLabel: '背景を除去', description: '前景を切り抜いて、透過 PNG を作ります。' },
+    { id: 'image-rmbg', label: 'RMBG 2.0', kind: 'image', icon: 'solar:scissors-square-linear', runLabel: '背景を除去', description: '前景を切り抜いて、透過 PNG を作ります。' },
+    { id: 'image-anime-matte', label: 'アニメ', kind: 'image', icon: 'solar:pen-linear', runLabel: '背景を除去', description: 'アニメ調の画像で、細い主線や毛先を残しつつ、髪の輪の内側のような背景も抜いて透過 PNG を作ります。' },
+    { id: 'image-color-deburn', label: '色ムラ', kind: 'image', icon: 'solar:paint-roller-linear', runLabel: '色ムラを除去', description: '生成画像の塗りに出る色ムラや縞模様を均します。主線・瞳・頬の赤みと透明度はそのまま残します。' },
+    { id: 'video-ben3', label: 'BEN3', kind: 'video', icon: 'solar:scissors-square-linear', runLabel: '背景を除去', description: 'フレームごとに背景を除去し、ちらつきを抑えます。' },
+    { id: 'video-rmbg', label: 'RMBG 2.0', kind: 'video', icon: 'solar:scissors-square-linear', runLabel: '背景を除去', description: 'フレームごとに背景を除去し、ちらつきを抑えます。' },
+    { id: 'matanyone2', label: 'MatAnyone2', kind: 'video', icon: 'solar:layers-linear', runLabel: 'マットを作る', description: '髪の毛のような細かい輪郭まで追いかけて切り抜きます。' },
+    { id: 'sam3', label: 'SAM 3.1', kind: 'video', icon: 'solar:magic-stick-3-linear', runLabel: '切り抜く', description: '説明文 (英語) で指定した対象を追いかけて切り抜きます。' },
 ];
+
+const VIDEO_BACKGROUND_REMOVAL_DEFAULTS: MaterialOptionValues = {
+    output_format: 'Transparent WebP', mp4_background: 'GB (Green Background)',
+    temporal_stability: 0.32, edge_stability: 0.42, small_object_stability: 0.55, small_object_max_area: 1800,
+};
 
 /** 処理ごとの既定値 (Worker の README の「処理設定」の表と同じ) */
 export const MATERIAL_DEFAULTS: Record<MaterialToolId, MaterialOptionValues> = {
+    'image-ben3': {},
     'image-rmbg': {},
-    'video-rmbg': {
-        output_format: 'Transparent WebP', mp4_background: 'GB (Green Background)',
-        temporal_stability: 0.32, edge_stability: 0.42, small_object_stability: 0.55, small_object_max_area: 1800,
-    },
+    'image-anime-matte': { should_decontaminate: true },
+    'image-color-deburn': { preset: 'standard', strength: 1 },
+    'video-ben3': VIDEO_BACKGROUND_REMOVAL_DEFAULTS,
+    'video-rmbg': VIDEO_BACKGROUND_REMOVAL_DEFAULTS,
     'matanyone2': {
         output_format: 'Transparent WebP', mp4_background: 'GB (Green Background)',
         initial_mask_mode: 'Auto', warmup_frames: 10, erode_kernel: 8, dilate_kernel: 8, max_size: 720,
+        use_anime_line_refinement: false,
     },
     'sam3': {
         prompt: 'person', output_format: 'H.264 MP4', mp4_background: 'BB (Blue Background)',
@@ -57,18 +68,36 @@ const BACKGROUND_FIELD: SelectField = {
     ],
 };
 
+/** フレームごとの背景除去で共通の出力・マスク安定化設定 */
+const VIDEO_BACKGROUND_REMOVAL_FIELDS: Field[] = [
+    OUTPUT_FORMAT_FIELD, BACKGROUND_FIELD,
+    { key: 'temporal_stability', label: '時間方向の安定化', type: 'number', min: 0, max: 0.9, step: 0.01, isAdvanced: true, description: '大きいほど前後のフレームでマスクが揺れにくくなります' },
+    { key: 'edge_stability', label: '輪郭の安定化', type: 'number', min: 0, max: 0.9, step: 0.01, isAdvanced: true },
+    { key: 'small_object_stability', label: '小さな物体の安定化', type: 'number', min: 0, max: 0.9, step: 0.01, isAdvanced: true },
+    { key: 'small_object_max_area', label: '小さな物体とみなす面積 (px)', type: 'number', min: 0, max: 20000, step: 100, isAdvanced: true },
+];
+
 /** 処理ごとの設定の項目。詳細な設定は折りたたんで出す */
 const MATERIAL_FIELDS: Record<MaterialToolId, Field[]> = {
+    'image-ben3': [],
     'image-rmbg': [],
-    'video-rmbg': [
-        OUTPUT_FORMAT_FIELD, BACKGROUND_FIELD,
-        { key: 'temporal_stability', label: '時間方向の安定化', type: 'number', min: 0, max: 0.9, step: 0.01, isAdvanced: true, description: '大きいほど前後のフレームでマスクが揺れにくくなります' },
-        { key: 'edge_stability', label: '輪郭の安定化', type: 'number', min: 0, max: 0.9, step: 0.01, isAdvanced: true },
-        { key: 'small_object_stability', label: '小さな物体の安定化', type: 'number', min: 0, max: 0.9, step: 0.01, isAdvanced: true },
-        { key: 'small_object_max_area', label: '小さな物体とみなす面積 (px)', type: 'number', min: 0, max: 20000, step: 100, isAdvanced: true },
+    'image-anime-matte': [
+        { key: 'should_decontaminate', label: '輪郭に混ざった背景色を取り除く', type: 'switch', isAdvanced: true },
     ],
+    'image-color-deburn': [
+        {
+            key: 'preset', label: '補正の強さ', type: 'select', options: [
+                { value: 'standard', label: '標準' },
+                { value: 'gentle', label: '弱め (陰影を残す)' },
+            ],
+        },
+        { key: 'strength', label: '適用量 (0 で補正しない)', type: 'number', min: 0, max: 1, step: 0.05, isAdvanced: true },
+    ],
+    'video-ben3': VIDEO_BACKGROUND_REMOVAL_FIELDS,
+    'video-rmbg': VIDEO_BACKGROUND_REMOVAL_FIELDS,
     'matanyone2': [
         OUTPUT_FORMAT_FIELD, BACKGROUND_FIELD,
+        { key: 'use_anime_line_refinement', label: 'アニメの主線と髪の隙間を保つ', type: 'switch' },
         {
             key: 'initial_mask_mode', label: '初期マスクの読み方', type: 'select', isAdvanced: true, options: [
                 { value: 'Auto', label: '自動' },

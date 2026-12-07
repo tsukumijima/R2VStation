@@ -10,7 +10,7 @@ import styles from './MaterialQuickModal.module.scss';
 
 /** クイック加工で選べる処理の種類と、選択肢に出す説明 */
 const QUICK_TOOLS: { key: 'frame-only' | 'rmbg-image' | 'sam3-video'; icon: string; label: string; description: string }[] = [
-    { key: 'rmbg-image', icon: 'solar:scissors-square-linear', label: '背景除去 (透過)', description: 'RMBG 2.0 でフレーム切り出し＋透過 PNG' },
+    { key: 'rmbg-image', icon: 'solar:scissors-square-linear', label: '背景除去 (透過)', description: 'フレームを切り出し、BEN3 で透過 PNG を作る' },
     { key: 'frame-only', icon: 'material-symbols:photo-camera', label: '原寸フレームのみ切り出し', description: '現在時刻の PNG をそのまま保存' },
     { key: 'sam3-video', icon: 'solar:videocamera-record-linear', label: '動画ごと対象切り抜き', description: 'SAM 3.1 で動画マスクを作成' },
 ];

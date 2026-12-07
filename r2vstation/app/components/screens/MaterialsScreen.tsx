@@ -47,8 +47,12 @@ const TREE_HEIGHT_KEY = 'materials-tree-h';
 
 /** ジョブの処理の表示名 (マスクの確認を含む) */
 const JOB_TOOL_LABELS: Record<MaterialJob['options']['tool'], string> = {
-    'image-rmbg': '画像の背景除去',
-    'video-rmbg': '動画の背景除去',
+    'image-ben3': '画像の背景除去 (BEN3)',
+    'image-rmbg': '画像の背景除去 (RMBG 2.0)',
+    'image-anime-matte': '画像の背景除去 (アニメ)',
+    'image-color-deburn': '画像の色ムラ除去',
+    'video-ben3': '動画の背景除去 (BEN3)',
+    'video-rmbg': '動画の背景除去 (RMBG 2.0)',
     'matanyone2': 'MatAnyone2',
     'sam3': 'SAM 3.1 の切り抜き',
     'sam3-preview': 'SAM 3.1 のマスクの確認',
@@ -94,7 +98,7 @@ export function MaterialsScreen() {
     // 直前に保存した素材ツールの結果 (参照欄に足せるように、結果の横に出す)
     const lastSavedPath = useSignal<string | null>(null);
     const selectedJobId = useSignal<string | null>(null);
-    const toolByKind = useSignal<{ image: MaterialToolId; video: MaterialToolId }>({ image: 'image-rmbg', video: 'video-rmbg' });
+    const toolByKind = useSignal<{ image: MaterialToolId; video: MaterialToolId }>({ image: 'image-ben3', video: 'video-rmbg' });
     const optionValues = useSignal<Record<MaterialToolId, MaterialOptionValues>>(structuredClone(MATERIAL_DEFAULTS));
     const previewSeconds = useSignal(0);
     const initialCutoutPath = useSignal('');
@@ -302,7 +306,7 @@ export function MaterialsScreen() {
         if (tool === null || toolInfo === null) {
             return;
         }
-        void execute(tool === 'image-rmbg' ? { tool } : { tool, ...values }, JOB_TOOL_LABELS[tool]);
+        void execute({ tool, ...values }, JOB_TOOL_LABELS[tool]);
     };
 
     /**
@@ -836,26 +840,22 @@ export function MaterialsScreen() {
 
             {selected !== null && toolInfo !== null && (
                 <section className={styles['material-controls__section']}>
-                    {/* 動画はツールを選べる。画像は背景除去だけ */}
-                    {selected.kind === 'video' ? (
-                        <ButtonGroup size="sm" variant="flat" className="w-full">
-                            {MATERIAL_TOOLS.filter(item => item.kind === 'video').map(item => (
-                                <Button
-                                    key={item.id}
-                                    className="flex-1"
-                                    color={item.id === tool ? 'primary' : 'default'}
-                                    aria-pressed={item.id === tool}
-                                    onPress={() => {
-                                        toolByKind.value = { ...toolByKind.value, video: item.id };
-                                    }}
-                                >
-                                    {item.label}
-                                </Button>
-                            ))}
-                        </ButtonGroup>
-                    ) : (
-                        <p className="font-bold">{toolInfo.label}</p>
-                    )}
+                    <ButtonGroup size="sm" variant="flat" className="w-full" aria-label="素材の加工方法">
+                        {MATERIAL_TOOLS.filter(item => item.kind === selected.kind).map(item => (
+                            <Button
+                                key={item.id}
+                                className="min-w-0 flex-auto gap-1 px-1"
+                                color={item.id === tool ? 'primary' : 'default'}
+                                aria-pressed={item.id === tool}
+                                startContent={<Icon icon={item.icon} width="14" />}
+                                onPress={() => {
+                                    toolByKind.value = { ...toolByKind.value, [selected.kind]: item.id };
+                                }}
+                            >
+                                {item.label}
+                            </Button>
+                        ))}
+                    </ButtonGroup>
                     <p className={styles['material-controls__description']}>{toolInfo.description}</p>
 
                     {/* SAM 3.1 は対象を英語で書き、実行前に1フレームのマスクで確かめられる */}

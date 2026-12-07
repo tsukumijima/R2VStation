@@ -1430,10 +1430,10 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                         const rmbgResult = await materialOperation.run({
                             intent: 'executeMaterial',
                             path: imagePath,
-                            options: { tool: 'image-rmbg' },
+                            options: { tool: 'image-ben3' },
                         });
                         if (isSucceeded(rmbgResult) === false) return false;
-                        void showSnackbar('success', '背景除去 (RMBG 2.0) の処理を開始しました。素材ツールで結果を確認して保存できます。', {
+                        void showSnackbar('success', 'BEN3 で背景除去を開始しました。素材ツールで結果を確認して保存できます。', {
                             timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
                             action: { label: '素材ツールで開く', icon: 'solar:magic-stick-3-linear', onPress: () => navigate(`${projectPath}/materials?path=${encodeURIComponent(imagePath)}`) },
                         });
