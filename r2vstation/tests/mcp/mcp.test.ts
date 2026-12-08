@@ -210,7 +210,7 @@ describe('カット単位の検品と AI の評価の記録', () => {
         const before = (await f.operations.readSession(f.project.id, f.session.id)).session.takes[0];
 
         const review = { ...f.ids, takeID: f.takeID, contentFingerprint: target.contentFingerprint, cutSignature: target.cutSignature, qcCriteriaVersion: 1 };
-        await call(codex, 'review_take', { ...review, reviewer: 'sol', model: 'gpt-6.2-sol', cuts: [{ cutId: 'cut-0', gate: 'pass' }, { cutId: 'cut-24', gate: 'fatal', violations: [{ criterion: 'Extra fingers', frames: [30], note: '' }] }] });
+        await call(codex, 'review_take', { ...review, reviewer: 'sol', model: 'gpt-6.2-sol', takeMemo: 'Cut 2 has extra fingers', cuts: [{ cutId: 'cut-0', gate: 'pass' }, { cutId: 'cut-24', gate: 'fatal', violations: [{ criterion: 'Extra fingers', frames: [30], note: '' }] }] });
         await call(codex, 'review_take', { ...review, reviewer: 'opus', model: 'claude-opus-5-5', cuts: [{ cutId: 'cut-0', rating: 4, memo: 'Strong layout' }, { cutId: 'cut-24', rating: 4 }] });
         const { json: recorded } = await call(neonClient, 'review_take', { ...review, reviewer: 'neon', model: 'gemini-4-neon', audio: 3, cuts: [{ cutId: 'cut-0', rating: 2 }, { cutId: 'cut-24', rating: 4 }] });
         // Opus と Neon の採点が2段階割れたカットは割れを示し、Sol の致命的な違反があるカットは星2を上限にする
@@ -226,16 +226,28 @@ describe('カット単位の検品と AI の評価の記録', () => {
         expect(after.isUnviewed).toBe(true);
         expect(after.cuts!.map((cut) => [cut.rating, cut.memo])).toEqual([[3, ''], [null, 'Hand breaks at the start']]);
 
-        // 一覧の既定では AI レビュアーのメモを省き、テイクを指定するとメモと違反の根拠を返す
+        // 一覧の既定では AI レビュアーのメモ・総評 (agentMemo) を省き、テイクを指定するとメモ・総評と違反の根拠を返す
         ({ json: session } = await call(codex, 'get_session', f.ids));
         const listed = session.takes.items[0];
         expect(listed).toMatchObject({ cutsStatus: 'ready', contentFingerprint: target.contentFingerprint, cutSignature: target.cutSignature, agentRatings: { video: 2, audio: 3 } });
+        expect(listed).not.toHaveProperty('agentMemo');
         expect(listed.cuts[0].agentReviews.find((entry: { reviewer: string }) => entry.reviewer === 'opus')).not.toHaveProperty('memo');
+        expect(listed.cuts[1].agentReviews.find((entry: { reviewer: string }) => entry.reviewer === 'sol')).not.toHaveProperty('violations');
         // 検品に使ったルーブリックの版は凍結し、以後の変更は新しい版にする
         expect(session.qcCriteria.isFrozen).toBe(true);
         const { json: detailed } = await call(codex, 'get_session', { ...f.ids, takeID: f.takeID });
+        expect(detailed.takes.items[0].agentMemo).toBe('[Sol] Cut 2 has extra fingers');
         expect(detailed.takes.items[0].cuts[0].agentReviews.find((entry: { reviewer: string }) => entry.reviewer === 'opus')).toMatchObject({ memo: 'Strong layout' });
         expect(detailed.takes.items[0].cuts[1].agentReviews.find((entry: { reviewer: string }) => entry.reviewer === 'sol')).toMatchObject({ gate: 'fatal', violations: [{ criterion: 'Extra fingers', frames: [30] }] });
+        // takeID 指定でも includeReviewDetails: false なら総評・メモ・違反の根拠を伏せる
+        const { json: hiddenDetails } = await call(codex, 'get_session', { ...f.ids, takeID: f.takeID, includeReviewDetails: false });
+        expect(hiddenDetails.takes.items[0]).not.toHaveProperty('agentMemo');
+        expect(hiddenDetails.takes.items[0].cuts[0].agentReviews.find((entry: { reviewer: string }) => entry.reviewer === 'opus')).not.toHaveProperty('memo');
+        expect(hiddenDetails.takes.items[0].cuts[1].agentReviews.find((entry: { reviewer: string }) => entry.reviewer === 'sol')).not.toHaveProperty('violations');
+        // limit: 0 でテイク評価に触れずにルーブリックと下書きだけ読める
+        const { json: criteriaOnly } = await call(codex, 'get_session', { ...f.ids, limit: 0 });
+        expect(criteriaOnly.qcCriteria).toMatchObject({ version: 1, mustHavePositive: ['Character A walks'] });
+        expect(criteriaOnly.takes).toEqual({ total: 1, returned: 0, nextOffset: 0, items: [] });
 
         // 人間がメモ付きで星を下げたカットは、較正事例としてダメ出しの分類で返す
         await f.operations.rateCuts(f.project.id, f.session.id, [{ takeId: f.takeID, cutId: 'cut-24' }], 1);

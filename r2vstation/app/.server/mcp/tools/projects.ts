@@ -49,8 +49,8 @@ function takeView(take: SessionView['takes'][number], options: { includeReviewDe
         engine: take.engine, runwaySource: take.runwaySource, draftOf: take.draftOf,
         // 人間の評価とメモ。isLegacyRating は人間と AI が同じ欄へ書き込んでいた改修前の評価で、人間の教師データにしない
         ratings: take.ratings, isVideoRatingManual: take.isVideoRatingManual, isLegacyRating: take.isLegacyRating, memo: take.memo,
-        // AI の合議評価とメモ (人間の評価とは別に記録する)
-        agentRatings: take.agentRatings, agentMemo: take.agentMemo, qcCriteriaVersion: take.qcCriteriaVersion,
+        // AI の合議評価とメモ (人間の評価とは別に記録する。総評の agentMemo は includeReviewDetails が有効なときだけ返す)
+        agentRatings: take.agentRatings, ...(options.includeReviewDetails ? { agentMemo: take.agentMemo } : {}), qcCriteriaVersion: take.qcCriteriaVersion,
         // review_take に渡すファイルの指紋とカット境界
         contentFingerprint: take.file?.identity.fingerprint,
         ...(isVideo && take.status === 'completed' ? { cutsStatus: isCutsReady ? 'ready' : 'pending' } : {}),
@@ -123,14 +123,14 @@ export function registerProjectTools({ server, operations }: McpToolContext): vo
     });
 
     server.registerTool('get_session', {
-        description: '下書き・検品の期待要件・テイクの評価とカット・review_take の照合値を返します。',
+        description: '下書き・検品の期待要件・テイクの評価とカット・review_take の照合値を返します。limit: 0 でテイクを省けます。',
         inputSchema: {
             ...sessionInput, takeID: uuidString.optional(), status: z.string().optional().describe('completed など'), isRejected: z.boolean().optional(),
             order: z.enum(['oldest', 'newest']).optional(), version: integerInput.min(1).optional(),
             includeReviewDetails: z.boolean().optional().describe('AI のメモと根拠'),
             includeVersionDetails: z.boolean().optional().describe('版の一覧'),
             includePromptAst: z.boolean().optional(),
-            ...pageInput,
+            ...pageInput, limit: integerInput.min(0).max(50).optional(),
         },
         annotations: readOnly,
     }, async ({ projectID, sessionID, takeID, status: statusInput, isRejected, order, version, includeReviewDetails, includeVersionDetails, includePromptAst, offset, limit }) => {
