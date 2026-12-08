@@ -1,7 +1,6 @@
 import { mergeBlockParagraphs } from '~/utils/blockOverrides';
 import { computeGenerationDurationSeconds } from '~/utils/dateTime';
 import { basename, isSameIdentity } from '~/utils/PromptDoc';
-import { stableStringify } from '~/utils/stableStringify';
 import { isRetrievalFailure, isSubmissionUnknown, supportsManualReceipt } from '~/utils/takeStatus';
 
 import type {
@@ -12,7 +11,6 @@ import type {
     EngineOption,
     ModelCapability,
     MonthlyBudget,
-    PromptBlockItem,
     QcCriteriaItem,
     ReferenceItem,
     ReferenceKind,
@@ -35,7 +33,6 @@ export type SessionDetailView = SessionLoaderData['session'];
 export type TakeView = SessionDetailView['takes'][number];
 export type DraftReference = SessionDetailView['draft']['references'][number];
 export type ReferenceView = ProjectLoaderData['references'][number];
-type BlockView = ProjectLoaderData['blocks'][number];
 export type GenerationData = SessionLoaderData['generation'];
 type CapabilityEntry = GenerationData['capabilities'][number];
 type ReferenceAvailability = SessionDetailView['referenceAvailability'][number];
@@ -211,16 +208,6 @@ export function toCatalogItem(reference: ReferenceView): ReferenceItem {
         durationSec: reference.duration ?? null,
         description: reference.description,
     };
-}
-
-/**
- * 定型文ブロックを部品の形にする
- *
- * @param block loader のブロック
- * @returns 部品の形
- */
-export function toBlockItem(block: BlockView): PromptBlockItem {
-    return { blockId: block.id, name: block.name, content: block.content as PromptBlockItem['content'], usedSessionCount: block.usageCount };
 }
 
 /**
@@ -523,7 +510,7 @@ function readBlockSnapshots(version: SessionDetailView['versions'][number]): Map
  * @param currentBlocks いまの定型文ブロック
  * @returns 戻す下書きと、普通の文に戻したブロックの名前と、写しがあったか
  */
-export function restoreVersionComposition(version: SessionDetailView['versions'][number], currentBlocks: readonly BlockView[]) {
+export function restoreVersionComposition(version: SessionDetailView['versions'][number]) {
     const composition = structuredClone(version.composition);
     const snapshots = readBlockSnapshots(version);
     const inlinedNames: string[] = [];
@@ -534,13 +521,11 @@ export function restoreVersionComposition(version: SessionDetailView['versions']
     const segments: typeof composition.prompt.segments = [];
     for (const segment of composition.prompt.segments) {
         const snapshot = segment.type === 'block' ? snapshots.get(segment.blockId) : undefined;
-        const current = segment.type === 'block' ? currentBlocks.find(block => block.id === segment.blockId) : undefined;
-        // 写しがないブロックと、いまも当時と同じ中身のブロックはそのまま残す
-        if (segment.type !== 'block' || snapshot === undefined || (current !== undefined && stableStringify(current.content) === stableStringify(snapshot.content))) {
+        if (segment.type !== 'block' || snapshot === undefined) {
             segments.push(segment);
             continue;
         }
-        inlinedNames.push(snapshot.name !== '' ? snapshot.name : current?.name ?? '定型文ブロック');
+        inlinedNames.push(snapshot.name !== '' ? snapshot.name : '定型文ブロック');
         // ブロックの参照 (身元) は、版の参照欄の refId に付け替える。版の参照欄にないものはファイル名の文字にする
         // このプロンプトだけ書き換えた段落は、当時の中身に重ねてから普通の文にする
         const paragraphs = mergeBlockParagraphs(snapshot.content.paragraphs, segment.overrides).map(paragraph => paragraph.map((inline) => {

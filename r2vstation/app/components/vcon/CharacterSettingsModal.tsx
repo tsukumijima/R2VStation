@@ -14,6 +14,8 @@ const COLOR_PRESETS = ['#e2b857', '#63a4ff', '#f086a0', '#6fd09d', '#b88cff', '#
 interface CharacterSettingsModalProps {
     isOpen: boolean;
     characters: ResolvedCharacterConfig[];
+    /** 開いたときに最初に選択するキャラクター名 (空文字なら新規追加フォームで開く) */
+    initialCharacterName?: string;
     /** 作品ごとの上書き保存を許可するか (ライブラリ画面では false にして正本のみ更新する) */
     allowProjectScope?: boolean;
     onClose: () => void;
@@ -28,6 +30,7 @@ interface CharacterSettingsModalProps {
 export function CharacterSettingsModal({
     isOpen,
     characters,
+    initialCharacterName,
     allowProjectScope = true,
     onClose,
     onSaveCharacter,
@@ -57,7 +60,17 @@ export function CharacterSettingsModal({
 
     useEffect(() => {
         if (isOpen === false) return;
-        const target = characters.find((c) => c.name === selectedName.peek()) ?? characters[0];
+        if (initialCharacterName === '') {
+            selectedName.value = '';
+            draftName.value = `Character ${characters.length + 1}`;
+            draftHeight.value = 158;
+            draftHeadRatio.value = 6.5;
+            draftColor.value = COLOR_PRESETS[characters.length % COLOR_PRESETS.length];
+            draftDesc.value = '';
+            return;
+        }
+        const preferredName = initialCharacterName ?? selectedName.peek();
+        const target = characters.find((c) => c.name === preferredName) ?? characters[0];
         if (target) {
             selectedName.value = target.name;
             draftName.value = target.name;
@@ -73,7 +86,7 @@ export function CharacterSettingsModal({
             draftColor.value = '#e2b857';
             draftDesc.value = '';
         }
-    }, [isOpen, characters, selectedName, draftName, draftHeight, draftHeadRatio, draftColor, draftDesc]);
+    }, [isOpen, initialCharacterName, characters, selectedName, draftName, draftHeight, draftHeadRatio, draftColor, draftDesc]);
 
     return (
         <AppModal

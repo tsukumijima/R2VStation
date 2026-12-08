@@ -17,7 +17,6 @@ import { ReferencePickerModal } from '~/components/ReferencePickerModal';
 import {
     findCapabilityEntry,
     toApprovalItem,
-    toBlockItem,
     toCatalogItem,
     toCostEstimate,
     restoreVersionComposition,
@@ -53,7 +52,7 @@ import { createUUID } from '~/utils/uuid';
 import styles from './SessionScreen.module.scss';
 
 import type { ReactNode } from 'react';
-import type { BlockInline, CutRatingValue, EngineSettings, PromptDoc, QcCriteriaInput, RatingAxis, RatingValue, ReferenceItem, SessionKind, TakeItem } from '~/components/GenerateViewModels';
+import type { CutRatingValue, EngineSettings, PromptDoc, QcCriteriaInput, RatingAxis, RatingValue, ReferenceItem, SessionKind, TakeItem } from '~/components/GenerateViewModels';
 import type { PromptEditorHandle } from '~/components/PromptEditor';
 import type { PromptVersionEntry } from '~/components/PromptVersionDiffModal';
 import type { DraftReference, GenerationData, GenerationEstimate, ReferenceView, SessionDetailView, TakeView } from '~/components/screens/viewModels';
@@ -364,7 +363,6 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     const editingSessionPath = `/projects/${project.id}/sessions/${session.id}`;
     const draftOperation = useOperation(editingSessionPath);
     const takeOperation = useOperation(editingSessionPath);
-    const blockOperation = useOperation(editingSessionPath);
     const approveGeneration = useGenerationApproval();
     const finalizeEstimateOperation = useOperation(editingSessionPath);
     const referenceOperation = useOperation(editingSessionPath);
@@ -716,10 +714,6 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
         });
     };
 
-    // ***** プロンプト *****
-
-    const blocks = data.blocks.map(toBlockItem);
-
     // ***** テイク *****
 
     const takes = sessionTakes
@@ -796,7 +790,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     };
 
     const limitProblems = getReferenceLimitProblems(references, model.referenceLimits);
-    const promptText = expandPromptDoc(draft.value.prompt as PromptDoc, references, blocks);
+    const promptText = expandPromptDoc(draft.value.prompt as PromptDoc, references, []);
     const isOverPromptLimit = model.promptMaxChars !== null && promptText.length > model.promptMaxChars;
     // 見積もりは保存済みの下書きで loader が作るので、手元の変更が保存されて読み直されるまでは「計算中」にする
     const isDraftSaved = stableStringify(draft.value) === stableStringify(session.draft);
@@ -1002,7 +996,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
             return;
         }
         const previous = draft.value;
-        const restored = restoreVersionComposition(version, data.blocks);
+        const restored = restoreVersionComposition(version);
         // 復元元の版に参照記録がない場合 (Runway 履歴から復元した版など) は現在の参照欄を消さずに保護する
         const keptCurrentReferences = restored.composition.references.length === 0 && previous.references.length > 0;
         const nextDraft: Composition = keptCurrentReferences === true
@@ -1164,9 +1158,9 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     // 履歴・差分比較モーダルが開いているときだけ全版の展開済みテキストと設定一覧を構築する
     const versionDiffEntries: PromptVersionEntry[] = isVersionDiffOpen.value === true
         ? restorableVersions.map((ver) => {
-            const restored = restoreVersionComposition(ver, data.blocks);
+            const restored = restoreVersionComposition(ver);
             const verRefs = restored.composition.references.map(ref => toReferenceItem(ref, data.references, session.referenceAvailability));
-            const expandedText = expandPromptDoc(restored.composition.prompt as PromptDoc, verRefs, blocks);
+            const expandedText = expandPromptDoc(restored.composition.prompt as PromptDoc, verRefs, []);
             return toPromptVersionEntry(ver.version, ver.createdAt, restored.composition, expandedText);
         })
         : [];
@@ -1207,7 +1201,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
             return false;
         }
         const targetRefs = target.references.map(ref => toReferenceItem(ref, data.references, session.referenceAvailability));
-        const targetPromptText = expandPromptDoc(target.prompt as PromptDoc, targetRefs, blocks);
+        const targetPromptText = expandPromptDoc(target.prompt as PromptDoc, targetRefs, []);
         return targetPromptText === promptText;
     };
 
@@ -1218,7 +1212,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
      * @returns 復元しても変化がなければ true
      */
     const isVersionMatchingDraft = (version: SessionDetailView['versions'][number]): boolean => {
-        const restored = restoreVersionComposition(version, data.blocks).composition;
+        const restored = restoreVersionComposition(version).composition;
         const keptCurrentReferences = restored.references.length === 0 && draft.value.references.length > 0;
         const candidate: Composition = keptCurrentReferences === true
             ? { ...restored, references: draft.value.references }
@@ -1334,7 +1328,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                                 ...restorableVersions.map((ver) => {
                                     const takeRange = formatVersionTakeRange(ver.version);
                                     const verRefs = ver.composition.references.map(ref => toReferenceItem(ref, data.references, session.referenceAvailability));
-                                    const expandedText = expandPromptDoc(ver.composition.prompt as PromptDoc, verRefs, blocks);
+                                    const expandedText = expandPromptDoc(ver.composition.prompt as PromptDoc, verRefs, []);
                                     const previewText = summarizePromptBody(expandedText);
                                     const refCount = ver.composition.references.length;
                                     const isSameAsDraft = matchingVersionNumbers.has(ver.version);
@@ -1397,22 +1391,9 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                 value={draft.value.prompt as PromptDoc}
                 onChange={prompt => updateDraft({ ...draft.value, prompt: prompt as Composition['prompt'] }, PROMPT_SAVE_DEBOUNCE_MS)}
                 references={references}
-                blocks={blocks}
                 maxChars={model.promptMaxChars}
                 editorHandleRef={editorHandleRef}
                 footerActions={restoreTrigger}
-                onCreateBlock={async (block) => {
-                    const result = await blockOperation.run<{ id: string }>({ intent: 'createBlock', name: block.name, content: block.content }, sessionPath);
-                    if (isSucceeded(result) === false) {
-                        return null;
-                    }
-                    void showSnackbar('success', `定型文ブロック「${block.name}」を作りました。ほかのセッションでも使えます。`);
-                    return result.result.id;
-                }}
-                onUpdateBlock={async (blockId, block: { name: string; content: { paragraphs: BlockInline[][] } }) => {
-                    const result = await blockOperation.run({ intent: 'editBlock', blockID: blockId, name: block.name, content: block.content }, sessionPath);
-                    isSucceeded(result);
-                }}
                 onNotify={(level, text) => void showSnackbar(level, text)}
                 onPreviewReference={(refId) => {
                     previewRefId.value = refId;
