@@ -113,6 +113,11 @@ export class RunwayBrowser {
                     if (step === 'poll' && (error instanceof errors.TimeoutError || /page\.(goto|reload): net::ERR_/.test(message))) {
                         throw new TransientPollError(`Runway の完了状況を取得できませんでした。通信の回復を待って再試行します。${message}${saved ? ` スクリーンショット: ${saved}` : ''}`, { cause: error });
                     }
+                    // Runway の再描画や仮想スクロールで操作中の要素が DOM から外れた場合も、次の確認で行を探し直す
+                    // Playwright は scrollIntoViewIfNeeded などで要素を掴み直さずにこのエラーを投げる
+                    if (step === 'poll' && /Element is not attached to the DOM/.test(message)) {
+                        throw new TransientPollError(`Runway の画面が描き直されている間に完了状況を確認しようとしました。同じ結果を再確認します。${message}${saved ? ` スクリーンショット: ${saved}` : ''}`, { cause: error });
+                    }
                     if (step === 'download') throw new TransientPollError(`Runway から取得できませんでした。${message}`, { cause: error });
                     throw new RunwayError(step, `Runway の${stepNames[step] ?? step}で失敗しました。${message}`, saved, isUnknown, error);
                 }

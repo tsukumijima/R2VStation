@@ -195,8 +195,8 @@ describe('Runway の自動操作', () => {
         expect(JSON.parse(await readFile(cachePath, 'utf8')).assets[0].assetID).toBe(assetID);
     });
 
-    // 完了確認中の時間切れは再試行し、DOM の不一致や受付不明のエラーも区別する
-    it('完了確認中の時間切れと通信断は再試行にし、DOM の不一致と受付不明は区別する', async () => {
+    // 完了確認中の時間切れ・通信断・再描画による要素の消失は再試行し、DOM の不一致や受付不明のエラーも区別する
+    it('完了確認中の時間切れ・通信断・要素の消失は再試行にし、DOM の不一致と受付不明は区別する', async () => {
         const f = await createFixture('transient-poll');
         const headless = new HeadlessBrowser(f.data);
         headlessInternals(headless).context = {};
@@ -206,7 +206,10 @@ describe('Runway の自動操作', () => {
         };
         const polling = runwayInternals(new RunwayBrowser(f.config, f.data, headless));
         const signal = () => new AbortController().signal;
-        for (const error of [new Error('page.goto: net::ERR_INTERNET_DISCONNECTED'), new errors.TimeoutError('page.goto: Timeout 30000ms exceeded.')]) {
+        for (const error of [
+            new Error('page.goto: net::ERR_INTERNET_DISCONNECTED'), new errors.TimeoutError('page.goto: Timeout 30000ms exceeded.'),
+            new Error('locator.scrollIntoViewIfNeeded: Element is not attached to the DOM'),
+        ]) {
             await expect(polling.operate(signal(), async (_page, setStep) => { setStep('poll'); throw error; })).rejects.toBeInstanceOf(TransientPollError);
         }
         await expect(polling.operate(signal(), async (_page, setStep) => { setStep('poll'); throw new Error('Unexpected result DOM'); })).rejects.toBeInstanceOf(RunwayError);
