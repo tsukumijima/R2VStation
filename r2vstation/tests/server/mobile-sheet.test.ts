@@ -134,24 +134,43 @@ describe('ボトムシートのドラッグ', () => {
 
     it('確認操作の実行中はつまみを動かしても閉じない', async () => {
         const page = await openIsolatedPage(browser, { width: 360, height: 844 });
+        let releaseSave!: () => void;
+        const saveGate = new Promise<void>((resolve) => { releaseSave = resolve; });
         try {
             await gotoApp(page, `${server.base}/library`);
-            // 実行中の表示を保つため、削除の POST はサーバーへ渡さずページを閉じるまで保留する
-            await page.route('**/library.data*', (route) => {
+            // 保存リクエストを保留し、ドラッグの前後で同じシートの挙動を比べる
+            await page.route('**/library.data*', async (route) => {
                 if (route.request().method() !== 'POST') return route.fallback();
+                await saveGate;
+                await route.continue();
             });
             await page.getByRole('button', { name: 'キャラ追加' }).click();
             const dialog = page.getByRole('dialog');
-            await dialog.getByRole('button', { name: /保存/ }).click();
-            await expect.poll(() => dialog.getAttribute('data-sheet-draggable')).toBeNull();
+            await dialog.locator('input[type="text"]').fill('Sample Character');
+            const save = dialog.locator('footer').getByRole('button').last();
+            const isLibraryPost = (request: { method(): string; url(): string }) => request.method() === 'POST' && new URL(request.url()).pathname === '/library.data';
+            await Promise.all([page.waitForRequest(isLibraryPost), save.click()]);
+
             const cdp = await enableTouch(page);
             const originalY = (await dialog.boundingBox())!.y;
-            const drag = await touch(cdp, dialog.locator(':scope > [aria-hidden="true"]').first());
+            const handle = dialog.locator(':scope > [aria-hidden="true"]').first();
+            const drag = await touch(cdp, handle);
             await drag.move(65, 0.16);
+            expect((await dialog.boundingBox())?.y).toBeCloseTo(originalY, 0);
             await drag.end(0.32);
             expect((await dialog.boundingBox())?.y).toBeCloseTo(originalY, 0);
-            expect(await dialog.getByRole('button', { name: 'Close' }).isVisible()).toBe(true);
+
+            // 保存が済むと、同じ距離をドラッグして閉じられるようになる
+            const response = page.waitForResponse((result) => isLibraryPost(result.request()));
+            releaseSave();
+            expect((await response).ok()).toBe(true);
+            await expect.poll(() => dialog.locator('footer').getByRole('button').first().isEnabled()).toBe(true);
+            const afterSave = await touch(cdp, handle);
+            await afterSave.move(65, 0.16);
+            await afterSave.end(0.32);
+            await dialog.waitFor({ state: 'hidden' });
         } finally {
+            releaseSave();
             await page.close();
         }
     });
