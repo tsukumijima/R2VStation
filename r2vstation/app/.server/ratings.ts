@@ -1,27 +1,9 @@
+import { computeOverallVideoRating } from '~/utils/overallVideoRating';
+
 import type { AgentCutReviewEntry, CutRating, Ratings, Session, Take, UndoEntry } from '~/.server/schema';
 
 /** 評価済みのカット評価 (1〜4) */
 type RatedCut = Exclude<CutRating, null>;
-
-/** カット評価の並びから、テイク全体の映像評価 (5段階) を決定論的に算出する。
- * 平均を取ると1カットだけ突出して良いテイクが埋もれるため、良いカットの数で段階を決める。
- * 人間の全体評価には人間のカット評価だけを、AI の全体評価には AI の合議評価だけを渡す。
- * @param ratings テイク内の全カットの評価 (未評価は null)
- * @returns 全体の映像評価 (全カット未評価なら null)
- */
-export function computeOverallVideoRating(ratings: readonly CutRating[]): Ratings['video'] {
-    const rated = ratings.filter((rating): rating is RatedCut => rating !== null);
-    // 評価済みのカットが1つもなければ全体も未評価にする
-    if (rated.length === 0) return null;
-    const fourCount = rated.filter((rating) => rating === 4).length;
-    const threeCount = rated.filter((rating) => rating === 3).length;
-    // 1カットだけのテイクは、そのカットが本命なら全体でも最高評価にする
-    if (fourCount >= 2 || fourCount >= 1 && threeCount >= 2 || ratings.length === 1 && ratings[0] === 4) return 5;
-    // 本命のカットが1つでもあれば、ほかのカットが不可でも星4を下回らない
-    if (fourCount >= 1) return 4;
-    if (threeCount >= 1) return 3;
-    return Math.max(...rated) === 2 ? 2 : 1;
-}
 
 /** カット内の AI レビュアー記録から、合議の計算に使う最新の検品基準版に属する記録だけを抽出する。
  * 基準版が記録された採点がある場合は最大の版番号のものだけを揃え、異なる基準で付けた点数が混ざるのを防ぐ。

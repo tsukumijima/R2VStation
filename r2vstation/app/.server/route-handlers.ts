@@ -1,14 +1,14 @@
 import { z } from 'zod';
 
 import { defaultAutoPolicy } from '~/.server/auto-policy';
-import { autoPolicySchema, blockContentSchema, characterPatchSchema, compositionSchema, ratingChangeSchema, vconSchema } from '~/.server/schema';
+import { autoPolicySchema, blockContentSchema, characterPatchSchema, compositionSchema, cutRatingSchema, ratingChangeSchema, vconSchema } from '~/.server/schema';
 import { uiStateChangeSchema, uploadDestinationSchema } from '~/.server/ui-state';
 import { workerOptionsSchema } from '~/.server/worker';
 import { backgroundServicesContext } from '~/context';
 import { isSubmissionUnknown } from '~/utils/takeStatus';
 
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
-import type { SessionView } from '~/.server/operations';
+import type { qcCriteriaInputSchema, SessionView } from '~/.server/operations';
 
 /** loader・action の失敗を画面から読める応答へ変える。
  * @param operation リクエストの処理
@@ -132,10 +132,14 @@ export async function sessionLoader(args: LoaderFunctionArgs) {
     const { operations } = args.context.get(backgroundServicesContext);
     let estimate: Awaited<ReturnType<typeof operations.estimateGeneration>> | undefined;
     let estimateError: string | undefined;
+    // 参照の検索は既定で尺を取得しないので、尺の上限の警告に使う、このセッションで選んでいる参照の尺だけを補う
+    const availablePaths = new Map(session.referenceAvailability.map((entry) => [entry.refId, entry.path]));
+    const selectedPaths = new Set(session.draft.references.map((reference) => availablePaths.get(reference.refId) ?? reference.path));
     // 編集途中の不完全な参照は画面全体の読み込みを止めず、生成欄へ理由を返す
-    const [uiState, monthlyUsage] = await Promise.all([
+    const [uiState, monthlyUsage, references] = await Promise.all([
         operations.saveUIState({ lastProjectID: data.project.id, lastSessionID: session.id }),
         operations.monthlyUsage(),
+        operations.withReferenceDurations(data.references, selectedPaths),
         (async () => {
             // 画面に出すだけの見積もりなので、参照の索引は変更通知が来るまで使い回す
             try { estimate = await operations.estimateGeneration(data.project.id, session.id, undefined, undefined, session, { shouldReuseReferenceIndex: true }); }
@@ -143,7 +147,7 @@ export async function sessionLoader(args: LoaderFunctionArgs) {
         })(),
     ]);
     // 一覧の行には軽い形を渡し、開いているセッションだけを session で全項目返す
-    return { ...data, sessions: data.sessions.map(toSessionListEntry), uiState, session, take, generation: { capabilities: operations.generationCapabilities(session.kind), estimate, estimateError, monthlyUsage, autoPolicy: operations.autoPolicyStatus(session) } };
+    return { ...data, sessions: data.sessions.map(toSessionListEntry), references, uiState, session, take, generation: { capabilities: operations.generationCapabilities(session.kind), estimate, estimateError, monthlyUsage, autoPolicy: operations.autoPolicyStatus(session) } };
 }
 export type SessionLoaderData = Awaited<ReturnType<typeof sessionLoader>>;
 
@@ -217,6 +221,9 @@ export async function approvalsLoader({ context }: LoaderFunctionArgs) {
     };
 }
 export type ApprovalsLoaderData = Awaited<ReturnType<typeof approvalsLoader>>;
+
+/** 画面が指すテイクの1カット (操作層の rateCuts と同じ takeId・cutId の組) */
+const cutTargetSchema = z.object({ takeId: z.string().uuid(), cutId: z.string().min(1) });
 
 /** action の入力を検証し、共有する操作関数へ渡す。
  * JSON の intent か、アップロード用 FormData の intent を受け取る。
@@ -319,6 +326,23 @@ export async function operationsAction({ context, params, request }: ActionFunct
                 result = await operations.saveTakeMemo(projectID, sessionID, z.string().uuid().parse(body.takeID), z.string().parse(body.memo), field, { markViewed: field === 'memo' });
                 message = 'テイクの感想を保存しました。';
                 break;
+            }
+            case 'rateCuts': {
+                const rating = cutRatingSchema.parse(body.rating);
+                result = await operations.rateCuts(projectID, sessionID, z.array(cutTargetSchema).min(1).parse(body.targets), rating, { markViewed: true });
+                message = rating === null ? 'カットの評価を外しました。' : 'カットの評価を変更しました。';
+                break;
+            }
+            case 'saveCutMemo': {
+                const target = cutTargetSchema.parse(body.target);
+                result = await operations.saveCutMemo(projectID, sessionID, target.takeId, target.cutId, z.string().parse(body.memo), { markViewed: true }); message = 'カットのメモを保存しました。'; break;
+            }
+            case 'saveSessionQcCriteria':
+                // 入力の検証は操作層が同じスキーマで行う (操作層のモジュールを値として import すると、画面の依存の走査がサーバー専用の依存まで辿るため)
+                result = await operations.saveSessionQcCriteria(projectID, sessionID, body.criteria as z.input<typeof qcCriteriaInputSchema>); message = '事前検品要件を保存しました。'; break;
+            case 'exportCuts': {
+                const exported = await operations.exportCuts(projectID, sessionID, z.array(cutTargetSchema).min(1).parse(body.targets), { force: z.boolean().default(false).parse(body.force) });
+                result = exported; message = `${exported.exports.length} カットを 05_Export/Cuts に書き出しました。`; break;
             }
             case 'setRejected':
                 result = await operations.setRejected(projectID, sessionID, z.array(z.string().uuid()).parse(body.takeIDs), z.boolean().parse(body.isRejected), { markViewed: true }); message = body.isRejected ? 'テイクを不採用にしました。' : 'テイクを採用に戻しました。'; break;

@@ -9,6 +9,7 @@ import { defaultAutoPolicy, evaluateAutoPolicy } from '~/.server/auto-policy';
 import { generationBudgetEntry, readBudgetLedger, recordBudgetEntries } from '~/.server/budget';
 import { listProjects, listSessions, projectFolders, projectSubfolders, type ProjectEntry, type SessionEntry } from '~/.server/catalog';
 import { applyConfigInPlace, listPendingRestartFields, readRawConfig, resolveConfigPaths, saveConfigPatch, workerURLSchema, type Config } from '~/.server/config';
+import { exportTakeCut, type CutExportResult } from '~/.server/cuts/export';
 import { capabilities, engineCapabilities, isImageEngine } from '~/.server/engines/capabilities';
 import { estimateCost, readExchangeRate } from '~/.server/engines/pricing';
 import { countPromptCharacters, expandPrompt, parsePromptText } from '~/.server/engines/prompt';
@@ -1274,6 +1275,23 @@ export class Operations {
         return { ...result, operationId };
     }
 
+    /** カットを作品の 05_Export/Cuts/ へ単体の MP4 として書き出す。
+     * ffmpeg の負荷を抑え、同じ書き出し先の連番の採番が競合しないよう、カットは1件ずつ書き出す。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param targets 書き出すカット (テイク ID とカット ID の組)
+     * @param options force は既存の書き出しを作り直すか
+     * @returns カットごとの書き出したファイルと方式 (既存の書き出しを返したかを含む)
+     */
+    async exportCuts(projectID: string, sessionID: string, targets: { takeId: string; cutId: string }[], options?: { force?: boolean }): Promise<{ exports: (CutExportResult & { takeId: string; cutId: string })[] }> {
+        const validTargets = z.array(z.object({ takeId: z.string().uuid(), cutId: z.string().min(1) })).min(1).parse(targets);
+        const exports: (CutExportResult & { takeId: string; cutId: string })[] = [];
+        for (const target of validTargets) {
+            exports.push({ ...target, ...await exportTakeCut(this, { projectID, sessionID, takeID: target.takeId, cutId: target.cutId, force: options?.force }) });
+        }
+        return { exports };
+    }
+
     /** 人間のカットのメモを保存する。
      * @param projectID 作品 ID
      * @param sessionID セッション ID
@@ -1853,6 +1871,24 @@ export class Operations {
             return matched.filter((item): item is ReferenceView => item !== null);
         }));
         return rootResults.flat();
+    }
+
+    /** 参照の検索結果のうち、指定したパスの動画と音声にだけ尺を添える。
+     * searchReferences は素材が多いと重いため既定で尺を取得しないので、画面が尺を必要とする参照 (セッションで選んでいる参照など) だけをここで補う。
+     * @param references searchReferences の結果
+     * @param paths 尺を添える参照の作品ルートからのパス
+     * @returns 尺を添えた検索結果 (指定外の参照はそのまま)
+     */
+    async withReferenceDurations(references: ReferenceView[], paths: ReadonlySet<string>): Promise<ReferenceView[]> {
+        const durationCacheDirectory = path.join(this.dataDirectory, 'cache/durations');
+        return mapConcurrent(references, fileConcurrency, async (reference) => {
+            // 画像と、既に尺のある参照・指定外の参照は ffprobe を呼ばない
+            if (reference.kind === 'image' || reference.duration !== undefined || !paths.has(reference.path)) return reference;
+            const filePath = await resolveInside(this.config.projectsRoot, reference.path);
+            // 壊れた動画が1本あっても画面全体は返し、その参照に尺を取得できなかった理由を添える
+            try { return { ...reference, duration: await this.media.read(filePath, () => referenceDuration(filePath, durationCacheDirectory)) }; }
+            catch (error) { return { ...reference, durationError: error instanceof Error ? error.message : String(error) }; }
+        });
     }
 
     /** 定型文ブロックの正本だけを読む。使用数を数えないので、展開や名前の解決に使う。

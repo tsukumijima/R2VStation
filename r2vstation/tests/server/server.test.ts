@@ -160,8 +160,10 @@ describe('開発サーバーの loader・action と素材ツール', () => {
         expect(take.file.name).toBe('source.mp4');
     });
 
-    it('感想欄と評価を4種類の画面幅で表示し、映像5と4を本命で区別する', async () => {
+    it('感想欄と評価を4種類の画面幅で表示し、本命カットの絞り込みはカットの★4と★3を区別する', async () => {
         await client.action(route, { intent: 'rateTakes', takeIDs: [takeID], ratings: { video: 5, audio: null } });
+        // 本命カットの絞り込みはカットの評価で判定するので、カット解析が済むのを待つ
+        const cutID = await waitFor('cuts of the manual take', async () => (await sessionJSON()).takes.find((entry: { id: string }) => entry.id === takeID).cuts?.[0]?.id as string | undefined, { diagnostics: () => server.tail() });
         const browser = await launchBrowser();
         try {
             for (const [width, height] of [[1680, 750], [1200, 750], [390, 844], [360, 780]]) {
@@ -177,12 +179,16 @@ describe('開発サーバーの loader・action と素材ツール', () => {
                     const agent = card.getByRole('textbox', { name: 'エージェントの感想', exact: true });
                     expect(await human.inputValue()).toBe('Keep this note');
                     expect(await agent.inputValue()).toBe('Agent note');
+                    // 感想欄は1行から内容に合わせて伸び、中ではスクロールしない (1行の感想は1行の高さで出す)
                     for (const field of [human, agent]) {
                         expect(await field.evaluate((element) => {
                             const style = getComputedStyle(element);
                             const verticalPadding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-                            return Math.round((element.clientHeight - verticalPadding) / parseFloat(style.lineHeight));
-                        })).toBe(3);
+                            return {
+                                lines: Math.round((element.clientHeight - verticalPadding) / parseFloat(style.lineHeight)),
+                                isScrollable: element.scrollHeight > element.clientHeight,
+                            };
+                        })).toEqual({ lines: 1, isScrollable: false });
                         const bounds = await field.boundingBox();
                         expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
                     }
@@ -191,11 +197,16 @@ describe('開発サーバーの loader・action と素材ツール', () => {
                         await page.screenshot({ path: path.join(screenshotDirectory, `take-${width}.png`) });
                     }
                     if (width === 1680) {
+                        // 全体評価を★5に固定していても、本命 (★4) のカットがなければ本命カットの絞り込みには出さない
                         await page.getByRole('radio', { name: /^本命/ }).click();
-                        expect(await human.isVisible()).toBe(true);
-                        await videoRating.getByRole('button', { name: /^映像: とても良い/ }).click();
                         await human.waitFor({ state: 'hidden' });
-                        await client.action(route, { intent: 'rateTakes', takeIDs: [takeID], ratings: { video: 5 } });
+                        await client.action(route, { intent: 'rateCuts', targets: [{ takeId: takeID, cutId: cutID }], rating: 4 });
+                        await human.waitFor();
+                        // カットを★3 (構成点はクリア) にすると、本命カットではなくなる
+                        await card.getByRole('button', { name: 'C1: 構成点はクリア', exact: true }).first().click();
+                        await human.waitFor({ state: 'hidden' });
+                        await page.getByRole('radio', { name: /^すべて/ }).click();
+                        await client.action(route, { intent: 'rateCuts', targets: [{ takeId: takeID, cutId: cutID }], rating: null });
                     }
                 } finally {
                     await page.close();
@@ -223,20 +234,27 @@ describe('開発サーバーの loader・action と素材ツール', () => {
         }
     });
 
-    it('参照の動画と音声の長さを読み、指紋のキャッシュを使い回し、差し替えた動画は読み直す', async () => {
+    it('セッションで選んだ参照の動画と音声だけ長さを読み、指紋のキャッシュを使い回し、差し替えた動画は読み直す', async () => {
         const refPath = path.join(projectsRoot, project.path, '02_Reference/Other/reference.mp4');
         await ffmpeg('-f', 'lavfi', '-i', 'color=s=320x180:d=3', '-c:v', 'libx264', '-threads', '1', refPath);
         await createTestAudio(path.join(projectsRoot, project.path, '02_Reference/Other/reference.wav'), 2);
-        const references = (await client.loader<ProjectLoaderData>(projectRoute)).references;
-        const videoReference = references.find((entry) => entry.kind === 'video')!;
+        // 作品の素材の検索は、素材が多いと重いため尺を読まない
+        const catalog = (await client.loader<ProjectLoaderData>(projectRoute)).references;
+        const videoPath = catalog.find((entry) => entry.name === 'reference.mp4')!.path;
+        const audioPath = catalog.find((entry) => entry.name === 'reference.wav')!.path;
+        expect(catalog.find((entry) => entry.path === videoPath)?.duration).toBeUndefined();
+        // セッションで選んだ参照は、尺の上限の警告に使うので尺を返す
+        await client.action(route, { intent: 'appendReferences', paths: [videoPath, audioPath] });
+        const references = (await client.loader<SessionLoaderData>(route)).references;
+        const videoReference = references.find((entry) => entry.path === videoPath)!;
         expect(videoReference.duration).toBe(3);
-        expect(references.find((entry) => entry.kind === 'audio')?.duration).toBe(2);
+        expect(references.find((entry) => entry.path === audioPath)?.duration).toBe(2);
         const durationCache = path.join(dataDirectory, 'cache/durations', videoReference.identity.fingerprint + '-media.json');
         const cacheTime = (await stat(durationCache)).mtimeMs;
-        await client.loader(projectRoute);
+        await client.loader(route);
         expect((await stat(durationCache)).mtimeMs).toBe(cacheTime);
         await ffmpeg('-f', 'lavfi', '-i', 'color=s=320x180:d=4', '-c:v', 'libx264', '-threads', '1', refPath);
-        expect((await client.loader<ProjectLoaderData>(projectRoute)).references.find((entry) => entry.kind === 'video')?.duration).toBe(4);
+        expect((await client.loader<SessionLoaderData>(route)).references.find((entry) => entry.path === videoPath)?.duration).toBe(4);
     });
 
     it('列幅は列ごとに合わせて保存し、アップロード先と前回の作品はサーバーの再起動後も残す', async () => {
@@ -257,6 +275,142 @@ describe('開発サーバーの loader・action と素材ツール', () => {
         ui = (await client.loader<ProjectsLoaderData>('/')).uiState;
         expect(ui.columnWidths).toEqual({ takes: 321, references: 245 });
         expect(ui.lastProjectID).toBe(project.id);
+    });
+
+    describe('カット単位のレビュー', () => {
+        let cutRoute: string;
+        let cutSession: { id: string; path: string };
+        const cutSessionJSON = () => readFile(path.join(projectsRoot, cutSession.path, 'Session.json'), 'utf8').then(JSON.parse);
+        type CutTake = { id: string; file: { name: string }; ratings: { video: number | null }; cuts?: { id: string; rating: number | null; memo: string }[] };
+
+        /** 内容の異なるテストパターンを1秒ずつ連結し、3カットの動画を作る。
+         * @param filePath 出力先
+         */
+        async function createThreeCutVideo(filePath: string): Promise<void> {
+            const patterns = ['testsrc2', 'mandelbrot', 'testsrc'];
+            const inputs = patterns.flatMap((pattern) => ['-f', 'lavfi', '-i', `${pattern}=s=320x180:r=24,trim=end_frame=24`]);
+            const filter = patterns.map((_, index) => `[${index}:v]setsar=1,format=yuv420p,setpts=PTS-STARTPTS[s${index}]`).join(';') + ';[s0][s1][s2]concat=n=3:v=1:a=0[v]';
+            await ffmpeg(...inputs, '-filter_complex', filter, '-map', '[v]', '-c:v', 'libx264', '-threads', '1', filePath);
+        }
+
+        /** カット解析が済んだテイクを、ファイル名で読む。
+         * @param name テイクのファイル名
+         * @returns カットを持つテイク
+         */
+        async function analyzedTake(name: string): Promise<CutTake & { cuts: NonNullable<CutTake['cuts']> }> {
+            return waitFor(`cuts of ${name}`, async () => {
+                const take = ((await cutSessionJSON()).takes as CutTake[]).find((entry) => entry.file.name === name);
+                return take?.cuts !== undefined && take.cuts.length === 3 ? take as CutTake & { cuts: NonNullable<CutTake['cuts']> } : undefined;
+            }, { diagnostics: () => server.tail() });
+        }
+
+        it('カットの評価・メモ・検品要件・書き出しを画面と同じ action で保存し、通知の操作 ID でその操作だけを戻す', async () => {
+            cutSession = await client.action(projectRoute, { intent: 'createSession', name: 'Cut Review' });
+            cutRoute = `${projectRoute}/sessions/${cutSession.id}`;
+            await createThreeCutVideo(path.join(projectsRoot, cutSession.path, 'three-cuts.mp4'));
+            const take = await analyzedTake('three-cuts.mp4');
+            const [first, second, third] = take.cuts;
+
+            // 2回目の評価を残したまま、1回目の評価だけを通知の操作 ID で戻す
+            const rated = await client.action<{ operationId: string }>(cutRoute, { intent: 'rateCuts', targets: [{ takeId: take.id, cutId: first.id }], rating: 4 });
+            expect((await analyzedTake('three-cuts.mp4')).ratings.video).toBe(4);
+            await client.action(cutRoute, { intent: 'rateCuts', targets: [{ takeId: take.id, cutId: second.id }], rating: 2 });
+            await client.action(cutRoute, { intent: 'undoTakeOperation', operationId: rated.operationId });
+            const undone = await analyzedTake('three-cuts.mp4');
+            expect(undone.cuts.map((cut) => cut.rating)).toEqual([null, 2, null]);
+            expect(undone.ratings.video).toBe(2);
+
+            await client.action(cutRoute, { intent: 'saveCutMemo', target: { takeId: take.id, cutId: third.id }, memo: 'Hand drifts at the end' });
+            expect((await analyzedTake('three-cuts.mp4')).cuts[2].memo).toBe('Hand drifts at the end');
+
+            // カット別の参照が1件あっても、画面と同じパスの配列で保存できる
+            await client.action(cutRoute, {
+                intent: 'saveSessionQcCriteria',
+                criteria: { mustHavePositive: ['Character A faces the camera'], mustAvoidNegative: [], niceToHavePositive: [], niceToHaveNegative: [], cutExpectations: [{ cutNumber: 1, summary: 'Wide shot', references: [input.path] }] },
+            });
+            const criteria = (await cutSessionJSON()).qcCriteria;
+            expect(criteria.versions.at(-1).cutExpectations[0].references.map((reference: { path: string }) => reference.path)).toEqual([input.path]);
+
+            // 同じカットを2回書き出すと、2回目は書き出し済みのファイルを返す
+            const exported = await client.action<{ exports: { takeId: string; cutId: string; path: string; method: string; isExisting: boolean }[] }>(cutRoute, { intent: 'exportCuts', targets: [{ takeId: take.id, cutId: second.id }] });
+            expect(exported.exports).toHaveLength(1);
+            expect(exported.exports[0]).toMatchObject({ takeId: take.id, cutId: second.id, isExisting: false });
+            expect(['lossless_copy', 'smart_cut', 'reencode_crf10']).toContain(exported.exports[0].method);
+            expect((await stat(path.join(projectsRoot, exported.exports[0].path))).size).toBeGreaterThan(0);
+            const again = await client.action<typeof exported>(cutRoute, { intent: 'exportCuts', targets: [{ takeId: take.id, cutId: second.id }] });
+            expect(again.exports[0]).toMatchObject({ path: exported.exports[0].path, isExisting: true });
+        });
+
+        it('カット一覧では選択から外したカットや見えないテイクを数字キーで評価せず、メニューと行の書き出しは選んだカットのテイクとその行だけにかける', async () => {
+            await writeFile(path.join(projectsRoot, cutSession.path, 'three-cuts-copy.mp4'), await readFile(path.join(projectsRoot, cutSession.path, 'three-cuts.mp4')));
+            const take = await analyzedTake('three-cuts.mp4');
+            const copy = await analyzedTake('three-cuts-copy.mp4');
+            const sessionData = await client.loader<SessionLoaderData>(cutRoute);
+            const numberOf = (id: string) => String(sessionData.session.takes.find((entry) => entry.id === id)!.number).padStart(2, '0');
+            const browser = await launchBrowser();
+            const page = await openIsolatedPage(browser);
+            const sentIntents: string[] = [];
+            page.on('request', (request) => {
+                if (request.method() === 'POST') sentIntents.push(String((JSON.parse(request.postData() ?? '{}') as { intent?: string }).intent));
+            });
+            try {
+                await gotoApp(page, `${server.base}${cutRoute}`);
+                // 格子で両方のテイクを選んでから、カット一覧へ切り替える
+                await page.getByRole('button', { name: /^格子/ }).click();
+                await page.locator(`[data-grid-take-id="${take.id}"]`).click();
+                await page.locator(`[data-grid-take-id="${copy.id}"]`).click({ modifiers: ['Control'] });
+                await page.getByRole('button', { name: /^カット一覧/ }).click();
+                const row = (id: string, cutNumber: number) => page.getByRole('option', { name: new RegExp(`^Take${numberOf(id)} C${cutNumber} `) });
+                await row(take.id, 1).waitFor();
+
+                // 選んだ行を Ctrl+クリックで選択から外すと、リードの行のままでも数字キーは何も評価しない
+                await row(take.id, 1).click();
+                await row(take.id, 1).click({ modifiers: ['Control'] });
+                sentIntents.length = 0;
+                await page.keyboard.press('Digit4');
+                await delay(500);
+                expect(sentIntents).not.toContain('rateCuts');
+                await page.keyboard.press('Digit0');
+                await delay(300);
+                expect(sentIntents).not.toContain('rateCuts');
+
+                // 選んだ行だけを評価し、0 で外す
+                await row(take.id, 3).click();
+                await page.keyboard.press('Digit4');
+                await waitFor('cut rated by key', async () => (await analyzedTake('three-cuts.mp4')).cuts[2].rating === 4 || undefined);
+                await page.keyboard.press('Digit0');
+                await waitFor('cut rating cleared by key', async () => (await analyzedTake('three-cuts.mp4')).cuts[2].rating === null || undefined);
+
+                // カット一覧のメニューは、格子の選択ではなく選んだカットのテイクにだけかけ、項目にテイクの名前を出す
+                await row(take.id, 2).click({ button: 'right' });
+                const menu = page.getByRole('menu');
+                await menu.getByRole('menuitem', { name: `Take${numberOf(take.id)} を不採用にする` }).click();
+                await waitFor('take rejected from cut list', async () => {
+                    const takes = (await cutSessionJSON()).takes as CutTake[];
+                    return takes.find((entry) => entry.id === take.id)!.file.name.startsWith('Rejected/') || undefined;
+                });
+                expect(((await cutSessionJSON()).takes as CutTake[]).find((entry) => entry.id === copy.id)!.file.name.startsWith('Rejected/')).toBe(false);
+                await client.action(cutRoute, { intent: 'undoTakeOperation' });
+
+                // 2行を選んでいても、行の書き出しボタンはその行の1カットだけを書き出す
+                await row(copy.id, 1).click();
+                await row(copy.id, 3).click({ modifiers: ['Shift'] });
+                sentIntents.length = 0;
+                const exportResponse = page.waitForResponse((response) => response.request().method() === 'POST' && (response.request().postData() ?? '').includes('exportCuts'));
+                await row(copy.id, 3).getByRole('button', { name: /を単体の MP4 として書き出す$/ }).click();
+                const request = (await exportResponse).request();
+                expect((JSON.parse(request.postData()!) as { targets: unknown[] }).targets).toEqual([{ takeId: copy.id, cutId: copy.cuts[2].id }]);
+            } finally {
+                await page.close();
+                await browser.close();
+            }
+        });
+
+        it('封印した Vコンテの URL を開くと、同じ作品のセッション一覧へ移る', async () => {
+            const response = await fetch(`${server.base}${projectRoute}/vcon?cut=legacy`, { headers: { Accept: 'text/html' }, redirect: 'manual' });
+            expect(response.status).toBe(302);
+            expect(response.headers.get('location')).toBe(projectRoute);
+        });
     });
 
     describe('素材ツール', () => {

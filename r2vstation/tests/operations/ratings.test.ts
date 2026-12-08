@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
-import { applyRatingUndo, captureRatingUndo, computeAgentCutConsensus, computeOverallVideoRating, recomputeDerivedRatings, validateTakeCutsInvariants } from '~/.server/ratings';
+import { applyRatingUndo, captureRatingUndo, computeAgentCutConsensus, recomputeDerivedRatings, validateTakeCutsInvariants } from '~/.server/ratings';
 import { sessionSchema, worldSchema, type AgentCutReviewEntry, type CutRating, type Session } from '~/.server/schema';
+import { computeOverallVideoRating } from '~/utils/overallVideoRating';
 
 
 /** テイクの Session.json 上の形を組み立てる。
