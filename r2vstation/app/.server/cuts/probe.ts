@@ -121,7 +121,7 @@ function colorTag(value: string | undefined): string | null {
  */
 export async function probeVideo(videoPath: string, options: { includePacketHashes?: boolean; signal?: AbortSignal } = {}): Promise<VideoProbe> {
     const { signal } = options;
-    const [info, decoded, demuxed] = await Promise.all([
+    const probes = [
         runProbe(['-show_format', '-show_streams', videoPath], streamsSchema, signal),
         runProbe(['-threads', '1', '-select_streams', 'v:0', '-show_entries', 'frame=pts,best_effort_timestamp,duration,pkt_duration', videoPath], framesSchema, signal),
         runProbe([
@@ -129,7 +129,12 @@ export async function probeVideo(videoPath: string, options: { includePacketHash
             ...(options.includePacketHashes === true ? ['-show_data_hash', 'adler32', '-show_entries', 'packet=pts,flags,data_hash'] : ['-show_entries', 'packet=pts,flags']),
             videoPath,
         ], packetsSchema, signal),
-    ]);
+    ] as const;
+    const [info, decoded, demuxed] = await Promise.all(probes).catch(async (error: unknown) => {
+        // 1本が失敗しても残りの ffprobe の終了まで待ち、直後に動画を削除や差し替えできる状態で失敗を返す
+        await Promise.allSettled(probes);
+        throw error;
+    });
     const stream = info.streams.find((entry) => entry.codec_type === 'video');
     // 音声だけのファイルや、フレームのない動画は解析できない
     if (stream === undefined || stream.width === undefined || stream.height === undefined || decoded.frames.length === 0) {
