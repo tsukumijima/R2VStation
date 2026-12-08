@@ -917,12 +917,18 @@ export class Operations {
      * @param name セッション名 (省略時は日時のみ)
      * @param draft 初期の編集内容
      * @param kind 作成するセッションの種類
+     * @param promptText 初期の下書きに入れるプロンプトの全文 (save_prompt_draft と同じ書式で、作成前に検証する)
      * @returns セッションの表示用データ
      */
-    async createSession(projectID: string, name = '', draft?: Composition, kind: Session['kind'] = 'video'): Promise<SessionView> {
+    async createSession(projectID: string, name = '', draft?: Composition, kind: Session['kind'] = 'video', promptText?: string): Promise<SessionView> {
         const project = await this.findProject(projectID);
         const directory = await resolveInside(this.config.projectsRoot, project.path);
         const validName = name ? validateName(name) : '';
+        // プロンプトの全文は作成前に解析し、書式の誤りで空のセッションだけが残らないようにする
+        if (promptText !== undefined) {
+            const base = draft ?? (kind === 'image' ? defaultImageComposition : defaultComposition);
+            draft = { ...base, prompt: { segments: parsePromptText(promptText, base.references, await this.readBlocks(), base.prompt.segments) } };
+        }
         // 種類に合わないエンジンの下書きは、作った後に生成できないので先に断る
         if (draft && (kind === 'image') !== isImageEngine(draft.engine)) throw new Error('セッションの種類に合うモデルを選んでください。');
         return serialize(directory, async () => {
@@ -1408,6 +1414,8 @@ export class Operations {
             // 検品中に再解析でカット境界が変わっていたら、採点を別のカットへ誤って当てない
             const cutSignature = cuts.map((cut) => `${cut.id}:${cut.startFrame}-${cut.endFrame}`);
             if (JSON.stringify(cutSignature) !== JSON.stringify(valid.cutSignature)) throw new Error(`テイク ${take.number} のカット境界が検品の後に変わりました。get_session でカットを読み直してから検品し直してください。`);
+            // ルーブリックがあるセッションでは版を必須にし、検品に使った版を凍結して後から中身が書き換わらないようにする
+            if (session.qcCriteria !== undefined && valid.qcCriteriaVersion === undefined) throw new Error(`このセッションには事前検品ルーブリックがあるため、検品に使った版 (qcCriteriaVersion) を指定してください。現行の版は ${session.qcCriteria.currentVersion} です。`);
             if (valid.qcCriteriaVersion !== undefined) {
                 const criteria = session.qcCriteria?.versions.find((version) => version.version === valid.qcCriteriaVersion);
                 if (criteria === undefined) throw new Error(`事前検品ルーブリックの版 ${valid.qcCriteriaVersion} はありません。get_session で現行の版を確認してください。`);
@@ -1418,6 +1426,9 @@ export class Operations {
             for (const input of valid.cuts) {
                 const cut = cuts.find((item) => item.id === input.cutId);
                 if (cut === undefined) throw new Error(`テイク ${take.number} にカット ${input.cutId} がありません。get_session でカットを読み直してください。`);
+                // 新しい版で検品し直した記録を、遅れて届いた古い版の採点で上書きしない
+                const newerVersion = cut.agentReviews.find((item) => item.reviewer === valid.reviewer && (item.qcCriteriaVersion ?? 0) > (valid.qcCriteriaVersion ?? 0))?.qcCriteriaVersion;
+                if (newerVersion !== undefined) throw new Error(`テイク ${take.number} のカット ${input.cutId} には、${valid.reviewer} が新しい版 ${newerVersion} で記録した採点があるため、版 ${valid.qcCriteriaVersion ?? 'なし'} の採点では上書きしません。`);
                 const entry: AgentCutReviewEntry = {
                     reviewer: valid.reviewer, model: valid.model, rating: input.rating ?? null, memo: input.memo ?? '', reviewedAt,
                     ...(valid.effort !== undefined ? { effort: valid.effort } : {}),
@@ -1429,7 +1440,17 @@ export class Operations {
                 // 同じレビュアーの記録は検品し直した最新の1件だけを残す
                 cut.agentReviews = [...cut.agentReviews.filter((item) => item.reviewer !== valid.reviewer), entry];
             }
-            if (valid.takeMemo !== undefined) take.agentMemo = valid.takeMemo;
+            // 並列で検品する Sol・Opus・Neon の総評が後勝ちで消えないよう、レビュアーごとの見出しの段落だけを差し替える
+            if (valid.takeMemo !== undefined) {
+                const labels = { sol: 'Sol', opus: 'Opus', neon: 'Neon' } as const;
+                const headers = [...take.agentMemo.matchAll(/^\[(Sol|Opus|Neon)\] /gm)];
+                // 見出しより前の文 (改修前の総評など) はそのまま残す
+                const preamble = take.agentMemo.slice(0, headers[0]?.index ?? take.agentMemo.length).trim();
+                const sections = new Map(headers.map((header, index) => [header[1], take.agentMemo.slice(header.index + header[0].length, headers[index + 1]?.index).trim()]));
+                if (valid.takeMemo.trim() === '') sections.delete(labels[valid.reviewer]);
+                else sections.set(labels[valid.reviewer], valid.takeMemo.trim());
+                take.agentMemo = [preamble, ...Object.values(labels).filter((label) => sections.has(label)).map((label) => `[${label}] ${sections.get(label)}`)].filter((part) => part !== '').join('\n\n');
+            }
             recomputeDerivedRatings(take, session.kind);
             // 音声の AI 評価はカットから算出しないので、Neon の採点をそのまま記録する
             if (valid.audio !== undefined) take.agentRatings = { video: take.agentRatings?.video ?? null, audio: valid.audio };

@@ -184,7 +184,11 @@ describe('画像のセッション', () => {
         await mcp.connect(serverTransport);
         await client.connect(clientTransport);
         try {
-            const result = await client.callTool({ name: 'reserve_generation', arguments: { projectID: project.id, sessionID: session.id, composition } });
+            // MCP からの予約は保存済みの下書きを対象にするので、4枚の同時生成の設定を下書きへ保存してから予約する
+            const draft = (await operations.readSession(project.id, session.id)).session.draft;
+            await operations.saveDraft(project.id, session.id, composition);
+            const result = await client.callTool({ name: 'reserve_generation', arguments: { projectID: project.id, sessionID: session.id } });
+            await operations.saveDraft(project.id, session.id, draft);
             expect(result.isError, JSON.stringify(result)).toBeFalsy();
             const reservation = JSON.parse((result.content as { text: string }[])[0].text);
             expect(reservation.status).toBe('reserved');
@@ -192,10 +196,7 @@ describe('画像のセッション', () => {
             expect((await operations.readSession(project.id, session.id)).session.takes.filter((take) => take.groupID === reservation.groupID && take.status === 'reserved')).toHaveLength(4);
             const sessionArguments = { projectID: project.id, sessionID: session.id };
             await operations.saveTakeMemo(project.id, session.id, reservation.takeID, 'Human note');
-            const memoResult = await client.callTool({
-                name: 'save_take_memo', arguments: { ...sessionArguments, takeID: reservation.takeID, memo: 'Agent note' },
-            });
-            expect(memoResult.isError).toBeFalsy();
+            await operations.saveTakeMemo(project.id, session.id, reservation.takeID, 'Agent note', 'agentMemo');
             const sessionResult = await client.callTool({ name: 'get_session', arguments: { ...sessionArguments, takeID: reservation.takeID } });
             expect(sessionResult.isError).toBeFalsy();
             const details = JSON.parse((sessionResult.content as { text: string }[])[0].text);

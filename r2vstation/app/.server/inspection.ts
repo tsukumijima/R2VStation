@@ -70,8 +70,15 @@ const FRAME_REQUEST_LIMIT = 24;
 const INSPECTION_VIDEO_VERSION = 2;
 /** 細部の検品で色のにじみを出さないよう、色差を間引かない JPEG にする */
 const JPEG_OPTIONS = { quality: 95, chromaSubsampling: '4:4:4' } as const;
-/** 動画リソースをモデルへ渡せないクライアント (Claude Code は画像・PDF 以外の blob を破棄し、Codex は動画を入力にできない) */
-const VIDEO_BLOCKED_CLIENT_PATTERN = /claude|codex/i;
+/**
+ * MCP のクライアントが、動画リソース (と音声) をモデルへ渡せるかを判定する。
+ * Claude Code は画像・PDF 以外の blob を破棄し、Codex は動画を入力にできないため、名前で判定する。
+ * @param clientName MCP の initialize で受け取ったクライアント名
+ * @returns 動画を渡せるか (名前が分からないときは渡せるとみなす)
+ */
+export function canClientViewVideo(clientName?: string): boolean {
+    return !/claude|codex/i.test(clientName ?? '');
+}
 
 const backgroundSchema = z.enum(['checkerboard', '#808080', '#000000', '#ffffff']).default('#808080')
     .describe('透過部分に敷く背景。抜き残しや白フチ・黒フチを見るときに切り替えます');
@@ -154,6 +161,10 @@ export type InspectionOptions = {
     budgetBytes?: number;
     /** MCP の initialize で受け取ったクライアント名 */
     clientName?: string;
+    /** クライアントが動画をモデルへ渡せるか (省略時は clientName から canClientViewVideo で判定する) */
+    canViewVideo?: boolean;
+    /** マニフェストに添える配線側の情報 (review_take に渡すテイクの指紋とカット境界など) */
+    manifestExtras?: Record<string, unknown>;
 };
 
 /** 予算判定の単位。同じユニットのブロックはすべて返すか、すべて remaining へ回す */
@@ -164,7 +175,7 @@ type ViewPlan = {
     view: InspectionView;
     render: () => Promise<RenderedUnit[]>;
     /** 指定したユニット以降だけを取得する見せ方を返す */
-    narrow: (from: number) => InspectionView;
+    narrow: (from: number) => InspectionView | InspectionView[];
 };
 
 type ItemPlan = {
@@ -183,7 +194,7 @@ type ItemPlan = {
 export async function inspectMedia<Reference extends object>(items: InspectionItem<Reference>[], options: InspectionOptions): Promise<CallToolResult> {
     const budgetBytes = options.budgetBytes ?? DEFAULT_INSPECTION_BUDGET_BYTES;
     const limit = budgetBytes - MANIFEST_RESERVE_BYTES;
-    const isVideoBlocked = VIDEO_BLOCKED_CLIENT_PATTERN.test(options.clientName ?? '');
+    const isVideoBlocked = !(options.canViewVideo ?? canClientViewVideo(options.clientName));
     const blocks: ContentBlock[] = [];
     const manifestItems: Record<string, unknown>[] = [];
     const remaining: (Reference & { views: InspectionView[] })[] = [];
@@ -210,7 +221,7 @@ export async function inspectMedia<Reference extends object>(items: InspectionIt
         try {
             plan = item.source.type === 'image'
                 ? await planImage(item.source.filePath, item.label, views)
-                : await planVideo(item.source.filePath, item.source.cuts, item.label, views, options.cacheDirectory, isVideoBlocked ? options.clientName : undefined);
+                : await planVideo(item.source.filePath, item.source.cuts, item.label, views, options.cacheDirectory, isVideoBlocked ? options.clientName ?? 'unknown' : undefined);
         } catch (error) {
             errors.push({ label: item.label, message: error instanceof Error ? error.message : String(error) });
             failedItemCount++;
@@ -250,7 +261,7 @@ export async function inspectMedia<Reference extends object>(items: InspectionIt
                 // 入りきらない地点で打ち切り、以降のユニットを再実行用の見せ方にまとめる
                 if (usedBytes + unitBytes > limit) {
                     isStopped = true;
-                    leftoverViews.push(viewPlan.narrow(unitIndex));
+                    leftoverViews.push(...[viewPlan.narrow(unitIndex)].flat());
                     break;
                 }
                 blocks.push(...unit.blocks);
@@ -265,7 +276,7 @@ export async function inspectMedia<Reference extends object>(items: InspectionIt
     }
 
     const manifest = {
-        budgetBytes, usedBytes, items: manifestItems,
+        budgetBytes, usedBytes, ...options.manifestExtras, items: manifestItems,
         ...(warnings.size > 0 ? { warnings: [...warnings] } : {}),
         ...(errors.length > 0 ? { errors } : {}),
         ...(remaining.length > 0 ? {
@@ -407,7 +418,10 @@ async function planVideo(
                     });
                     return {
                         view, render: () => renderFullFrames(flatFrames.map((frame) => [frame])),
-                        narrow: (from) => ({ type: 'frames', frames: flatFrames.slice(from) }),
+                        // 続きの frames は1回に取得できる枚数ごとに分け、remaining をそのまま再実行に渡せるようにする
+                        narrow: (from) => Array.from({ length: Math.ceil((flatFrames.length - from) / FRAME_REQUEST_LIMIT) }, (_, index) => ({
+                            type: 'frames' as const, frames: flatFrames.slice(from + index * FRAME_REQUEST_LIMIT, from + (index + 1) * FRAME_REQUEST_LIMIT),
+                        })),
                     };
                 }
                 case 'frames': {

@@ -258,7 +258,8 @@ describe('AI の合議レビューの記録', () => {
         expect(take.cuts![1]).toMatchObject({ agentRating: 2, hasAgentSplit: false });
         expect(take.cuts![2].agentRating).toBeNull();
         expect(take.agentRatings).toEqual({ video: 2, audio: 2 });
-        expect(take.agentMemo).toBe('Natural motion');
+        // 総評は並列のレビュアーで消し合わないよう、レビュアーの見出しを付けて残す
+        expect(take.agentMemo).toBe('[Neon] Natural motion');
         // 人間の評価とメモ、取り消し履歴には触れない
         expect(take.cuts!.map((cut) => [cut.rating, cut.memo])).toEqual([[3, ''], [null, ''], [null, '']]);
         expect(take.ratings).toEqual({ video: 3, audio: null });

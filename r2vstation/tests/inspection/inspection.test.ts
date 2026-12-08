@@ -422,6 +422,23 @@ describe('対象の失敗', () => {
         expect(manifest.remaining?.[0]?.views).toEqual([{ type: 'frames', frames: expect.any(Array) }]);
     });
 
+    it('続きのフレームが1回に取得できる枚数を超えるときは、そのまま再実行できる枚数ごとに分けて remaining に返す', async () => {
+        // 3フレームずつの16カットの start-middle-end で48フレームを指定する
+        const source: InspectionSource = { type: 'video', filePath: indexedVideo, cuts: Array.from({ length: 16 }, (_, index) => ({ startFrame: index * 3, endFrame: index * 3 + 3 })) };
+        // 1フレームの画像とテキストのバイト数から、マニフェストの確保分 (64 KiB) に加えて3枚ほどしか入らない予算を求める
+        const { blocks: single } = await inspect(source, [{ type: 'frames', frames: [0] }]);
+        const unitBytes = single.reduce((total, block) => total + Buffer.byteLength(JSON.stringify(block)), 0);
+        const { manifest, blocks } = await inspectItems([
+            { reference: { id: 'many-cuts' }, label: 'Indexed', source, views: [inspectionViewSchema.parse({ type: 'cutFrames', position: 'start-middle-end' })] },
+        ], { budgetBytes: 64 * 1024 + Math.floor(unitBytes * 3.5) });
+        const views = manifest.remaining![0].views;
+        const remainingFrames = views.flatMap((view) => view.type === 'frames' ? view.frames! : []);
+        expect(imagesOf(blocks)).toHaveLength(3);
+        expect(remainingFrames).toEqual(Array.from({ length: 45 }, (_, index) => index + 3));
+        expect(views.length).toBeGreaterThan(1);
+        for (const view of views) expect(inspectionViewSchema.safeParse(view).success, JSON.stringify(view)).toBe(true);
+    });
+
     it('1フレームのカット動画でも欠落せず1フレームの検品用 MP4 を返す', async () => {
         const { blocks } = await inspect({ type: 'video', filePath: indexedVideo, cuts: indexedCuts }, [
             { type: 'video', scope: 'cut', cutNumbers: [2] },
