@@ -4,7 +4,6 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { chromium } from 'patchright';
 import sharp from 'sharp';
 import { register } from 'tsx/esm/api';
 
@@ -14,8 +13,10 @@ const { HeadlessBrowser } = await loader.import('../app/.server/headless-browser
 const { imageModelSpecs } = await loader.import('../app/.server/engines/providers/shared.ts', import.meta.url);
 const imageModels = Object.fromEntries(Object.entries(imageModelSpecs).map(([model, spec]) => [model, spec.label]));
 const { configSchema } = await loader.import('../app/.server/config.ts', import.meta.url);
+// Chrome は Windows の失敗ログオンを記録させないテスト共通の起動口から起動する
+const { launchBrowser } = await loader.import('../tests/helpers/browser.ts', import.meta.url);
 const directory = await mkdtemp(path.join(tmpdir(), 'r2vstation-runway-image-mock-'));
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const browser = await launchBrowser();
 const context = await browser.newContext({ acceptDownloads: true });
 const results = [];
 try {

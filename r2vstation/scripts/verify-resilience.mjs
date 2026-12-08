@@ -12,12 +12,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import dayjs from 'dayjs';
-import { chromium } from 'patchright';
 import { UNSAFE_decodeViaTurboStream as decode } from 'react-router';
 import sharp from 'sharp';
 import { tsImport } from 'tsx/esm/api';
 
 const { identify } = await tsImport('../app/.server/fs.ts', import.meta.url);
+// Chrome は Windows の失敗ログオンを記録させないテスト共通の起動口から起動する
+const { launchBrowser } = await tsImport('../tests/helpers/browser.ts', import.meta.url);
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const directory = await mkdtemp(path.join(tmpdir(), 'r2vstation-resilience-'));
 const preload = path.join(directory, 'preload.mjs');
@@ -543,7 +544,7 @@ try {
         const take = await approve(server, session);
         await waitTakes(session, takes => takes[0]?.job?.error?.step === 'submit-unknown');
         const job = [...jobs.values()].find(item => item.prompt === 'Lost receipt');
-        const browser = await chromium.launch({ channel: 'chrome', headless: true });
+        const browser = await launchBrowser();
         try {
             const page = await browser.newPage({ viewport: { width: 1680, height: 750 } });
             const require = createRequire(import.meta.url);

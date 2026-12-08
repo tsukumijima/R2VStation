@@ -4,7 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, truncate, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { chromium, errors } from 'patchright';
+import { errors } from 'patchright';
 import { register } from 'tsx/esm/api';
 
 const loader = register({ namespace: 'engine-recovery' });
@@ -13,6 +13,8 @@ const { FileSync } = await loader.import('../app/.server/sync.ts', import.meta.u
 const { GenerationRunner } = await loader.import('../app/.server/generation.ts', import.meta.url);
 const { RunwayBrowser, RunwayError } = await loader.import('../app/.server/engines/runway.ts', import.meta.url);
 const { HeadlessBrowser } = await loader.import('../app/.server/headless-browser.ts', import.meta.url);
+// Chrome は Windows の失敗ログオンを記録させないテスト共通の起動口から起動する
+const { launchBrowser } = await loader.import('../tests/helpers/browser.ts', import.meta.url);
 const { TransientPollError } = await loader.import('../app/.server/engines/adapter.ts', import.meta.url);
 const { FalAdapter, falRequestMaxBytes } = await loader.import('../app/.server/engines/providers/fal/adapter.ts', import.meta.url);
 const { ReferenceDelivery } = await loader.import('../app/.server/engines/references.ts', import.meta.url);
@@ -214,7 +216,7 @@ try {
     record('prompt-failure', { nextTakeStarted: true, capacityWaitRetained: true });
 
     // HTML だけ読み込めた別セッションへ移動し、結果行を待つ時間切れを実際の Locator で再現する
-    const mockBrowser = await chromium.launch({ channel: 'chrome', headless: true });
+    const mockBrowser = await launchBrowser();
     try {
         const context = await mockBrowser.newContext();
         context.setDefaultTimeout(500);

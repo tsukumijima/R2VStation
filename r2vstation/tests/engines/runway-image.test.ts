@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { chromium, type Browser, type BrowserContext, type Page } from 'patchright';
+import { type Browser, type BrowserContext, type Page } from 'patchright';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -11,6 +11,7 @@ import { imageModelSpecs } from '~/.server/engines/providers/shared';
 import { RunwayAdapter, RunwayBrowser } from '~/.server/engines/runway';
 import { HeadlessBrowser } from '~/.server/headless-browser';
 
+import { launchBrowser } from '../helpers/browser';
 import { solidPng } from '../helpers/media';
 import { headlessInternals, runwayInternals, type RunwayJobRecord } from '../helpers/runway';
 import { createTempDirectory } from '../helpers/temp';
@@ -38,7 +39,7 @@ async function readJob(takeID: string): Promise<RunwayJobRecord & { resultIndex?
 
 beforeAll(async () => {
     image = await solidPng(320, 240);
-    browser = await chromium.launch({ channel: 'chrome', headless: true });
+    browser = await launchBrowser();
     context = await browser.newContext({ acceptDownloads: true });
     // 実際の Runway には接続せず、生成画面と結果の画像を偽のページで返す
     await context.route('**/*', async (route) => {

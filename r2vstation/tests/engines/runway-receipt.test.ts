@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { chromium, type Browser } from 'patchright';
+import { type Browser } from 'patchright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { configSchema } from '~/.server/config';
@@ -10,6 +10,7 @@ import { TransientPollError } from '~/.server/engines/adapter';
 import { RunwayAdapter, RunwayBrowser } from '~/.server/engines/runway';
 import { HeadlessBrowser } from '~/.server/headless-browser';
 
+import { launchBrowser } from '../helpers/browser';
 import { headlessInternals, runwayInternals, type RunwayJobRecord } from '../helpers/runway';
 import { createTempDirectory } from '../helpers/temp';
 
@@ -19,7 +20,7 @@ import type { Take } from '~/.server/schema';
 const directory = await createTempDirectory('runway-receipt');
 let chrome: Browser;
 
-beforeAll(async () => { chrome = await chromium.launch({ channel: 'chrome', headless: true }); });
+beforeAll(async () => { chrome = await launchBrowser(); });
 afterAll(async () => { await chrome?.close(); });
 
 describe('Runway の Column view での受付と完了確認', () => {

@@ -3,7 +3,7 @@ import { copyFile, mkdir, readFile, truncate, writeFile } from 'node:fs/promises
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { chromium, errors } from 'patchright';
+import { errors } from 'patchright';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 
@@ -22,6 +22,7 @@ import { respond } from '~/.server/route-handlers';
 import { startServices } from '~/.server/services';
 import { FileSync } from '~/.server/sync';
 
+import { launchBrowser } from '../helpers/browser';
 import { operationsInternals, runnerInternals } from '../helpers/internals';
 import { headlessInternals, runwayInternals, type RunwayJobRecord } from '../helpers/runway';
 import { createTempDirectory } from '../helpers/temp';
@@ -351,7 +352,7 @@ describe('Runway の自動操作', () => {
         const fixture = await createFixture(`runway-session-loading-${isRedirected}`);
         const sessionURL = 'https://example.test/generate?sessionId=stored';
         await fixture.operations.changeSession(fixture.project.id, fixture.session.id, (session) => { session.runway = { sessionUrl: sessionURL }; });
-        const chrome = await chromium.launch({ channel: 'chrome', headless: true });
+        const chrome = await launchBrowser();
         try {
             const context = await chrome.newContext({ serviceWorkers: 'block' });
             const engineSettings = { ...engine, engineId: 'runway-unlimited', model: 'seedance-2.5', resolution: '720p' };
@@ -408,7 +409,7 @@ describe('Runway の自動操作', () => {
         const pendingTake = { id: randomUUID(), engine: { ...engine, engineId: 'runway-credits', model: 'seedance-2.5' }, status: 'generating', job: { engineJobId: randomUUID() } } as Take;
         const fakeOperations = { config: f.config, changeSession: async (_project: string, _session: string, change: (session: { takes: Take[] }) => Promise<void>) => { await change({ takes: [pendingTake] }); } };
         const runner = new GenerationRunner(fakeOperations as never, f.data);
-        const mockBrowser = await chromium.launch({ channel: 'chrome', headless: true });
+        const mockBrowser = await launchBrowser();
         try {
             const context = await mockBrowser.newContext({ acceptDownloads: true });
             context.setDefaultTimeout(500);

@@ -1,16 +1,62 @@
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { chromium, errors, type BrowserContext, type Page } from 'patchright';
+import { z } from 'zod';
+
+import { replaceFile } from '~/.server/fs';
 
 // previs は 3D プリビズの描画専用のタブで、Runway の投入とは別の待ち行列で直列に処理する
 type PageRole = 'submission' | 'status' | 'download' | 'previs';
+
+// 補助タブを最後に使ってから閉じるまでの時間
+// Runway の完了確認は2秒ごと (一時的なエラーの後は最大30秒後) に同じタブで続くため、その間はタブと読み込み済みの画面を使い回す
+const AUXILIARY_PAGE_IDLE_MS = 60000;
+
+// Chrome のユーザーデータディレクトリ直下の Local State のうち、ここで読み書きする部分だけを検証する
+const localStateSchema = z.looseObject({
+    password_manager: z.record(z.string(), z.unknown()).optional(),
+});
+
+/**
+ * Windows の Chrome が新しいプロファイルで起動したときに、空のパスワードで Windows へのログオンを試みないようにする。
+ *
+ * Chrome は Local State の password_manager.os_password_last_changed が無いか、OS のパスワードの最終変更時刻より古いと、空のパスワードで LogonUser を呼んでパスワードが空かを調べる (chrome/browser/password_manager/password_manager_util_win.cc の CheckBlankPasswordWithPrefs)。
+ * パスワードを設定したアカウントではこれが失敗ログオン (イベント ID 4625) として記録され、使い捨てのプロファイルで Chrome を繰り返し起動するとアカウントがロックアウトされる。
+ * 値が最終変更時刻以上であれば Chrome は LogonUser を呼ばないため、未設定のときだけ現在時刻を書いておく。
+ * 値は base::Time の内部値 (1601-01-01 UTC からのマイクロ秒) の10進文字列で、Chrome は起動ごとに実際の最終変更時刻へ書き直す。
+ * 以降にパスワードを変更した場合は、Chrome の本来の動作どおり変更後の初回起動で1度だけ調べ直す。
+ *
+ * @param userDataDirectory Chrome のユーザーデータディレクトリ (起動前に呼ぶ)
+ */
+export async function seedChromeLocalState(userDataDirectory: string): Promise<void> {
+    if (process.platform !== 'win32') return;
+    const localStatePath = path.join(userDataDirectory, 'Local State');
+    let localState: z.infer<typeof localStateSchema> = {};
+    try {
+        localState = localStateSchema.parse(JSON.parse(await readFile(localStatePath, 'utf8')));
+    } catch (error) {
+        // 新しいプロファイルでは Local State がまだ無い。壊れた Local State は Chrome も破棄して作り直すため、同じく空から書く
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !(error instanceof SyntaxError) && !(error instanceof z.ZodError)) throw error;
+    }
+    const passwordManager = localState.password_manager ?? {};
+    // Chrome が調べた結果が既にあれば、その値を使わせる
+    if (typeof passwordManager.os_password_last_changed === 'string' && /^[1-9]\d*$/.test(passwordManager.os_password_last_changed)) return;
+    const windowsEpochOffsetMs = 11644473600000n;
+    passwordManager.os_password_last_changed = ((BigInt(Date.now()) + windowsEpochOffsetMs) * 1000n).toString();
+    // パスワードが空かどうかは、自動操作の Chrome が保存済みパスワードを表示するときの OS 認証にだけ使われる
+    if (typeof passwordManager.os_password_blank !== 'boolean') passwordManager.os_password_blank = false;
+    localState.password_manager = passwordManager;
+    await mkdir(userDataDirectory, { recursive: true });
+    await replaceFile(localStatePath, JSON.stringify(localState));
+}
 
 /**
  * Web サービスの自動操作に使う、R2VStation 専用プロファイルの Chrome を1つだけ管理する。
  *
  * プロファイルは `<dataDirectory>/headless-chrome-profile` に固定し、普段使いの Chrome には接続しない。
  * プロファイルは1プロセスで共有し、投入・状態の確認・ダウンロード・3D プリビズの描画を別のタブで進める。
+ * 起動時は投入用の1タブだけを開き、補助タブは必要になったときに開いて、しばらく使われなければ閉じる。
  * Chrome は既定で最小化して起動し、手動ログインが必要になったらタスクバーから開ける。
  */
 export class HeadlessBrowser {
@@ -20,6 +66,7 @@ export class HeadlessBrowser {
     private page?: Page;
     private readonly resultPages = new Map<PageRole, Page>();
     private readonly pending = new Map<PageRole, Promise<unknown>>();
+    private readonly idleTimers = new Map<PageRole, ReturnType<typeof setTimeout>>();
     private launching?: Promise<void>;
     private isClosing = false;
 
@@ -45,6 +92,9 @@ export class HeadlessBrowser {
      * @returns 操作の結果
      */
     async run<T>(signal: AbortSignal, operation: (page: Page) => Promise<T>, pageRole: PageRole = 'submission'): Promise<T> {
+        // 使い終わった補助タブを閉じる予約は、同じタブの次の操作が来た時点で取り消す
+        clearTimeout(this.idleTimers.get(pageRole));
+        this.idleTimers.delete(pageRole);
         const previous = this.pending.get(pageRole) ?? Promise.resolve();
         const job = previous.catch(() => undefined).then(async () => {
             signal.throwIfAborted();
@@ -96,20 +146,42 @@ export class HeadlessBrowser {
         finally {
             if (this.pending.get(pageRole) === job) {
                 this.pending.delete(pageRole);
-                // 補助タブ (status・download・previs) は使い終わったら閉じてメモリを解放する (通常時は1タブ最小構成を保つ)
-                if (pageRole !== 'submission') {
-                    const auxPage = this.resultPages.get(pageRole);
-                    this.resultPages.delete(pageRole);
-                    if (auxPage && !auxPage.isClosed()) {
-                        await auxPage.close().catch(() => undefined);
-                    }
-                }
+                // 補助タブ (status・download・previs) は、続けて使われなければ閉じてメモリを解放する (通常時は1タブ最小構成を保つ)
+                if (pageRole !== 'submission' && !this.isClosing) this.scheduleAuxiliaryPageClose(pageRole);
             }
         }
     }
 
+    /** 補助タブが一定時間使われなかったら閉じるよう予約する。
+     * @param pageRole 閉じる補助タブ
+     */
+    private scheduleAuxiliaryPageClose(pageRole: Exclude<PageRole, 'submission'>): void {
+        const timer = setTimeout(() => {
+            this.idleTimers.delete(pageRole);
+            // 予約の後に同じタブの操作が始まっていたら、その操作が終わってから改めて予約する
+            if (this.pending.has(pageRole)) return;
+            const page = this.resultPages.get(pageRole);
+            // 次の操作が新しいタブを開けるよう、閉じ終わるのを待たずに対応を外す
+            this.resultPages.delete(pageRole);
+            // 投入用のタブを兼ねている場合は閉じない
+            if (page && page !== this.page && !page.isClosed()) {
+                page.close().catch((error: unknown) => console.error('Browser auxiliary page close failed', error));
+            }
+        }, AUXILIARY_PAGE_IDLE_MS);
+        // 閉じる予約だけが残っていても、プロセスの終了を妨げない
+        timer.unref();
+        this.idleTimers.set(pageRole, timer);
+    }
+
+    /** 補助タブを閉じる予約をすべて取り消す。 */
+    private clearIdleTimers(): void {
+        for (const timer of this.idleTimers.values()) clearTimeout(timer);
+        this.idleTimers.clear();
+    }
+
     /** 起動前にプロファイルの異常終了フラグと前回のセッション復元ファイルを清掃し、不要なタブ復元と復元バブルを防ぐ。 */
     private async sanitizeProfileBeforeLaunch(): Promise<void> {
+        await seedChromeLocalState(this.profileDirectory);
         const defaultDirectory = path.join(this.profileDirectory, 'Default');
         // 前回開いていたタブの復元ファイルだけを消し、ログイン情報 (Cookie・Local Storage) は維持する
         await rm(path.join(defaultDirectory, 'Sessions'), { recursive: true, force: true }).catch(() => undefined);
@@ -185,6 +257,7 @@ export class HeadlessBrowser {
                 this.context = undefined;
                 this.page = undefined;
                 this.resultPages.clear();
+                this.clearIdleTimers();
             });
         } catch (error) {
             // 初期化できなかった Chrome を閉じ、次の操作で専用プロファイルを開き直せるようにする
@@ -196,6 +269,7 @@ export class HeadlessBrowser {
     /** 自分が起動した Chrome を閉じ、待機していた画面操作も終了させる。 */
     async close(): Promise<void> {
         this.isClosing = true;
+        this.clearIdleTimers();
         await this.context?.close();
         await Promise.allSettled(this.pending.values());
         // 待機中の操作が Chrome を起動し終えていた場合も閉じる
