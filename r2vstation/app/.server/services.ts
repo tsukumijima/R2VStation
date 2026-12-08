@@ -8,6 +8,7 @@ import { tryFileLock } from '~/.server/fs';
 import { GenerationRunner } from '~/.server/generation';
 import { HeadlessBrowser } from '~/.server/headless-browser';
 import { Operations } from '~/.server/operations';
+import { createPrevisLeaderService } from '~/.server/previs-renderer';
 import { FileSync } from '~/.server/sync';
 
 export type BackgroundServices = Awaited<ReturnType<typeof startServices>>;
@@ -59,6 +60,7 @@ export async function startServices(appRoot: string, isDevelopment = false, port
     let tick: Promise<void> | undefined;
     // リーダーの間だけ動かす常駐処理。新しい処理はこの配列へ1行ずつ追加する
     const leaderServices: LeaderService[] = [
+        createPrevisLeaderService(),
     ];
     // 開始に成功し、リーダーを降りるときに停止する常駐処理
     let runningLeaderServices: LeaderService[] = [];

@@ -1,14 +1,16 @@
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { chromium, errors, type BrowserContext, type Page } from 'patchright';
 
-type PageRole = 'submission' | 'status' | 'download';
+// previs は 3D プリビズの描画専用のタブで、Runway の投入とは別の待ち行列で直列に処理する
+type PageRole = 'submission' | 'status' | 'download' | 'previs';
 
 /**
  * Web サービスの自動操作に使う、R2VStation 専用プロファイルの Chrome を1つだけ管理する。
  *
  * プロファイルは `<dataDirectory>/headless-chrome-profile` に固定し、普段使いの Chrome には接続しない。
- * プロファイルは1プロセスで共有し、投入・状態の確認・ダウンロードを別のタブで進める。
+ * プロファイルは1プロセスで共有し、投入・状態の確認・ダウンロード・3D プリビズの描画を別のタブで進める。
  * Chrome は既定で最小化して起動し、手動ログインが必要になったらタスクバーから開ける。
  */
 export class HeadlessBrowser {
@@ -92,24 +94,59 @@ export class HeadlessBrowser {
         this.pending.set(pageRole, job);
         try { return await job; }
         finally {
-            if (this.pending.get(pageRole) === job) this.pending.delete(pageRole);
+            if (this.pending.get(pageRole) === job) {
+                this.pending.delete(pageRole);
+                // 補助タブ (status・download・previs) は使い終わったら閉じてメモリを解放する (通常時は1タブ最小構成を保つ)
+                if (pageRole !== 'submission') {
+                    const auxPage = this.resultPages.get(pageRole);
+                    this.resultPages.delete(pageRole);
+                    if (auxPage && !auxPage.isClosed()) {
+                        await auxPage.close().catch(() => undefined);
+                    }
+                }
+            }
         }
     }
 
-    /** 最小化する前に必要なタブを開き、実行中に Chrome のウィンドウが復元されるのを避ける。 */
+    /** 起動前にプロファイルの異常終了フラグと前回のセッション復元ファイルを清掃し、不要なタブ復元と復元バブルを防ぐ。 */
+    private async sanitizeProfileBeforeLaunch(): Promise<void> {
+        const defaultDirectory = path.join(this.profileDirectory, 'Default');
+        // 前回開いていたタブの復元ファイルだけを消し、ログイン情報 (Cookie・Local Storage) は維持する
+        await rm(path.join(defaultDirectory, 'Sessions'), { recursive: true, force: true }).catch(() => undefined);
+        const preferencesPath = path.join(defaultDirectory, 'Preferences');
+        try {
+            const raw = await readFile(preferencesPath, 'utf8');
+            const parsed = JSON.parse(raw) as Record<string, unknown>;
+            const profile = (typeof parsed.profile === 'object' && parsed.profile !== null ? parsed.profile : {}) as Record<string, unknown>;
+            if (profile.exit_type !== 'Normal' || profile.exited_cleanly !== true) {
+                profile.exit_type = 'Normal';
+                profile.exited_cleanly = true;
+                parsed.profile = profile;
+                await writeFile(preferencesPath, JSON.stringify(parsed), 'utf8');
+            }
+        } catch {
+            // 初回起動で Preferences がまだ無い場合や破損時はそのまま Chrome 側で初期化させる
+        }
+    }
+
+    /** 最小1タブ構成で Chrome を起動し、余計な復元タブを閉じてから最小化する。 */
     private async launch(): Promise<void> {
+        await this.sanitizeProfileBeforeLaunch();
         // シグナルは server.js の終了処理が受け持ち、Chrome は close() で順に閉じる
         const isMinimized = this.options.isMinimized ?? true;
         const context = await chromium.launchPersistentContext(this.profileDirectory, {
             channel: 'chrome', headless: false, chromiumSandbox: true, colorScheme: 'dark',
             // 最小化起動ではウィンドウの復元幅が小さくなりレスポンシブ折りたたみが起きるため、デスクトップ幅を固定する
             viewport: isMinimized ? { width: 1440, height: 900 } : null,
-            // 最小化中もタイマー・描画・入力を処理できるよう、バックグラウンドの制限を無効化する
+            // 最小化中もタイマー・描画・入力を処理できるよう、バックグラウンドの制限を無効化し、クラッシュ復元バブルを抑止する
             args: [
                 ...(isMinimized ? ['--start-minimized', '--window-size=1440,900'] : ['--start-maximized']),
                 '--disable-background-timer-throttling',
                 '--disable-backgrounding-occluded-windows',
                 '--disable-renderer-backgrounding',
+                '--hide-crash-restore-bubble',
+                '--disable-session-crashed-bubble',
+                '--no-first-run',
             ],
             acceptDownloads: true,
             handleSIGINT: false, handleSIGTERM: false,
@@ -118,9 +155,12 @@ export class HeadlessBrowser {
             // 起動待ちの間に終了が要求された場合も、起動した Chrome を残さない
             if (this.isClosing) throw new Error('ブラウザの自動操作を終了しています。');
             context.setDefaultTimeout(15000);
-            const page = context.pages()[0] ?? await context.newPage();
-            const status = await context.newPage();
-            const download = await context.newPage();
+            const existingPages = context.pages();
+            const page = existingPages[0] ?? await context.newPage();
+            // 前回の名残などで2枚以上のタブが開いていればすべて閉じ、1タブ最小構成で始める
+            for (const extra of existingPages.slice(1)) {
+                if (!extra.isClosed()) await extra.close().catch(() => undefined);
+            }
             await page.bringToFront();
 
             // Chrome が起動引数を反映しなかった場合も、操作を始める前に最小化する
@@ -141,8 +181,6 @@ export class HeadlessBrowser {
             if (this.isClosing) throw new Error('ブラウザの自動操作を終了しています。');
             this.context = context;
             this.page = page;
-            this.resultPages.set('status', status);
-            this.resultPages.set('download', download);
             context.on('close', () => {
                 this.context = undefined;
                 this.page = undefined;

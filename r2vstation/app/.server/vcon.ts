@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, stat } from 'node:fs/promises';
+import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -10,7 +10,8 @@ import { z } from 'zod';
 import { capabilities, engineCapabilities } from '~/.server/engines/capabilities';
 import { locateReference, referenceDuration, type ReferenceSearch } from '~/.server/engines/references';
 import { audioExtensions, identify, imageExtensions, readJSON, replaceFile, resolveInside, sameFile, serialize, validateName, videoExtensions, walk, writeJSON, writeUniqueFile } from '~/.server/fs';
-import { characterPatchSchema, characterSchema, vconCutBaseSchema, vconCutSchema, vconSchema, worldSchema, type Character, type Composition, type FileIdentity, type VCon, type VConCut, type World } from '~/.server/schema';
+import { exportsPath, previsStudioFor, type CharacterEntry, type PrevisWorldInput, type WorldEntry } from '~/.server/previs';
+import { characterPatchSchema, vconCutBaseSchema, vconCutSchema, vconSchema, type Character, type Composition, type FileIdentity, type VCon, type VConCut } from '~/.server/schema';
 import { cutTimings, exportRangeVideo, type CutTiming, type ExportedVideo, type RenderedCutPiece } from '~/.server/vcon-export';
 import { exportVConToYmmp } from '~/.server/ymmp';
 import { accommodateCutsForVideoItems } from '~/utils/vconVideoItems';
@@ -21,9 +22,9 @@ import type { ProjectEntry } from '~/.server/catalog';
 import type { Operations, SessionView } from '~/.server/operations';
 
 export const vconPath = '03_Previs/VCon.json';
-export const worldsPath = '03_Previs/Worlds';
-export const exportsPath = '03_Previs/Exports';
-export const charactersPath = 'Library/Characters';
+// ワールド・キャラクターの置き場は 3D プリビズの操作層 (previs.ts) が正本を持つ
+export { charactersPath, exportsPath, worldsPath } from '~/.server/previs';
+export type { CharacterEntry, WorldEntry } from '~/.server/previs';
 
 /** Vコンテのアセット一覧に出す作品内のフォルダと、その分類 */
 const assetRoots = [
@@ -49,8 +50,6 @@ export type VConAsset = {
     isRejected?: boolean;
     take?: { sessionId: string; sessionName: string; takeId: string; number: number };
 };
-export type WorldEntry = World & { folder: string; rootPath: string };
-export type CharacterEntry = Character & { isSaved: boolean; rootPath: string };
 export type VConView = { vcon: VCon; missingFiles: string[] };
 export type VConExport = ExportedVideo & { path: string; rootPath: string };
 export const vconCutInputSchema = vconCutBaseSchema.partial();
@@ -78,7 +77,7 @@ export const vconSettingsInputSchema = z.object({
     }).optional(),
 });
 export type VConCutInput = z.input<typeof vconCutInputSchema>;
-export type WorldInput = Omit<z.input<typeof worldSchema>, 'id' | 'schemaVersion'> & { id?: string };
+export type WorldInput = PrevisWorldInput;
 export const snapshotDestinationSchema = z.union([
     z.object({ type: z.literal('exports') }),
     z.object({ type: z.literal('reference'), kind: z.enum(['Location', 'Look', 'Motion', 'Other']) }),
@@ -439,21 +438,7 @@ export class VConStudio {
      * @returns World.json を持つワールドの一覧
      */
     async listWorlds(projectID: string): Promise<WorldEntry[]> {
-        const { directory } = await this.project(projectID);
-        const worldsDirectory = await resolveInside(directory, worldsPath);
-        const worlds: WorldEntry[] = [];
-        for (const folder of await this.subdirectories(worldsDirectory)) {
-            const filePath = await resolveInside(directory, `${worldsPath}/${folder}/World.json`);
-            let world: World;
-            // World.json のないフォルダ (作りかけの Assets だけなど) はワールドとして扱わない
-            try { world = await readJSON(filePath, worldSchema); }
-            catch (error) {
-                if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-                throw error;
-            }
-            worlds.push({ ...world, folder, rootPath: path.relative(this.operations.config.projectsRoot, path.dirname(filePath)).split(path.sep).join('/') });
-        }
-        return worlds;
+        return previsStudioFor(this.operations).listWorlds(projectID);
     }
 
     /** ワールドを1つ読む。
@@ -462,49 +447,24 @@ export class VConStudio {
      * @returns ワールドとフォルダ
      */
     async readWorld(projectID: string, worldId: string): Promise<WorldEntry> {
-        const world = (await this.listWorlds(projectID)).find((entry) => entry.id === worldId);
-        if (!world) throw new Error('ワールドが見つかりません。ワールドの一覧を読み直してください。');
-        return world;
+        return previsStudioFor(this.operations).readWorld(projectID, worldId);
     }
 
     /** ワールドを保存する。id がないか見つからなければ、名前のフォルダを作って新しく保存する。
-     * フォルダ名は作成時の名前のまま変えない (人が付けた名前にシステムが依存しないため)。
+     * 既存のワールドは指定した項目だけを更新し、保存済みのショットは消さない (3D プリビズの操作層へ委ねる)。
      * @param projectID 作品 ID
      * @param input World.json の内容 (id は省略可)
      * @returns 保存したワールド
      */
     async saveWorld(projectID: string, input: WorldInput): Promise<WorldEntry> {
-        const { directory } = await this.project(projectID);
-        const worldsDirectory = await resolveInside(directory, worldsPath);
-        return serialize(worldsDirectory, async () => {
-            const existing = input.id ? (await this.listWorlds(projectID)).find((entry) => entry.id === input.id) : undefined;
-            const world = worldSchema.parse({ ...input, schemaVersion: 1, id: input.id ?? randomUUID() });
-            let folder = existing?.folder;
-            // 新しいワールドは名前のフォルダを作り、同名があれば連番を付ける
-            if (!folder) {
-                const base = validateName(world.name);
-                await mkdir(worldsDirectory, { recursive: true });
-                for (let number = 1; ; number++) {
-                    const candidate = base + (number === 1 ? '' : `-${String(number).padStart(2, '0')}`);
-                    try { await mkdir(await resolveInside(directory, `${worldsPath}/${candidate}`)); folder = candidate; break; }
-                    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-                }
-                await mkdir(await resolveInside(directory, `${worldsPath}/${folder}/Assets`), { recursive: true });
-            }
-            const filePath = await resolveInside(directory, `${worldsPath}/${folder}/World.json`);
-            await serialize(filePath, () => writeJSON(filePath, worldSchema, world));
-            this.operations.sync.notify();
-            return { ...world, folder, rootPath: path.relative(this.operations.config.projectsRoot, path.dirname(filePath)).split(path.sep).join('/') };
-        });
+        return previsStudioFor(this.operations).saveWorld(projectID, input);
     }
 
     /** 共有ライブラリのキャラクターを一覧する。Character.json がないキャラクターは既定値で返す。
      * @returns キャラクターの一覧
      */
     async listCharacters(): Promise<CharacterEntry[]> {
-        const characters: CharacterEntry[] = [];
-        for (const folder of await this.subdirectories(path.join(this.operations.config.projectsRoot, charactersPath))) characters.push(await this.readCharacter(folder));
-        return characters;
+        return previsStudioFor(this.operations).listCharacters();
     }
 
     /** キャラクターを1人読む。フォルダ名を名前の正とする。
@@ -512,14 +472,7 @@ export class VConStudio {
      * @returns キャラクターの設定
      */
     async readCharacter(name: string): Promise<CharacterEntry> {
-        const folder = validateName(name);
-        const filePath = await resolveInside(this.operations.config.projectsRoot, `${charactersPath}/${folder}/Character.json`);
-        const rootPath = `${charactersPath}/${folder}`;
-        try { return { ...await readJSON(filePath, characterSchema), name: folder, isSaved: true, rootPath }; }
-        catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-            return { ...characterSchema.parse({ schemaVersion: 1, name: folder }), isSaved: false, rootPath };
-        }
+        return previsStudioFor(this.operations).readCharacter(name);
     }
 
     /** キャラクターの設定を保存する。フォルダがなければ作る。
@@ -528,28 +481,7 @@ export class VConStudio {
      * @returns 保存した設定
      */
     async saveCharacter(name: string, change: Partial<Omit<Character, 'schemaVersion' | 'name'>>): Promise<CharacterEntry> {
-        const folder = validateName(name);
-        const filePath = await resolveInside(this.operations.config.projectsRoot, `${charactersPath}/${folder}/Character.json`);
-        return serialize(filePath, async () => {
-            const current = await this.readCharacter(folder);
-            const defined = Object.fromEntries(Object.entries(change).filter(([, value]) => value !== undefined));
-            const character = characterSchema.parse({ heightCm: current.heightCm, headRatio: current.headRatio, color: current.color, description: current.description, ...defined, schemaVersion: 1, name: folder });
-            await writeJSON(filePath, characterSchema, character);
-            this.operations.sync.notify();
-            return { ...character, isSaved: true, rootPath: `${charactersPath}/${folder}` };
-        });
-    }
-
-    /** フォルダ直下のフォルダ名を返す。フォルダがなければ空。
-     * @param directory 対象の絶対パス
-     * @returns フォルダ名の一覧
-     */
-    private async subdirectories(directory: string): Promise<string[]> {
-        try { return (await readdir(directory, { withFileTypes: true })).filter((entry) => entry.isDirectory() && !entry.isSymbolicLink()).map((entry) => entry.name); }
-        catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-            throw error;
-        }
+        return previsStudioFor(this.operations).saveCharacter(name, change);
     }
 
     /** 書き出しの保存先のファイル名を決める。
