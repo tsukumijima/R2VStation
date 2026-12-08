@@ -25,17 +25,18 @@ const SESSION_SKIP_DIRS = new Set([
 
 /** Session.json を mtimeMs キャッシュ付きで読み込む。
  * @param filePath Session.json の絶対パス
+ * @param shouldClone 呼び出し元でデータを書き換える場合に複製するか
  * @returns 検証済みのセッションデータ
  */
-async function readSessionCached(filePath: string): Promise<Session> {
+async function readSessionCached(filePath: string, shouldClone: boolean): Promise<Session> {
     const info = await stat(filePath, { bigint: true });
     const cached = sessionJsonCache.get(filePath);
     if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size && cached.ino === info.ino) {
-        return structuredClone(cached.data);
+        return shouldClone ? structuredClone(cached.data) : cached.data;
     }
     const data = await readJSON(filePath, sessionSchema);
     sessionJsonCache.set(filePath, { mtimeMs: info.mtimeMs, size: info.size, ino: info.ino, data });
-    return structuredClone(data);
+    return shouldClone ? structuredClone(data) : data;
 }
 
 /** 作品フォルダ配下の Session.json だけを並列走査で列挙する (不要な大量メディアフォルダは掘らない)。
@@ -89,15 +90,17 @@ export async function listProjects(root: string): Promise<{ projects: ProjectEnt
 
 /** 改名されたフォルダも含め、作品配下のセッションを列挙する。
  * @param directory 作品の絶対パス
+ * @param options clone を false にすると読み取り専用用途でキャッシュの複製を省く
  * @returns パスと正本の組
  */
-export async function listSessions(directory: string): Promise<SessionEntry[]> {
+export async function listSessions(directory: string, options: { clone?: boolean } = {}): Promise<SessionEntry[]> {
+    const shouldClone = options.clone !== false;
     const files = await findSessionJsonFiles(directory);
     files.sort();
     // セッションが多い作品でも Session.json を同時に開きすぎないよう、同時実行数を絞る
     const entries = await mapConcurrent(files, fileConcurrency, async (filePath) => {
         try {
-            const data = await readSessionCached(filePath);
+            const data = await readSessionCached(filePath, shouldClone);
             sessionReadErrors.delete(filePath);
             return { path: path.dirname(filePath), data };
         } catch (error) {

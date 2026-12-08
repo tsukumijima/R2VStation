@@ -210,7 +210,7 @@ export class Operations {
         const state = await this.readUIState();
         const project = (await this.listProjects()).projects.find((entry) => entry.id === state.lastProjectID);
         if (!project) return null;
-        const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path));
+        const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path), { clone: false });
         return { projectID: project.id, sessionID: sessions.some((entry) => entry.data.id === state.lastSessionID) ? state.lastSessionID : null };
     }
 
@@ -235,7 +235,7 @@ export class Operations {
         const requestedKeys = new Set(durationTakes.flatMap((take) => take.engine ? [durationKey(take.engine)] : []));
         if (requestedKeys.size > 0) {
             const sessionsByProject = await Promise.all(projects.map(async (project) =>
-                listSessions(await resolveInside(this.config.projectsRoot, project.path))));
+                listSessions(await resolveInside(this.config.projectsRoot, project.path), { clone: false })));
             for (const sessions of sessionsByProject) {
                 for (const session of sessions) {
                     // 複製されたテイクや同時に生成した画像の組は1件にまとめる
@@ -270,7 +270,7 @@ export class Operations {
     async navigation(durationTakes: Take[] = []) {
         const { projects } = await this.listProjects();
         const sessionsByProject = await Promise.all(projects.map(async (project) =>
-            listSessions(await resolveInside(this.config.projectsRoot, project.path))));
+            listSessions(await resolveInside(this.config.projectsRoot, project.path), { clone: false })));
         let pendingApprovalCount = 0;
         for (const sessions of sessionsByProject) {
             for (const session of sessions) {
@@ -289,7 +289,7 @@ export class Operations {
         const referenceSearch = this.sync.referenceSearch();
         const perProject = await Promise.all(projects.map(async (project) => {
             await this.sync.scanProject(project.path);
-            const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path));
+            const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path), { clone: false });
             const projectEntries = [];
             for (const session of sessions) {
                 const pendingTakes = session.data.takes.filter((take) =>
@@ -881,7 +881,7 @@ export class Operations {
     async listProjectSessions(projectID: string): Promise<{ project: ProjectEntry; sessions: SessionEntry[] }> {
         const project = await this.findProject(projectID);
         await this.sync.scanProject(project.path);
-        const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path));
+        const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path), { clone: false });
         return { project, sessions };
     }
 
@@ -1559,7 +1559,7 @@ export class Operations {
         }).parse(options);
         const project = await this.findProject(projectID);
         await this.sync.scanProject(project.path);
-        const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path));
+        const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path), { clone: false });
         const excluded = new Set(valid.excludeTakeIds);
         const priorities: Record<HumanCalibrationCategory, number> = { human_rejection: 0, divergence: 1, human_favorite: 2 };
 
@@ -1935,7 +1935,7 @@ export class Operations {
             );
             generatedRoot = await resolveInside(this.config.projectsRoot, path.join(project.path, '04_Media/Generated'));
             if (options.includeMediaDetails === true) {
-                for (const session of await listSessions(directory)) {
+                for (const session of await listSessions(directory, { clone: false })) {
                     for (const take of session.data.takes) {
                         if (take.file === undefined || take.status === 'deleted') continue;
                         takesByPath.set(this.relative(path.join(session.path, take.file.name)), { sessionId: session.data.id, sessionName: session.data.name, takeId: take.id, number: take.number });
@@ -2091,7 +2091,7 @@ export class Operations {
         if (blocks.length === 0) return [];
         const { projects } = await this.listProjects();
         const sessionsByProject = await Promise.all(projects.map(async (project) =>
-            listSessions(await resolveInside(this.config.projectsRoot, project.path))));
+            listSessions(await resolveInside(this.config.projectsRoot, project.path), { clone: false })));
         const sessions: Session[] = sessionsByProject.flat().map((entry) => entry.data);
         return blocks.map((block) => ({ ...block, usageCount: sessions.filter((session) =>
             session.draft.prompt.segments.some((segment) => segment.type === 'block' && segment.blockId === block.id)).length }));
