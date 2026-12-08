@@ -1,0 +1,289 @@
+.previs {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: hidden;
+
+    &__body {
+        display: flex;
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+
+    &__pane {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        flex-shrink: 0;
+        min-width: 0;
+        border-right: 1px solid rgb(var(--color-border));
+        background: rgb(var(--background-dark) / 0.6);
+    }
+
+    &__stage {
+        display: flex;
+        flex: 1 1 auto;
+        min-width: 0;
+        min-height: 0;
+    }
+}
+
+.previs-mobile {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: hidden;
+
+    &__content {
+        position: relative;
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+
+    &__pane,
+    &__camera {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+    }
+
+    // カメラの面を隠している間も WebGL のキャンバスと読み込み済みのワールドを保つ
+    &__hidden {
+        position: absolute;
+        inset: 0;
+        visibility: hidden;
+        pointer-events: none;
+    }
+}
+
+.previs-pane {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+    padding: 10px;
+    overflow-y: auto;
+
+    &__world {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    &__warning {
+        display: flex;
+        gap: 6px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: rgb(var(--color-warning) / 0.14);
+        color: rgb(var(--color-warning));
+        font-size: 12px;
+        line-height: 1.6;
+    }
+
+    &__empty,
+    &__hint {
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        line-height: 1.6;
+    }
+
+    &__empty {
+        padding: 12px 4px;
+    }
+}
+
+.shot-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+
+    &__item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 6px;
+        border-radius: 10px;
+        cursor: pointer;
+        transition: background-color 0.15s ease;
+
+        &:hover {
+            background: rgb(255 255 255 / 0.05);
+        }
+
+        &:focus-visible {
+            outline: 2px solid rgb(var(--color-primary));
+            outline-offset: -2px;
+        }
+
+        &--selected,
+        &--selected:hover {
+            background: rgb(var(--color-primary) / 0.22);
+        }
+    }
+
+    &__thumbnail {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        width: 72px;
+        height: 40px;
+        overflow: hidden;
+        border-radius: 6px;
+        background: rgb(var(--background-dark));
+        color: rgb(var(--text-light));
+
+        img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+    }
+
+    &__text {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        min-width: 0;
+    }
+
+    &__name {
+        overflow: hidden;
+        font-size: 14px;
+        font-weight: 700;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__meta {
+        overflow: hidden;
+        color: rgb(var(--text-light));
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+}
+
+.shot-settings {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: auto;
+    padding-top: 10px;
+    border-top: 1px solid rgb(var(--color-border));
+
+    &__depth {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+    }
+
+    &__outputs {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+    }
+}
+
+.output-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+
+    &__image {
+        display: block;
+        overflow: hidden;
+        border: 1px solid rgb(var(--color-border));
+        border-radius: 8px;
+        background: rgb(var(--background-dark));
+        aspect-ratio: 16 / 9;
+
+        img {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+    }
+
+    &__caption {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 4px;
+        min-width: 0;
+        color: rgb(var(--text-light));
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+    }
+}
+
+.previs-stage {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+
+    &__viewport {
+        position: relative;
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: hidden;
+        background: #211d1b;
+    }
+
+    &__canvas {
+        display: block;
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        outline: none;
+        touch-action: none;
+    }
+
+    &__loading {
+        display: flex;
+        position: absolute;
+        z-index: 15;
+        top: 12px;
+        left: 50%;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        border-radius: 999px;
+        background: rgb(var(--background-dark) / 0.85);
+        color: rgb(var(--text-normal));
+        font-size: 13px;
+        transform: translateX(-50%);
+    }
+
+    &__empty {
+        display: flex;
+        position: absolute;
+        z-index: 15;
+        inset: 0;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        padding: 24px;
+        color: rgb(var(--text-light));
+        font-size: 14px;
+        line-height: 1.6;
+        text-align: center;
+    }
+}
+
+// スマホのカメラの面: ビューポートを上に確保し、操作バーは下に置いて中をスクロールする
+@media (width < 1024px) {
+    .previs-stage__viewport {
+        flex: 0 0 42%;
+    }
+}

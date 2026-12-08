@@ -3,7 +3,7 @@ import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import dayjs from 'dayjs';
 import { useEffect, useRef } from 'react';
-import { useLoaderData, useSearchParams } from 'react-router';
+import { Link, useLoaderData, useSearchParams } from 'react-router';
 
 import { ContextMenu } from '~/components/ContextMenu';
 import { ListPaneResizeHandle } from '~/components/ListPaneResizeHandle';
@@ -179,6 +179,11 @@ export function MaterialsScreen() {
     // スナックバーのボタンは保存した時点の関数を持ち続けるので、押したときの行き先はこの ref から読む
     const lastSessionPathRef = useRef(lastSessionPath);
     lastSessionPathRef.current = lastSessionPath;
+    // 選んだ素材が 03_Previs/Exports/ の PNG なら、作品フォルダからのパス (プリビズの撮影画面で開ける)
+    const previsExportPrefix = `${data.project.path}/03_Previs/Exports/`;
+    const selectedPrevisExport = selected !== null && selected.path.startsWith(previsExportPrefix) === true && /\.png$/i.test(selected.path) === true
+        ? selected.path.slice(data.project.path.length + 1)
+        : null;
     const jobs = data.jobs;
     // 見比べに出すジョブ: 選んだジョブ、なければ選んだ素材の最新のジョブ
     const shownJob = isComposing === true ? null : jobs.find(job => job.id === selectedJobId.value) ?? jobs.find(job => job.input.path === singlePath) ?? null;
@@ -818,6 +823,18 @@ export function MaterialsScreen() {
                             onPress={() => void appendToSession(selected.path)}
                         >
                             参照欄に追加
+                        </Button>
+                    )}
+                    {/* プリビズで書き出した画像は、描いたワールドとショットを撮影画面で開いてアングルを調整し直せる */}
+                    {selectedPrevisExport !== null && (
+                        <Button
+                            as={Link}
+                            to={`${projectPath}/previs?image=${encodeURIComponent(selectedPrevisExport)}`}
+                            size="sm"
+                            variant="flat"
+                            startContent={<Icon icon="solar:camera-linear" width="16" />}
+                        >
+                            プリビズで開く
                         </Button>
                     )}
                     {isDesktop === true && isProcessOpen.value === false && (

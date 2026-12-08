@@ -8,7 +8,7 @@ import { ASPECT_PRESETS, F_STOPS, FOCAL_MARKS } from '~/previs/camera-rig';
 import styles from './PrevisCameraStrip.module.scss';
 
 import type { WheelEvent } from 'react';
-import type { PrevisGuidesState, PrevisReferenceOverlayState } from '~/components/vcon/PrevisFinderOverlay';
+import type { PrevisGuidesState, PrevisReferenceOverlayState } from '~/components/previs/PrevisFinderOverlay';
 import type { PrevisCameraState } from '~/previs/camera-rig';
 import type { MannequinPose } from '~/previs/mannequin';
 
@@ -46,33 +46,53 @@ function logarithmicValue(position: number, min: number, max: number): number {
     return min * Math.pow(max / min, position);
 }
 
+/** カメラ操作バーの右端に並べる操作 */
+export interface PrevisCameraStripAction {
+    key: string;
+    icon: string;
+    label: string;
+    tooltip?: string;
+    isPrimary?: boolean;
+    isDisabled?: boolean;
+    /** 処理中は押せなくし、アイコンを読み込み中の表示に替える */
+    isLoading?: boolean;
+    onPress: () => void;
+}
+
+/** オブジェクトを動かす画面 (Vコンテ) だけが使う、ギズモと姿勢の操作 */
+export interface PrevisObjectTools {
+    transformMode: 'translate' | 'rotate';
+    selectedObjectLabel: string | null;
+    selectedCharacterPose: MannequinPose | null;
+    onChangeTransformMode: (mode: 'translate' | 'rotate') => void;
+    onChangeCharacterPose: (pose: MannequinPose) => void;
+}
+
 interface PrevisCameraStripProps {
     camera: PrevisCameraState;
     guides: PrevisGuidesState;
     reference: PrevisReferenceOverlayState;
     isFocusAuto: boolean;
     isFaceFocus: boolean;
-    transformMode: 'translate' | 'rotate';
-    selectedObjectLabel: string | null;
-    selectedCharacterPose: MannequinPose | null;
-    isCapturing: boolean;
     onUpdateCamera: (patch: Partial<PrevisCameraState>) => void;
     onUpdateGuides: (patch: Partial<PrevisGuidesState>) => void;
     onUpdateReference: (next: PrevisReferenceOverlayState) => void;
     onUpdateFocusOptions: (isAuto: boolean, isFace: boolean) => void;
-    onChangeTransformMode: (mode: 'translate' | 'rotate') => void;
-    onChangeCharacterPose: (pose: MannequinPose) => void;
     onResetCamera: () => void;
-    onCaptureSnapshot: () => void;
-    onCommit: () => void;
-    onDiscard: () => void;
+    /** カメラを戻すボタンのツールチップ */
+    resetTooltip?: string;
+    /** ギズモと姿勢の操作 (省略するとカメラの操作だけを出す) */
+    objectTools?: PrevisObjectTools;
+    actions: PrevisCameraStripAction[];
+    /** overlay はステージの下端に重ね、docked は通常の流れに置いて狭い画面では折り返す */
+    placement?: 'overlay' | 'docked';
 }
 
 /**
- * 3D プリビズ全画面編集モード用の下部カメラ操作バー
+ * 3D プリビズの下部カメラ操作バー
  *
- * CPK-Designers-Mansion-Viewer の CameraStrip を R2VStation の React + signals へ移植し、
- * ギズモ切替・キャラ姿勢プリセット・確定/破棄ボタンを統合している。
+ * CPK-Designers-Mansion-Viewer の CameraStrip を R2VStation の React + signals へ移植したもの。
+ * Vコンテではギズモ切替・キャラ姿勢プリセット・確定/破棄を、プリビズの撮影画面ではシャッターを右端の操作として渡す。
  */
 export function PrevisCameraStrip({
     camera,
@@ -80,20 +100,15 @@ export function PrevisCameraStrip({
     reference,
     isFocusAuto,
     isFaceFocus,
-    transformMode,
-    selectedObjectLabel,
-    selectedCharacterPose,
-    isCapturing,
     onUpdateCamera,
     onUpdateGuides,
     onUpdateReference,
     onUpdateFocusOptions,
-    onChangeTransformMode,
-    onChangeCharacterPose,
     onResetCamera,
-    onCaptureSnapshot,
-    onCommit,
-    onDiscard,
+    resetTooltip = 'カメラを初期位置へ戻す',
+    objectTools,
+    actions,
+    placement = 'overlay',
 }: PrevisCameraStripProps) {
     const focalDisplay = useSignal<'full' | 'apsc'>('full');
     const openPopover = useSignal<'none' | 'composition' | 'reference'>('none');
@@ -181,7 +196,7 @@ export function PrevisCameraStrip({
     });
 
     return (
-        <div className={styles['camera-strip']}>
+        <div className={[styles['camera-strip'], placement === 'docked' ? styles['camera-strip--docked'] : ''].join(' ')}>
             {openPopover.value === 'reference' && (
                 <div className={[styles['camera-strip__popover'], styles['camera-strip__popover--reference']].join(' ')}>
                     <header className={styles['camera-strip__popover-head']}>
@@ -510,39 +525,41 @@ export function PrevisCameraStrip({
                     />
                 </div>
 
-                {/* ギズモ切替と選択キャラの姿勢 */}
-                <div className={styles['camera-strip__gizmo']}>
-                    <Tooltip content="オブジェクト移動ギズモ (W)">
-                        <button
-                            type="button"
-                            className={[styles['camera-strip__chip'], transformMode === 'translate' ? styles['camera-strip__chip--on'] : ''].join(' ')}
-                            onClick={() => onChangeTransformMode('translate')}
-                        >
-                            <Icon icon="material-symbols:open-with" width={16} /><span>移動</span>
-                        </button>
-                    </Tooltip>
-                    <Tooltip content="オブジェクト回転ギズモ (E)">
-                        <button
-                            type="button"
-                            className={[styles['camera-strip__chip'], transformMode === 'rotate' ? styles['camera-strip__chip--on'] : ''].join(' ')}
-                            onClick={() => onChangeTransformMode('rotate')}
-                        >
-                            <Icon icon="material-symbols:360" width={16} /><span>回転</span>
-                        </button>
-                    </Tooltip>
-                    {selectedObjectLabel !== null && selectedCharacterPose !== null && (
-                        <select
-                            className={styles['camera-strip__pose-select']}
-                            value={selectedCharacterPose}
-                            aria-label={`${selectedObjectLabel} の姿勢`}
-                            onChange={(e) => onChangeCharacterPose(e.target.value as MannequinPose)}
-                        >
-                            {POSE_OPTIONS.map((opt) => (
-                                <option key={opt.value} value={opt.value}>{selectedObjectLabel}: {opt.label}</option>
-                            ))}
-                        </select>
-                    )}
-                </div>
+                {/* ギズモ切替と選択キャラの姿勢 (オブジェクトを動かす画面だけ) */}
+                {objectTools !== undefined && (
+                    <div className={styles['camera-strip__gizmo']}>
+                        <Tooltip content="オブジェクト移動ギズモ (W)">
+                            <button
+                                type="button"
+                                className={[styles['camera-strip__chip'], objectTools.transformMode === 'translate' ? styles['camera-strip__chip--on'] : ''].join(' ')}
+                                onClick={() => objectTools.onChangeTransformMode('translate')}
+                            >
+                                <Icon icon="material-symbols:open-with" width={16} /><span>移動</span>
+                            </button>
+                        </Tooltip>
+                        <Tooltip content="オブジェクト回転ギズモ (E)">
+                            <button
+                                type="button"
+                                className={[styles['camera-strip__chip'], objectTools.transformMode === 'rotate' ? styles['camera-strip__chip--on'] : ''].join(' ')}
+                                onClick={() => objectTools.onChangeTransformMode('rotate')}
+                            >
+                                <Icon icon="material-symbols:360" width={16} /><span>回転</span>
+                            </button>
+                        </Tooltip>
+                        {objectTools.selectedObjectLabel !== null && objectTools.selectedCharacterPose !== null && (
+                            <select
+                                className={styles['camera-strip__pose-select']}
+                                value={objectTools.selectedCharacterPose}
+                                aria-label={`${objectTools.selectedObjectLabel} の姿勢`}
+                                onChange={(e) => objectTools.onChangeCharacterPose(e.target.value as MannequinPose)}
+                            >
+                                {POSE_OPTIONS.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>{objectTools.selectedObjectLabel}: {opt.label}</option>
+                                ))}
+                            </select>
+                        )}
+                    </div>
+                )}
 
                 <div className={styles['camera-strip__actions']}>
                     <button
@@ -562,31 +579,26 @@ export function PrevisCameraStrip({
                     >
                         <Icon icon="material-symbols:tune" width={17} /><span>構図</span>
                     </button>
-                    <Tooltip content="カメラを初期位置へ戻す">
-                        <button type="button" className={styles['camera-strip__icon-btn']} aria-label="初期位置" onClick={onResetCamera}>
+                    <Tooltip content={resetTooltip}>
+                        <button type="button" className={styles['camera-strip__icon-btn']} aria-label={resetTooltip} onClick={onResetCamera}>
                             <Icon icon="material-symbols:restart-alt" width={18} />
                         </button>
                     </Tooltip>
-                    <Tooltip content="現在の撮影枠を PNG として保存">
-                        <button
-                            type="button"
-                            className={styles['camera-strip__chip']}
-                            disabled={isCapturing === true}
-                            onClick={onCaptureSnapshot}
-                        >
-                            <Icon icon="material-symbols:photo-camera" width={17} /><span>スナップ</span>
-                        </button>
-                    </Tooltip>
-                    <button type="button" className={styles['camera-strip__chip']} onClick={onDiscard}>
-                        <Icon icon="material-symbols:close" width={17} /><span>破棄</span>
-                    </button>
-                    <button
-                        type="button"
-                        className={[styles['camera-strip__chip'], styles['camera-strip__chip--primary']].join(' ')}
-                        onClick={onCommit}
-                    >
-                        <Icon icon="material-symbols:check" width={17} /><span>この構図で確定</span>
-                    </button>
+                    {actions.map((action) => {
+                        const button = (
+                            <button
+                                key={action.key}
+                                type="button"
+                                className={[styles['camera-strip__chip'], action.isPrimary === true ? styles['camera-strip__chip--primary'] : ''].join(' ')}
+                                disabled={action.isDisabled === true || action.isLoading === true}
+                                aria-busy={action.isLoading === true ? true : undefined}
+                                onClick={action.onPress}
+                            >
+                                <Icon icon={action.isLoading === true ? 'svg-spinners:ring-resize' : action.icon} width={17} /><span>{action.label}</span>
+                            </button>
+                        );
+                        return action.tooltip !== undefined ? <Tooltip key={action.key} content={action.tooltip}>{button}</Tooltip> : button;
+                    })}
                 </div>
             </div>
         </div>

@@ -22,6 +22,8 @@ interface PrevisWorldObject {
     rotation: [number, number, number];
     scale: [number, number, number];
     color?: string;
+    /** 床として扱い、深度画像で床を除く指定のときに隠すか */
+    isFloor?: boolean;
 }
 
 /** ワールド内のキャラクター配置定義 */
@@ -73,6 +75,26 @@ export interface PrevisReadout {
     eyeHeight: number | null;
 }
 
+/** カラー画像と深度画像の撮影の指定 */
+export interface ShotDepthCaptureOptions {
+    width: number;
+    height: number;
+    /** この距離 (m) より手前を白 (255) にする */
+    nearMeters: number;
+    /** この距離 (m) より奥を黒 (0) にする */
+    farMeters: number;
+    /** 深度画像だけ床 (組み込みの床と isFloor のオブジェクト) を隠すか */
+    excludeFloor: boolean;
+}
+
+/** カラー画像と深度画像の撮影結果 */
+export interface ShotDepthCapture {
+    /** 撮影枠の中身の PNG (被写界深度と露出を反映) */
+    color: Blob;
+    /** カメラ前方距離を線形に正規化した 8bit のグレースケール。上の行から順に width × height 画素を並べる */
+    depth: Uint8Array;
+}
+
 const FINAL_VERTEX = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
 const FINAL_FRAGMENT = /* glsl */ `
 ${THREE.ShaderChunk.tonemapping_pars_fragment}
@@ -84,6 +106,24 @@ void main() {
     color = NeutralToneMapping(color);
     gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
     #include <colorspace_fragment>
+}
+`;
+// 深度バッファーから depth-of-field.ts と同じ逆射影でカメラ前方距離 (-z / w) を復元し、手前白・奥黒へ線形に割り当てる
+// トーンマッピングとガンマ変換を通さないよう、colorspace_fragment は含めない
+const DEPTH_FRAGMENT = /* glsl */ `
+precision highp float;
+uniform sampler2D tDepth;
+uniform mat4 uProjInv;
+uniform float uNear;
+uniform float uFar;
+varying vec2 vUv;
+void main() {
+    float z = texture2D(tDepth, vUv).r;
+    vec4 view = uProjInv * vec4(vUv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0);
+    float distance = -view.z / view.w;
+    // 何も描かれていない画素 (遠クリップ面) は最も奥として黒にする
+    float value = z >= 1.0 ? 0.0 : clamp((uFar - distance) / (uFar - uNear), 0.0, 1.0);
+    gl_FragColor = vec4(value, value, value, 1.0);
 }
 `;
 
@@ -136,6 +176,9 @@ export class PrevisEngine {
     private thumbOutputTarget: THREE.WebGLRenderTarget | null = null;
     private thumbCanvas: HTMLCanvasElement | null = null;
     private thumbPixels: Uint8Array | null = null;
+
+    /** 編集モードのクリックでオブジェクトを選んでギズモを付けるか (撮影だけの画面では false にし、クリックはピント合わせだけに使う) */
+    isObjectSelectable = true;
 
     /** カメラ状態が変化したときに呼ばれる */
     onCameraChange: (state: PrevisCameraState, readout: PrevisReadout) => void = () => {};
@@ -261,6 +304,7 @@ export class PrevisEngine {
                     this.rig.state.focusDistance = Math.max(depth, 0.2);
                     this.rig.apply();
                 }
+                if (this.isObjectSelectable === false) return;
                 const pickedId = this.findPrevisObjectId(hit.object);
                 this.selectObject(pickedId);
                 return;
@@ -396,8 +440,10 @@ export class PrevisEngine {
      *
      * @param world ワールド定義 (null なら空の標準空間)
      * @param assetBaseUrl ワールドの Assets フォルダ配信 URL 接頭辞 (例: `/api/files/<projectId>/03_Previs/Worlds/<name>/`)
+     * @param options isAssetStrict が true なら、.glb を読めなかったときに箱で代用せず、欠けたアセット名を添えて失敗する
      */
-    async loadWorld(world: PrevisWorldData | null, assetBaseUrl: string): Promise<void> {
+    async loadWorld(world: PrevisWorldData | null, assetBaseUrl: string, options: { isAssetStrict?: boolean } = {}): Promise<void> {
+        const isAssetStrict = options.isAssetStrict === true;
         const token = ++this.loadToken;
         this.activeWorld = world;
         this.assetBaseUrl = assetBaseUrl;
@@ -442,6 +488,7 @@ export class PrevisEngine {
                     .filter((url) => this.glbCache.has(url) === false),
             ),
         ];
+        const failedAssets: string[] = [];
         if (uniqueGlbUrls.length > 0) {
             let cursor = 0;
             const concurrency = Math.min(8, uniqueGlbUrls.length);
@@ -458,15 +505,20 @@ export class PrevisEngine {
                         this.glbCache.set(url, gltf.scene);
                     } catch (error) {
                         console.warn('Failed to prefetch glb asset', url, error);
+                        failedAssets.push(decodeURI(url.slice(this.assetBaseUrl.length)));
                     }
                 }
             }));
         }
         if (this.isLoadAborted(token) === true) return;
+        // 撮影では代わりの箱で描いた画像を成功として残さないよう、欠けたアセットをまとめて知らせる
+        if (isAssetStrict === true && failedAssets.length > 0) {
+            throw new Error(`3D アセットを読み込めませんでした (${failedAssets.join('、')})。ワールドのフォルダに .glb があるか確認してください。`);
+        }
 
         // プリミティブと .glb アセットを配置する (キャッシュ済みのため同期的に高速構築できる)
         for (const obj of world.objects) {
-            const node = await this.createWorldObjectNode(obj, defaultColor, world.useFlatPrevisShading);
+            const node = await this.createWorldObjectNode(obj, defaultColor, world.useFlatPrevisShading, isAssetStrict);
             if (this.isLoadAborted(token) === true) {
                 disposeObjectTree(node, false);
                 return;
@@ -478,7 +530,7 @@ export class PrevisEngine {
                 obj.rotation[2] * THREE.MathUtils.DEG2RAD,
             );
             node.scale.set(...obj.scale);
-            node.userData = { ...node.userData, previsObjectId: obj.id, previsKind: obj.kind };
+            node.userData = { ...node.userData, previsObjectId: obj.id, previsKind: obj.kind, isFloor: obj.isFloor === true };
             this.worldRoot.add(node);
             this.objectMap.set(obj.id, node);
         }
@@ -726,6 +778,40 @@ export class PrevisEngine {
      * @returns PNG 画像の Blob
      */
     async captureShotBlob(outWidth: number, outHeight: number): Promise<Blob> {
+        return this.captureShot(outWidth, outHeight, null).color;
+    }
+
+    /**
+     * 撮影枠の中身をカラー画像と、同じ描画パスの深度バッファーから作る線形の深度画像として撮影する
+     *
+     * 深度はカメラ前方距離を [nearMeters, farMeters] で手前白・奥黒へ線形に割り当て、被写界深度・露出・ガンマを通さない。
+     *
+     * @param options 解像度・深度の範囲・床を除くか
+     * @returns カラーの PNG と 8bit グレースケールの深度
+     */
+    async captureShotWithDepth(options: ShotDepthCaptureOptions): Promise<ShotDepthCapture> {
+        if (!(options.nearMeters >= 0 && options.nearMeters < options.farMeters)) {
+            throw new Error('深度の手前の距離は奥の距離より小さくしてください。');
+        }
+        // WebGL のコンテキストを失った状態では真っ黒な画像になるため、書き出す前に失敗させる
+        if (this.renderer.getContext().isContextLost() === true) {
+            throw new Error('3D の描画を初期化できませんでした (WebGL のコンテキストが失われています)。');
+        }
+        const { color, depth } = this.captureShot(options.width, options.height, options);
+        return { color: await color, depth: depth! };
+    }
+
+    /**
+     * 撮影枠の中身を描画し、PNG のエンコードを始める。深度の指定があれば同じ描画の深度バッファーから深度画像も読む
+     *
+     * PNG のエンコードを待つ前に描画状態を戻すため、この関数は await を挟まずに描画と読み出しを終える。
+     *
+     * @param outWidth 書き出し幅 (px)
+     * @param outHeight 書き出し高さ (px)
+     * @param depthOptions 深度画像の指定 (null なら深度を読まない)
+     * @returns エンコード中の PNG と、深度画像 (指定がなければ null)
+     */
+    private captureShot(outWidth: number, outHeight: number, depthOptions: ShotDepthCaptureOptions | null): { color: Promise<Blob>; depth: Uint8Array | null } {
         const shotCamera = this.rig.createShotCamera();
         const prevGrid = this.gridHelper.visible;
         const helper = this.transformControls.getHelper();
@@ -799,13 +885,17 @@ export class PrevisEngine {
             }
             ctx.putImageData(imageData, 0, 0);
 
+            // 深度は被写界深度で読み替える前の、カラーと同じ描画の深度バッファーから読む
+            const depth = depthOptions !== null ? this.readLinearDepth(shotCamera, shotTarget, depthOptions) : null;
+
             // PNG のエンコード中にもプレビューの DoF と編集補助を使えるようにする
-            return new Promise<Blob>((resolve, reject) => {
+            const color = new Promise<Blob>((resolve, reject) => {
                 tempCanvas.toBlob((result) => {
                     if (result) resolve(result);
                     else reject(new Error('PNG のエンコードに失敗しました。'));
                 }, 'image/png');
             });
+            return { color, depth };
         } finally {
             this.renderer.setRenderTarget(null);
             shotTarget.depthTexture?.dispose();
@@ -816,6 +906,78 @@ export class PrevisEngine {
             this.dof.setSize(Math.max(Math.round(this.width * pixelRatio), 2), Math.max(Math.round(this.height * pixelRatio), 2));
             this.gridHelper.visible = prevGrid;
             helper.visible = prevHelper;
+        }
+    }
+
+    /**
+     * 撮影の深度バッファーからカメラ前方距離を復元し、手前白・奥黒の 8bit グレースケールにする
+     *
+     * 床を除く指定のときは、組み込みの床と isFloor のオブジェクトを隠して深度だけを描き直し、直後に表示を戻す。
+     *
+     * @param shotCamera 撮影用カメラ
+     * @param shotTarget カラーを描いたレンダーターゲット (深度テクスチャ付き)
+     * @param options 深度の範囲と床を除くか
+     * @returns 上の行から並べた width × height 画素のグレースケール
+     */
+    private readLinearDepth(shotCamera: THREE.PerspectiveCamera, shotTarget: THREE.WebGLRenderTarget, options: ShotDepthCaptureOptions): Uint8Array {
+        const { width, height } = options;
+        const hiddenNodes: THREE.Object3D[] = [];
+        let floorlessTarget: THREE.WebGLRenderTarget | null = null;
+        const depthTarget = new THREE.WebGLRenderTarget(width, height, { type: THREE.UnsignedByteType, colorSpace: THREE.NoColorSpace });
+        const depthMaterial = new THREE.ShaderMaterial({
+            vertexShader: FINAL_VERTEX,
+            fragmentShader: DEPTH_FRAGMENT,
+            uniforms: {
+                tDepth: { value: shotTarget.depthTexture },
+                uProjInv: { value: shotCamera.projectionMatrixInverse.clone() },
+                uNear: { value: options.nearMeters },
+                uFar: { value: options.farMeters },
+            },
+            depthTest: false,
+            depthWrite: false,
+        });
+        try {
+            if (options.excludeFloor === true) {
+                const floors: THREE.Object3D[] = [this.floorMesh];
+                this.worldRoot.traverse((node) => {
+                    if (node.userData?.isFloor === true) floors.push(node);
+                });
+                for (const node of floors) {
+                    if (node.visible === false) continue;
+                    node.visible = false;
+                    hiddenNodes.push(node);
+                }
+                floorlessTarget = new THREE.WebGLRenderTarget(width, height, {
+                    type: THREE.HalfFloatType,
+                    colorSpace: THREE.LinearSRGBColorSpace,
+                    samples: 4,
+                    depthTexture: new THREE.DepthTexture(width, height, THREE.FloatType),
+                });
+                this.renderer.setRenderTarget(floorlessTarget);
+                this.renderer.clear();
+                this.renderer.render(this.scene, shotCamera);
+                depthMaterial.uniforms.tDepth.value = floorlessTarget.depthTexture;
+            }
+            this.finalQuad.material = depthMaterial;
+            this.renderer.setRenderTarget(depthTarget);
+            this.finalQuad.render(this.renderer);
+            const pixels = new Uint8Array(width * height * 4);
+            this.renderer.readRenderTargetPixels(depthTarget, 0, 0, width, height, pixels);
+            const gray = new Uint8Array(width * height);
+            // WebGL のピクセル配列は下の行から並ぶため、上の行から並べ直して R だけを取り出す
+            for (let y = 0; y < height; y++) {
+                const sourceRow = (height - 1 - y) * width * 4;
+                const destinationRow = y * width;
+                for (let x = 0; x < width; x++) gray[destinationRow + x] = pixels[sourceRow + x * 4];
+            }
+            return gray;
+        } finally {
+            for (const node of hiddenNodes) node.visible = true;
+            this.finalQuad.material = this.finalMaterial;
+            floorlessTarget?.depthTexture?.dispose();
+            floorlessTarget?.dispose();
+            depthTarget.dispose();
+            depthMaterial.dispose();
         }
     }
 
@@ -1003,6 +1165,7 @@ export class PrevisEngine {
         obj: PrevisWorldObject,
         defaultColor: string,
         useFlatPrevisShading: boolean,
+        isAssetStrict: boolean,
     ): Promise<THREE.Object3D> {
         const tint = new THREE.Color(obj.color || defaultColor);
         const material = new THREE.MeshStandardMaterial({
@@ -1041,6 +1204,11 @@ export class PrevisEngine {
                 material.dispose();
                 return cloned;
             } catch (error) {
+                // 撮影では箱で代用した画像を残さず、どのアセットが欠けたかを返す
+                if (isAssetStrict === true) {
+                    material.dispose();
+                    throw new Error(`3D アセットを読み込めませんでした (${obj.assetPath})。ワールドのフォルダに .glb があるか確認してください。`, { cause: error });
+                }
                 console.warn('Failed to load glb asset, falling back to box', obj.assetPath, error);
             }
         }

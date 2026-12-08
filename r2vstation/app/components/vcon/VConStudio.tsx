@@ -5,13 +5,13 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import { ContextMenu } from '~/components/ContextMenu';
 import { ListPaneResizeHandle } from '~/components/ListPaneResizeHandle';
+import { PrevisCameraStrip } from '~/components/previs/PrevisCameraStrip';
+import { PrevisFinderOverlay } from '~/components/previs/PrevisFinderOverlay';
 import { ProjectSwitcherButton } from '~/components/ProjectSwitcherButton';
 import { Canvas2DEditor } from '~/components/vcon/Canvas2DEditor';
 import { CharacterSettingsModal } from '~/components/vcon/CharacterSettingsModal';
 import { LinkedSessionDrawer } from '~/components/vcon/LinkedSessionDrawer';
 import { MaterialQuickModal } from '~/components/vcon/MaterialQuickModal';
-import { PrevisCameraStrip } from '~/components/vcon/PrevisCameraStrip';
-import { PrevisFinderOverlay } from '~/components/vcon/PrevisFinderOverlay';
 import { StoryboardPane } from '~/components/vcon/StoryboardPane';
 import { VConProjectSettingsModal, resolveAspectPresetId } from '~/components/vcon/VConProjectSettingsModal';
 import { VConTimeline } from '~/components/vcon/VConTimeline';
@@ -26,6 +26,7 @@ import {
     serializedToPrevisCamera,
 } from '~/previs/interpolation';
 import { PrevisEngine } from '~/previs/previs-engine';
+import { buildWorldDefaultPoses } from '~/previs/previs-shot';
 import {
     deleteCachedCutThumbnail,
     getCachedCutThumbSignature,
@@ -42,9 +43,9 @@ import {
 import styles from './VConStudio.module.scss';
 
 import type { ContextMenuItem, ContextMenuPosition } from '~/components/ContextMenu';
+import type { PrevisGuidesState, PrevisReferenceOverlayState } from '~/components/previs/PrevisFinderOverlay';
 import type { CanvasImageOption } from '~/components/vcon/Canvas2DEditor';
 import type { DrawerSessionSummary, GeneralVideoOption } from '~/components/vcon/LinkedSessionDrawer';
-import type { PrevisGuidesState, PrevisReferenceOverlayState } from '~/components/vcon/PrevisFinderOverlay';
 import type { VConAspectPreset } from '~/components/vcon/VConProjectSettingsModal';
 import type { AudioFileOption, VConAudioTrackItem, VConCutItem, VConVideoItem } from '~/components/vcon/VConTimeline';
 import type { PrevisCameraState } from '~/previs/camera-rig';
@@ -226,30 +227,6 @@ function computeFinderRect(width: number, height: number, aspect: number, isEdit
         width: Math.round(fw),
         height: Math.round(fh),
     };
-}
-
-/**
- * ワールド定義から初期オブジェクト・キャラクター姿勢マップを構築する
- *
- * @param world 対象の 3D ワールド定義
- * @returns オブジェクト ID ごとの初期姿勢辞書
- */
-function buildWorldDefaultPoses(world: PrevisWorldData | null): Record<string, SerializedObjectPose> {
-    if (world === null) return {};
-    const map: Record<string, SerializedObjectPose> = {};
-    for (const obj of world.objects) {
-        map[obj.id] = { position: [...obj.position], rotation: [...obj.rotation], scale: [...obj.scale] };
-    }
-    for (const ch of world.characters) {
-        map[ch.id] = {
-            position: [...ch.position],
-            rotation: [0, ch.rotationY, 0],
-            headYaw: ch.headYaw,
-            headPitch: ch.headPitch,
-            pose: ch.pose,
-        };
-    }
-    return map;
 }
 
 /**
@@ -2465,10 +2442,22 @@ export function VConStudio({
                                     reference={referenceOverlay.value}
                                     isFocusAuto={isFocusAuto.value}
                                     isFaceFocus={isFaceFocus.value}
-                                    transformMode={transformMode.value}
-                                    selectedObjectLabel={selectedCharMeta?.label ?? null}
-                                    selectedCharacterPose={selectedCharMeta?.pose ?? null}
-                                    isCapturing={isExporting.value}
+                                    objectTools={{
+                                        transformMode: transformMode.value,
+                                        selectedObjectLabel: selectedCharMeta?.label ?? null,
+                                        selectedCharacterPose: selectedCharMeta?.pose ?? null,
+                                        onChangeTransformMode: (mode) => {
+                                            transformMode.value = mode;
+                                            engineRef.current?.setTransformMode(mode);
+                                        },
+                                        onChangeCharacterPose: (pose) => {
+                                            if (selectedCharMeta === null) return;
+                                            const prevObj = draftObjects.peek()[selectedCharMeta.id] ?? { position: [0, 0, 0], rotation: [0, 0, 0] };
+                                            const nextMap = { ...draftObjects.peek(), [selectedCharMeta.id]: { ...prevObj, pose } };
+                                            draftObjects.value = nextMap;
+                                            engineRef.current?.applyFrameState(draftCamera.peek(), nextMap);
+                                        },
+                                    }}
                                     onUpdateCamera={(patch) => {
                                         const next = { ...draftCamera.peek(), ...patch };
                                         draftCamera.value = next;
@@ -2485,17 +2474,6 @@ export function VConStudio({
                                         isFaceFocus.value = face;
                                         engineRef.current?.setFocusOptions(auto, face);
                                     }}
-                                    onChangeTransformMode={(mode) => {
-                                        transformMode.value = mode;
-                                        engineRef.current?.setTransformMode(mode);
-                                    }}
-                                    onChangeCharacterPose={(pose) => {
-                                        if (selectedCharMeta === null) return;
-                                        const prevObj = draftObjects.peek()[selectedCharMeta.id] ?? { position: [0, 0, 0], rotation: [0, 0, 0] };
-                                        const nextMap = { ...draftObjects.peek(), [selectedCharMeta.id]: { ...prevObj, pose } };
-                                        draftObjects.value = nextMap;
-                                        engineRef.current?.applyFrameState(draftCamera.peek(), nextMap);
-                                    }}
                                     onResetCamera={() => {
                                         const reset = defaultPrevisCameraState();
                                         draftCamera.value = reset;
@@ -2505,17 +2483,26 @@ export function VConStudio({
                                             engine.rig.apply();
                                         }
                                     }}
-                                    onCaptureSnapshot={() => {
-                                        const engine = engineRef.current;
-                                        if (engine === null) return;
-                                        isExporting.value = true;
-                                        const { width, height } = vcon.peek().resolution;
-                                        void engine.captureShotBlob(Math.max(width, 320), Math.max(height, 320))
-                                            .then((blob) => onCaptureSnapshot(blob, selectedCut?.title ?? 'Previs'))
-                                            .finally(() => { isExporting.value = false; });
-                                    }}
-                                    onCommit={commitEditMode}
-                                    onDiscard={discardEditMode}
+                                    actions={[
+                                        {
+                                            key: 'snapshot',
+                                            icon: 'material-symbols:photo-camera',
+                                            label: 'スナップ',
+                                            tooltip: '現在の撮影枠を PNG として保存',
+                                            isDisabled: isExporting.value,
+                                            onPress: () => {
+                                                const engine = engineRef.current;
+                                                if (engine === null) return;
+                                                isExporting.value = true;
+                                                const { width, height } = vcon.peek().resolution;
+                                                void engine.captureShotBlob(Math.max(width, 320), Math.max(height, 320))
+                                                    .then((blob) => onCaptureSnapshot(blob, selectedCut?.title ?? 'Previs'))
+                                                    .finally(() => { isExporting.value = false; });
+                                            },
+                                        },
+                                        { key: 'discard', icon: 'material-symbols:close', label: '破棄', onPress: discardEditMode },
+                                        { key: 'commit', icon: 'material-symbols:check', label: 'この構図で確定', isPrimary: true, onPress: commitEditMode },
+                                    ]}
                                 />
                             </>
                         )}

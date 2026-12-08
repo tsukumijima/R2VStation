@@ -14,6 +14,8 @@
     backdrop-filter: blur(12px);
     transform: translateX(-50%);
     font-size: 13px;
+    // バーの幅に応じて操作の箱を折り返すため、バー自身をコンテナにする
+    container: camera-strip / inline-size;
 
     &__primary,
     &__secondary {
@@ -339,5 +341,92 @@
         grid-template-columns: repeat(3, 1fr);
         gap: 6px;
         margin-top: 10px;
+    }
+
+    // docked はステージに重ねず下に置く (ビューポートを操作バーで隠さない)
+    &--docked {
+        position: relative;
+        bottom: auto;
+        left: auto;
+        flex-shrink: 0;
+        width: 100%;
+        border-width: 1px 0 0;
+        border-radius: 0;
+        transform: none;
+    }
+}
+
+// バーが狭いときは1行に収めず、焦点距離を1行に、残りの箱と操作を折り返して並べる
+@container camera-strip (width < 1180px) {
+    .camera-strip__primary,
+    .camera-strip__secondary {
+        flex-wrap: wrap;
+    }
+
+    .camera-strip__box--focal {
+        flex-basis: 100%;
+    }
+
+    .camera-strip__box--aperture,
+    .camera-strip__box--focus {
+        flex-basis: 280px;
+    }
+
+    .camera-strip__box--mini {
+        flex-basis: 180px;
+    }
+
+    .camera-strip__actions {
+        flex: 1 1 100%;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+    }
+}
+
+// スマホでは操作の箱を縦に並べてバーの中を縦にスクロールし、撮影の操作はスクロールしなくても押せるよう先頭に出す
+@media (width < 1024px) {
+    .camera-strip--docked {
+        max-height: 100%;
+        overflow-y: auto;
+        // backdrop-filter は固定配置のポップオーバーの基準を変えてしまうため外す
+        backdrop-filter: none;
+        overscroll-behavior: contain;
+
+        .camera-strip__primary,
+        .camera-strip__secondary {
+            display: contents;
+        }
+
+        .camera-strip__box {
+            flex: 0 0 auto;
+        }
+
+        // 焦点距離は目盛りの数字が重ならないよう、スライダーを2行目に回して全幅で使う
+        .camera-strip__box--focal {
+            grid-template-columns: auto 1fr auto;
+            grid-template-rows: auto 34px;
+            height: auto;
+            padding-block: 6px;
+        }
+
+        .camera-strip__box--focal .camera-strip__range-marks {
+            grid-column: 1 / -1;
+        }
+
+        .camera-strip__actions {
+            flex-wrap: wrap;
+            justify-content: flex-end;
+            order: -1;
+        }
+
+        .camera-strip__popover {
+            position: fixed;
+            right: 8px;
+            bottom: 8px;
+            left: 8px;
+            width: auto;
+            max-height: 70vh;
+            overflow-y: auto;
+        }
     }
 }
