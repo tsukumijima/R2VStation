@@ -32,7 +32,6 @@ beforeAll(async () => {
     const projectPath = `/projects/${project.id}`;
     const session = await client.action<{ id: string }>(projectPath, { intent: 'createSession', name: 'Session A' });
     sessionPath = `${projectPath}/sessions/${session.id}`;
-    await client.action('/library', { intent: 'createBlock', name: 'Sample Block', content: { paragraphs: [[{ type: 'text', text: 'Sample text' }]] } });
     // スマホの作品一覧に、指でスクロールできるだけの項目を用意する
     for (let index = 1; index <= 12; index++) {
         await client.action('/', { intent: 'createProject', name: `Sample Project ${index}` });
@@ -141,9 +140,9 @@ describe('ボトムシートのドラッグ', () => {
             await page.route('**/library.data*', (route) => {
                 if (route.request().method() !== 'POST') return route.fallback();
             });
-            await page.getByRole('button', { name: 'Sample Block をごみ箱に移す' }).click();
-            const dialog = page.getByRole('dialog', { name: '定型文ブロックをごみ箱に移す' });
-            await dialog.getByRole('button', { name: 'ごみ箱に移す', exact: true }).click();
+            await page.getByRole('button', { name: 'キャラ追加' }).click();
+            const dialog = page.getByRole('dialog');
+            await dialog.getByRole('button', { name: /保存/ }).click();
             await expect.poll(() => dialog.getAttribute('data-sheet-draggable')).toBeNull();
             const cdp = await enableTouch(page);
             const originalY = (await dialog.boundingBox())!.y;

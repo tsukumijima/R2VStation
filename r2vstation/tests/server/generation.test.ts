@@ -106,7 +106,6 @@ describe('ModelArk のモックへの承認から取り込みまで', () => {
     let sessionPath: string;
     let route: string;
     let composition: Composition;
-    let block: { id: string; name: string };
     let reservation: Take & { sentPrompt: string; version: number };
     let resumeEstimate: number;
 
@@ -137,10 +136,9 @@ describe('ModelArk のモックへの承認から取り込みまで', () => {
         const image: Reference = { refId: randomUUID(), path: path.relative(projectsRoot, imagePath).split(path.sep).join('/'), kind: 'image', identity: await identify(imagePath) };
         const audio: Reference = { refId: randomUUID(), path: path.relative(projectsRoot, audioPath).split(path.sep).join('/'), kind: 'audio', identity: await identify(audioPath) };
         const originalImage = await readFile(imagePath);
-        block = await client.action('/library', { intent: 'createBlock', name: 'Visual style', content: { paragraphs: [[{ type: 'text', text: 'Style for ' }, { type: 'ref', identity: image.identity, path: image.path }]] } });
         composition = {
             engine: { ...session.draft.engine, draft: false }, references: [image, audio],
-            prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: 'Sample subject ' }, { type: 'ref', refId: image.refId }, { type: 'text', text: ' with ' }, { type: 'ref', refId: audio.refId }]] }, { type: 'block', blockId: block.id }] },
+            prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: 'Sample subject ' }, { type: 'ref', refId: image.refId }, { type: 'text', text: ' with ' }, { type: 'ref', refId: audio.refId }]] }] },
         } as Composition;
         await client.action(route, { intent: 'saveDraft', draft: composition });
         const quote = await client.action(route, { intent: 'estimateGeneration' });
@@ -151,7 +149,7 @@ describe('ModelArk のモックへの承認から取り込みまで', () => {
         const record = JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8'));
         expect(record.versions).toHaveLength(1);
         expect(completed.approval).toBeTruthy();
-        expect(completed.sentPrompt).toBe('Sample subject @Image1 with @Audio1\nStyle for @Image1');
+        expect(completed.sentPrompt).toBe('Sample subject @Image1 with @Audio1');
         expect(completed.cost?.actualJpy).toBeGreaterThan(0);
         expect(await readFile(imagePath)).toEqual(originalImage);
         const request = createdRequest(completed.job?.engineJobId);
@@ -184,18 +182,10 @@ describe('ModelArk のモックへの承認から取り込みまで', () => {
         expect(reservation.status).toBe('reserved');
         expect(reservation.approval).toBeUndefined();
         await client.action('/approvals', { intent: 'cancelGeneration', projectID: project.id, sessionID: session.id, takeID: cancelled.id });
-        await client.action('/library', { intent: 'editBlock', blockID: block.id, name: block.name, content: { paragraphs: [[{ type: 'text', text: 'New style' }]] } });
         await client.action('/approvals', { intent: 'approveReservation', projectID: project.id, sessionID: session.id, takeID: reservation.id, approvedEstimateJpy: reservation.cost!.estimatedJpy });
         const completed = await waitTake(sessionPath, reservation.id, 'completed');
         expect(completed.sentPrompt).toBe(reservation.sentPrompt);
         expect(JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).takes.find((item: Take) => item.id === cancelled.id).status).toBe('deleted');
-    });
-
-    it('ブロックを編集した後の予約は新しい版として記録する', async () => {
-        const updated = await client.action(route, { intent: 'reserveGeneration', composition });
-        expect(updated.version).toBeGreaterThan(reservation.version);
-        expect(updated.sentPrompt).toMatch(/New style/);
-        await client.action('/approvals', { intent: 'cancelGeneration', projectID: project.id, sessionID: session.id, takeID: updated.id });
     });
 
     it('Draft の完了から本生成を投入し、Draft のタスクを指定した 1080p で送る', async () => {

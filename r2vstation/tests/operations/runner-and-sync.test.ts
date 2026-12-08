@@ -9,7 +9,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 
 
 import { configSchema } from '~/.server/config';
-import { expandPrompt } from '~/.server/engines/prompt';
 import { ModelArkAdapter } from '~/.server/engines/providers/modelark/adapter';
 import { locateReference, type ReferenceSearch } from '~/.server/engines/references';
 import { identify, serialize } from '~/.server/fs';
@@ -272,10 +271,9 @@ describe('生成の完了確認と予算', () => {
         expect((await sessionJSON(f.sessionPath)).takes[0].status).toBe('completed');
     });
 
-    it('版の記録はブロックの編集と削除の後も、投入したプロンプトを復元できる', async () => {
-        const f = await createFixture('blocks');
-        const block = await f.operations.createBlock('Example block', { paragraphs: [[{ type: 'text', text: 'Original directions' }]] });
-        const input = { ...composition, prompt: { segments: [{ type: 'block', blockId: block.id }] } } as Composition;
+    it('同じ構成の版は重複して記録せず、予約と投入で同じ版番号を再利用する', async () => {
+        const f = await createFixture('versions');
+        const input = { ...composition, prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: 'Original directions' }]] }] } } as Composition;
         await f.operations.recordVersion(f.project.id, f.session.id, input);
         await f.operations.recordVersion(f.project.id, f.session.id, input);
         expect((await sessionJSON(f.sessionPath)).versions).toHaveLength(1);
@@ -284,13 +282,6 @@ describe('生成の完了確認と予算', () => {
         const second = await f.operations.reserveGeneration(f.project.id, f.session.id, { composition: input });
         expect(first.version).toBe(second.version);
         expect(first.sentPrompt).toBe('Original directions');
-        await f.operations.editBlock(block.id, 'Example block', { paragraphs: [[{ type: 'text', text: 'Changed directions' }]] });
-        const version = (await sessionJSON(f.sessionPath)).versions[0];
-        expect(expandPrompt(version.composition, version.blocks)).toBe('Original directions');
-        expect(version.blocks[0].id).toBe(block.id);
-        await rename(path.join(f.root, 'Library/PromptBlocks/Example block.json'), path.join(directory, 'removed-block.json'));
-        expect(await f.operations.listBlocks()).toHaveLength(0);
-        expect(expandPrompt(version.composition, version.blocks)).toBe('Original directions');
     });
 
     it('受付後に応答を失った投入は受付不明のまま予算を残し、再起動しても再送しない', async () => {

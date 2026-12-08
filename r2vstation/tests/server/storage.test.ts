@@ -12,7 +12,7 @@ import { TestServer } from '../helpers/server';
 import { createTempDirectory } from '../helpers/temp';
 import { waitFor } from '../helpers/wait';
 
-import type { LibraryLoaderData, ProjectLoaderData, SessionLoaderData } from '~/.server/route-handlers';
+import type { ProjectLoaderData, SessionLoaderData } from '~/.server/route-handlers';
 
 
 const directory = await createTempDirectory('storage');
@@ -195,18 +195,6 @@ describe('作品フォルダとファイルの手作業への追随', () => {
         expect(catalogRes.status).toBe(200);
         const catalog = ((await catalogRes.json()) as { references: ProjectLoaderData['references'] }).references;
         expect(catalog.find((entry) => entry.name === 'reference.png')?.description).toBe('Reference description');
-    });
-
-    it('定型文ブロックを作成・編集・ごみ箱へ移し、使用数を数える', async () => {
-        const block = await client.action('/library', { intent: 'createBlock', name: 'Example block', content: { paragraphs: [[{ type: 'text', text: 'Block text' }]] } });
-        const draft = { ...second.draft, prompt: { segments: [...second.draft.prompt.segments, { type: 'block', blockId: block.id }] } };
-        await client.action(secondRoute, { intent: 'saveDraft', draft });
-        expect((await client.loader<LibraryLoaderData>('/library')).blocks.find((entry) => entry.id === block.id)?.usageCount).toBe(1);
-        expect((await client.loader<SessionLoaderData>(secondRoute)).blocks.find((entry) => entry.id === block.id)?.usageCount).toBe(1);
-        await client.action('/library', { intent: 'editBlock', blockID: block.id, name: 'Edited block', content: { paragraphs: [[{ type: 'text', text: 'Changed text' }]] } });
-        expect((await client.loader<LibraryLoaderData>('/library')).blocks[0].name).toBe('Edited block');
-        await client.action('/library', { intent: 'deleteBlock', blockID: block.id });
-        expect((await client.loader<LibraryLoaderData>('/library')).blocks).toHaveLength(0);
     });
 
     // SSE の接続を開き、MCP と共有する操作からの通知を確認する

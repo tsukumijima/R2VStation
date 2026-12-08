@@ -35,15 +35,6 @@ export function registerSealedTools({ server, operations }: McpToolContext): voi
         return textResult({ message: '参照の説明を保存しました。', rootPath });
     });
 
-    server.registerTool('list_prompt_blocks', {
-        description: '共有ライブラリの定型文ブロックを一覧します。save_prompt_draft の全文に {{block:名前}} の行を書くと、そのブロックをプロンプトに配置できます。',
-        inputSchema: {}, annotations: readOnly,
-    }, async () => textResult((await operations.listBlocks()).map((block) => ({
-        id: block.id, name: block.name, usageCount: block.usageCount, updatedAt: block.updatedAt,
-        // ブロックの中の参照はファイルの身元で指すので、読めるようにファイル名で示す
-        text: block.content.paragraphs.map((paragraph) => paragraph.map((inline) => inline.type === 'text' ? inline.text : `@(${'path' in inline ? inline.path.split('/').at(-1) : '参照'})`).join('')).join('\n'),
-    }))));
-
     server.registerTool('list_characters', {
         description: '共有ライブラリのキャラクターと、その Character.json (身長 cm・頭身・識別色・基本説明) を一覧します。isSaved が false のキャラクターは既定値です。3D プリビズのワールドだけの上書きは get_previs_world の characterOverrides にあります。',
         inputSchema: {}, annotations: readOnly,

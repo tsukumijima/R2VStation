@@ -19,7 +19,7 @@ import { audioExtensions, fileConcurrency, identify, imageExtensions, mapConcurr
 import { Materials } from '~/.server/materials';
 import { captureFrame, MediaAccess, previewJpeg } from '~/.server/media';
 import { applyRatingUndo, captureRatingUndo, recomputeDerivedRatings, validateTakeCutsInvariants } from '~/.server/ratings';
-import { agentCutReviewEntrySchema, autoPolicySchema, blockContentSchema, blockSchema, compositionSchema, cutRatingSchema, folderSchema, generationGroup, projectSchema, ratingChangeSchema, ratingsSchema, sessionSchema, type AgentCutReviewEntry, type AutoPolicy, type Composition, type CutRating, type FileIdentity, type PromptBlock, type Ratings, type Session, type SessionQcCriteriaVersion, type Take, type UndoEntry } from '~/.server/schema';
+import { agentCutReviewEntrySchema, autoPolicySchema, compositionSchema, cutRatingSchema, folderSchema, generationGroup, projectSchema, ratingChangeSchema, ratingsSchema, sessionSchema, type AgentCutReviewEntry, type AutoPolicy, type Composition, type CutRating, type FileIdentity, type PromptBlock, type Ratings, type Session, type SessionQcCriteriaVersion, type Take, type UndoEntry } from '~/.server/schema';
 import { assertAbsent, type FileSync } from '~/.server/sync';
 import { readTileMetadata, tileMetadataPath, type TileMetadata } from '~/.server/tiles/metadata';
 import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSchema } from '~/.server/ui-state';
@@ -88,7 +88,6 @@ export const takeReviewInputSchema = z.object({
     takeMemo: z.string().max(agentMemoMaxLength, `メモは${agentMemoMaxLength}文字以内にしてください。`).optional(),
     audio: ratingsSchema.shape.audio.optional(),
 });
-export type BlockView = PromptBlock & { usageCount: number };
 export interface WorkerHealthCheckResult {
     ok: boolean;
     url: string;
@@ -434,8 +433,7 @@ export class Operations {
         // 参照の形式の検証と課金上の参照トークンの計算はモデルが受け持つ (本生成は下書きの見積もりを引き継ぐ)
         const { referenceTokens } = !sourceDraft && model.inspectReferences ? await model.inspectReferences(probes, input.engine) : { referenceTokens: 0 };
         const format = referenceFormatter(input.engine.engineId);
-        const blocks = sourceDraft ? session.versions.find((item) => item.version === sourceDraft!.version)?.blocks ?? [] :
-            (await this.readBlocks()).filter((block) => input.prompt.segments.some((segment) => segment.type === 'block' && segment.blockId === block.id)).map((block) => blockSchema.parse(block));
+        const blocks: PromptBlock[] = sourceDraft ? session.versions.find((item) => item.version === sourceDraft!.version)?.blocks ?? [] : [];
         const sentPrompt = sourceDraft?.sentPrompt ?? expandPrompt(input, blocks, format);
         const characterCount = countPromptCharacters(sentPrompt);
         // 本生成は下書きで送った全文をそのまま使うため、提供元の API が求めるプロンプトの必須条件は新しい入力にだけ掛ける
@@ -923,7 +921,7 @@ export class Operations {
     async readSession(projectID: string, sessionID: string) {
         const session = (await this.openProject(projectID)).sessions.find((entry) => entry.id === sessionID);
         if (!session) throw new Error('セッションが見つかりません。');
-        const blocks = await this.readBlocks();
+        const blocks: PromptBlock[] = [];
         // 編集途中でも内容を取得できるよう、展開の失敗は理由を添えて返す
         try { return { session, blocks, expandedPrompt: expandPrompt(session.draft, blocks), promptError: undefined }; }
         catch (error) { return { session, blocks, expandedPrompt: undefined, promptError: error instanceof Error ? error.message : String(error) }; }
@@ -1014,7 +1012,7 @@ export class Operations {
         // プロンプトの全文は作成前に解析し、書式の誤りで空のセッションだけが残らないようにする
         if (promptText !== undefined) {
             const base = draft ?? (kind === 'image' ? defaultImageComposition : defaultComposition);
-            draft = { ...base, prompt: { segments: parsePromptText(promptText, base.references, await this.readBlocks(), base.prompt.segments) } };
+            draft = { ...base, prompt: { segments: parsePromptText(promptText, base.references, [], base.prompt.segments) } };
         }
         // 種類に合わないエンジンの下書きは、作った後に生成できないので先に断る
         if (draft && (kind === 'image') !== isImageEngine(draft.engine)) throw new Error('セッションの種類に合うモデルを選んでください。');
@@ -1135,8 +1133,6 @@ export class Operations {
      * @returns 更新したセッション
      */
     async savePromptDraft(projectID: string, sessionID: string, prompt?: Composition['prompt'] | string, references?: Composition['references'], engine?: Composition['engine']): Promise<SessionView> {
-        // 全文の {{block:名前}} を定型文ブロックへ戻すため、ブロックの一覧はロックの外で読む
-        const blocks = typeof prompt === 'string' ? await this.readBlocks() : [];
         return this.changeSession(projectID, sessionID, (session) => {
             const draft = structuredClone(session.draft);
             if (references) draft.references = compositionSchema.shape.references.parse(references);
@@ -1146,7 +1142,7 @@ export class Operations {
             // 新しく指定した設定は、能力表で選べない組み合わせを保存前に断る
             if (engine) this.engineAbility(draft.engine);
             // 番号は種類ごとに数え、保存後の並べ替えにも追随する refId に変換する
-            if (typeof prompt === 'string') draft.prompt = { segments: parsePromptText(prompt, draft.references, blocks, session.draft.prompt.segments) };
+            if (typeof prompt === 'string') draft.prompt = { segments: parsePromptText(prompt, draft.references, [], session.draft.prompt.segments) };
             else if (prompt) draft.prompt = compositionSchema.shape.prompt.parse(prompt);
             session.draft = compositionSchema.parse(draft);
         });
@@ -1177,15 +1173,14 @@ export class Operations {
         }).parse(change);
         const project = await this.findProject(projectID);
         const appendPaths = await Promise.all((valid.appendPaths ?? []).map(async (inputPath) => (await this.resolveProjectPath(projectID, inputPath)).rootPath));
-        const blocks = valid.removeRefIds?.length ? await this.readBlocks() : [];
         return this.changeSession(projectID, sessionID, async (session) => {
             let references = structuredClone(session.draft.references);
             const removed = references.filter((reference) => valid.removeRefIds?.includes(reference.refId));
             const unknown = (valid.removeRefIds ?? []).filter((refId) => !references.some((reference) => reference.refId === refId));
             if (unknown.length) throw new Error('外す参照が参照欄にありません。get_session で参照の並びを読み直してください。');
-            // プロンプトの本文・定型文ブロック・ブロックの書き換えから使われている参照を外すと、送信全文を作れなくなる
+            // プロンプトの本文から使われている参照を外すと、送信全文を作れなくなる
             const inlines = session.draft.prompt.segments.flatMap((segment) => segment.type === 'text' ? segment.paragraphs.flat()
-                : [...(blocks.find((block) => block.id === segment.blockId)?.content.paragraphs.flat() ?? []), ...(segment.overrides ?? []).flatMap((override) => override.paragraph)]);
+                : (segment.overrides ?? []).flatMap((override) => override.paragraph));
             const used = removed.filter((reference) => inlines.some((inline) => inline.type === 'ref' && ('refId' in inline ? inline.refId === reference.refId : sameFile(inline.identity, reference.identity))));
             if (used.length) throw new Error(`プロンプトで使っている参照 (${used.map((reference) => path.posix.basename(reference.path)).join('・')}) は外せません。先にプロンプトからその参照を消してください。`);
             references = references.filter((reference) => !removed.includes(reference));
@@ -1290,8 +1285,8 @@ export class Operations {
      */
     async recordVersion(projectID: string, sessionID: string, composition: Composition): Promise<number> {
         const valid = compositionSchema.parse(composition);
-        const blocks = (await this.listBlocks()).filter((block) => valid.prompt.segments.some((segment) => segment.type === 'block' && segment.blockId === block.id)).map((block) => blockSchema.parse(block));
-        // 版を記録する前に、使用するブロックと参照を展開して確かめる
+        const blocks: PromptBlock[] = [];
+        // 版を記録する前に、使用する参照を展開して確かめる
         expandPrompt(valid, blocks);
         const result = await this.changeSession(projectID, sessionID, (session) => {
             const last = session.versions.at(-1);
@@ -2070,84 +2065,6 @@ export class Operations {
             }
         });
         return resolved.filter((entry): entry is ReferenceView => entry !== null);
-    }
-
-    /** 定型文ブロックの正本だけを読む。使用数を数えないので、展開や名前の解決に使う。
-     * @returns ブロック一覧
-     */
-    async readBlocks(): Promise<PromptBlock[]> {
-        const blocks: PromptBlock[] = [];
-        for (const filePath of await walk(path.join(this.config.projectsRoot, 'Library/PromptBlocks'))) {
-            if (filePath.endsWith('.json')) blocks.push(await readJSON(filePath, blockSchema));
-        }
-        return blocks;
-    }
-
-    /** 定型文ブロックと、現在それを使うセッション数を返す。
-     * @returns ブロック一覧
-     */
-    async listBlocks(): Promise<BlockView[]> {
-        const blocks = await this.readBlocks();
-        if (blocks.length === 0) return [];
-        const { projects } = await this.listProjects();
-        const sessionsByProject = await Promise.all(projects.map(async (project) =>
-            listSessions(await resolveInside(this.config.projectsRoot, project.path), { clone: false })));
-        const sessions: Session[] = sessionsByProject.flat().map((entry) => entry.data);
-        return blocks.map((block) => ({ ...block, usageCount: sessions.filter((session) =>
-            session.draft.prompt.segments.some((segment) => segment.type === 'block' && segment.blockId === block.id)).length }));
-    }
-
-    /** 定型文ブロックを作る。
-     * @param name ブロック名
-     * @param content ブロックの内容
-     * @returns 作ったブロック
-     */
-    async createBlock(name: string, content: PromptBlock['content']): Promise<PromptBlock> {
-        const validName = validateName(name);
-        const block = blockSchema.parse({ schemaVersion: 1, id: randomUUID(), name: validName, content: blockContentSchema.parse(content), updatedAt: new Date().toISOString() });
-        const filePath = await resolveInside(this.config.projectsRoot, path.join('Library/PromptBlocks', validName + '.json'));
-        await serialize(filePath, async () => { await assertAbsent(filePath); await writeJSON(filePath, blockSchema, block); });
-        this.sync.notify();
-        return block;
-    }
-
-    /** 定型文ブロックの元を編集する。
-     * @param blockID ブロック ID
-     * @param name 表示名
-     * @param content 内容
-     * @returns 更新したブロック
-     */
-    async editBlock(blockID: string, name: string, content: PromptBlock['content']): Promise<PromptBlock> {
-        const filePath = await this.findBlockPath(blockID);
-        return serialize(filePath, async () => {
-            const block = await readJSON(filePath, blockSchema);
-            block.name = validateName(name);
-            block.content = blockContentSchema.parse(content);
-            block.updatedAt = new Date().toISOString();
-            await writeJSON(filePath, blockSchema, block);
-            this.sync.notify();
-            return block;
-        });
-    }
-
-    /** 定型文ブロックをごみ箱へ送る。
-     * @param blockID ブロック ID
-     */
-    async deleteBlock(blockID: string): Promise<void> {
-        const filePath = await this.findBlockPath(blockID);
-        await serialize(filePath, () => recycle([filePath]));
-        this.sync.notify();
-    }
-
-    /** ID から定型文ブロックのパスを探す。
-     * @param blockID ブロック ID
-     * @returns 正本の絶対パス
-     */
-    private async findBlockPath(blockID: string): Promise<string> {
-        for (const filePath of await walk(path.join(this.config.projectsRoot, 'Library/PromptBlocks'))) {
-            if (filePath.endsWith('.json') && (await readJSON(filePath, blockSchema)).id === blockID) return filePath;
-        }
-        throw new Error('定型文ブロックが見つかりません。');
     }
 
     /** 作品 ID を正本から解決する。

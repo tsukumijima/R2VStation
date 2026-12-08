@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { defaultAutoPolicy } from '~/.server/auto-policy';
-import { autoPolicySchema, blockContentSchema, characterPatchSchema, compositionSchema, cutRatingSchema, ratingChangeSchema, vconSchema } from '~/.server/schema';
+import { autoPolicySchema, characterPatchSchema, compositionSchema, cutRatingSchema, ratingChangeSchema, vconSchema } from '~/.server/schema';
 import { uiStateChangeSchema, uploadDestinationSchema } from '~/.server/ui-state';
 import { workerOptionsSchema } from '~/.server/worker';
 import { backgroundServicesContext } from '~/context';
@@ -99,10 +99,9 @@ function toSessionListEntry(session: Pick<Session, 'id' | 'name' | 'kind' | 'cre
 export async function projectLoader({ context, params }: LoaderFunctionArgs) {
     const { operations } = context.get(backgroundServicesContext);
     const projectID = z.string().uuid().parse(params.projectId);
-    const [{ project, sessions }, currentState, blocks, characterNames] = await Promise.all([
+    const [{ project, sessions }, currentState, characterNames] = await Promise.all([
         operations.listProjectSessions(projectID),
         operations.readUIState(),
-        operations.listBlocks(),
         operations.listCharacterNames(),
     ]);
     const uiState = await operations.saveUIState({ lastProjectID: projectID, ...(currentState.lastProjectID !== projectID ? { lastSessionID: null } : {}) });
@@ -112,7 +111,6 @@ export async function projectLoader({ context, params }: LoaderFunctionArgs) {
         estimatedDurationSeconds: {} as Record<string, number | null>,
         references: [] as Awaited<ReturnType<typeof operations.searchReferences>>,
         characterNames,
-        blocks,
         uiState,
     };
 }
@@ -128,9 +126,8 @@ export async function sessionLoader({ context, params }: LoaderFunctionArgs) {
     const { operations } = context.get(backgroundServicesContext);
     const projectID = z.string().uuid().parse(params.projectId);
     const sessionID = z.string().uuid().parse(params.sessionId);
-    const [{ project, sessions, session }, blocks, characterNames, monthlyUsage] = await Promise.all([
+    const [{ project, sessions, session }, characterNames, monthlyUsage] = await Promise.all([
         operations.openProjectSession(projectID, sessionID),
-        operations.listBlocks(),
         operations.listCharacterNames(),
         operations.monthlyUsage(),
     ]);
@@ -161,7 +158,6 @@ export async function sessionLoader({ context, params }: LoaderFunctionArgs) {
         estimatedDurationSeconds,
         references,
         characterNames,
-        blocks,
         uiState,
         session,
         take,
@@ -212,13 +208,12 @@ export type MaterialsLoaderData = Awaited<ReturnType<typeof materialsLoader>>;
 export async function libraryLoader({ context, request }: LoaderFunctionArgs) {
     const { operations } = context.get(backgroundServicesContext);
     const query = new URL(request.url).searchParams.get('q') ?? '';
-    const [references, blocks, characters, uiState] = await Promise.all([
+    const [references, characters, uiState] = await Promise.all([
         operations.searchReferences(query),
-        operations.listBlocks(),
         operations.vcon.listCharacters(),
         operations.readUIState(),
     ]);
-    return { references, blocks, characters, uiState };
+    return { references, characters, uiState };
 }
 export type LibraryLoaderData = Awaited<ReturnType<typeof libraryLoader>>;
 
@@ -377,12 +372,6 @@ export async function operationsAction({ context, params, request }: ActionFunct
                 result = await operations.vcon.saveCharacter(z.string().parse(body.name), characterPatchSchema.parse(body.character)); message = 'キャラクターの設定を保存しました。'; break;
             case 'saveProjectCharacterOverride':
                 result = await operations.vcon.setCharacterOverride(projectID, z.string().min(1).parse(body.name), characterPatchSchema.parse(body.character)); message = '作品専用のキャラクター設定を保存しました。'; break;
-            case 'createBlock':
-                result = await operations.createBlock(z.string().parse(body.name), blockContentSchema.parse(body.content)); message = '定型文ブロックを作成しました。'; break;
-            case 'editBlock':
-                result = await operations.editBlock(z.string().uuid().parse(body.blockID), z.string().parse(body.name), blockContentSchema.parse(body.content)); message = '定型文ブロックを更新しました。'; break;
-            case 'deleteBlock':
-                result = await operations.deleteBlock(z.string().uuid().parse(body.blockID)); message = '定型文ブロックをごみ箱に移しました。'; break;
             case 'assignTakeToVConCuts': {
                 const assigned = await operations.vcon.assignTakeToCuts(projectID, sessionID, z.string().uuid().parse(body.takeID));
                 result = assigned; message = `このテイクを Vコンテの${assigned.updatedCutIds.length}カットに当て込みました。`; break;
