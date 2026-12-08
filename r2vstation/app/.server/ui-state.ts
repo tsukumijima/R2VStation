@@ -42,6 +42,10 @@ export async function readUIState(dataDirectory: string) {
 export async function saveUIState(dataDirectory: string, change: z.infer<typeof uiStateChangeSchema>) {
     const valid = uiStateChangeSchema.parse(change);
     const filePath = path.join(dataDirectory, 'ui-state.json');
+    // すでに同じ値が保存されていれば、ファイルロックの取得と書き込みを省く
+    const before = await readUIState(dataDirectory);
+    const preview = { ...before, ...valid, columnWidths: { ...before.columnWidths, ...valid.columnWidths } };
+    if (JSON.stringify(before) === JSON.stringify(preview)) return before;
     return serialize(filePath, async () => {
         const current = await readUIState(dataDirectory);
         const next = { ...current, ...valid, columnWidths: { ...current.columnWidths, ...valid.columnWidths } };

@@ -40,7 +40,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
         throw redirect(`${url.pathname}${next.size > 0 ? `?${next}` : ''}`);
     }
     const [{ project, sessions }, currentState, worlds] = await Promise.all([
-        operations.openProject(projectID, { includeTileMetadata: false }),
+        operations.listProjectSessions(projectID),
         operations.readUIState(),
         previs.listWorlds(projectID),
     ]);
@@ -50,7 +50,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
     return {
         project,
         // 画面は直前に開いていたセッションが今もあるかだけを見るので、セッションは ID だけ返す
-        sessions: sessions.map((session) => ({ id: session.id })),
+        sessions: sessions.map((session) => ({ id: session.data.id })),
         worlds,
         charactersByWorld,
         uiState,

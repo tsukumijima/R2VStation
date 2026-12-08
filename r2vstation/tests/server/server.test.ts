@@ -18,7 +18,7 @@ import { createTempDirectory } from '../helpers/temp';
 import { waitFor } from '../helpers/wait';
 import { startWorkerMock, type WorkerMock } from '../mocks/worker';
 
-import type { MaterialsLoaderData, ProjectLoaderData, ProjectsLoaderData, SessionLoaderData, ApprovalsLoaderData } from '~/.server/route-handlers';
+import type { MaterialsLoaderData, ProjectLoaderData, ProjectsLoaderData, RootLoaderData, SessionLoaderData, ApprovalsLoaderData } from '~/.server/route-handlers';
 
 
 const directory = await createTempDirectory('server');
@@ -228,9 +228,9 @@ describe('開発サーバーの loader・action と素材ツール', () => {
         const own = approvals.reserved.find((entry) => entry.projectID === project.id)!;
         expect([own.sessionName, own.projectName]).toEqual(['Streaming', 'Sample Project']);
         for (const target of [projectRoute, route]) {
-            const data = await client.loader<ProjectLoaderData | SessionLoaderData>(target);
-            expect(data.projects).toHaveLength(2);
-            expect(data.pendingApprovalCount).toBe(2);
+            const rootData = await client.rootLoader<RootLoaderData>(target);
+            expect(rootData.projects).toHaveLength(2);
+            expect(rootData.pendingApprovalCount).toBe(2);
         }
     });
 
@@ -238,8 +238,10 @@ describe('開発サーバーの loader・action と素材ツール', () => {
         const refPath = path.join(projectsRoot, project.path, '02_Reference/Other/reference.mp4');
         await ffmpeg('-f', 'lavfi', '-i', 'color=s=320x180:d=3', '-c:v', 'libx264', '-threads', '1', refPath);
         await createTestAudio(path.join(projectsRoot, project.path, '02_Reference/Other/reference.wav'), 2);
-        // 作品の素材の検索は、素材が多いと重いため尺を読まない
-        const catalog = (await client.loader<ProjectLoaderData>(projectRoute)).references;
+        // 作品の素材の検索は、素材が多いと重いため尺を読まない (ピッカー用のオンデマンド API から取得する)
+        const catalogRes = await fetch(`${server.base}/api/references?projectId=${encodeURIComponent(project.id)}`);
+        expect(catalogRes.status).toBe(200);
+        const catalog = ((await catalogRes.json()) as { references: SessionLoaderData['references'] }).references;
         const videoPath = catalog.find((entry) => entry.name === 'reference.mp4')!.path;
         const audioPath = catalog.find((entry) => entry.name === 'reference.wav')!.path;
         expect(catalog.find((entry) => entry.path === videoPath)?.duration).toBeUndefined();

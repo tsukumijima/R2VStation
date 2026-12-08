@@ -10,7 +10,7 @@ import mime from 'mime-types';
 import sharp from 'sharp';
 import { z } from 'zod';
 
-import { identify, readJSON, replaceFile, resolveInside, sameFile, serialize, walk, writeJSON } from '~/.server/fs';
+import { fileConcurrency, identify, mapConcurrent, readJSON, replaceFile, resolveInside, sameFile, serialize, walk, writeJSON } from '~/.server/fs';
 
 import type { Server } from 'node:http';
 import type { Config } from '~/.server/config';
@@ -62,15 +62,18 @@ export async function locateReference(root: string, reference: Composition['refe
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     // 改名先の候補一覧は要求ごとに1回だけ作り、別作品への移動にも同じ索引で追随する
     if (!search.paths.has(root)) search.paths.set(root, (async () => {
-        const candidates: ReferenceCandidate[] = [];
-        for (const filePath of await walk(root)) {
+        const files = (await walk(root)).filter((filePath) => !path.basename(filePath).startsWith('.'));
+        const entries = await mapConcurrent(files, fileConcurrency, async (filePath): Promise<ReferenceCandidate | null> => {
             try {
                 const info = await stat(filePath, { bigint: true });
-                candidates.push({ filePath, size: Number(info.size), ino: String(info.ino), dev: String(info.dev) });
+                return { filePath, size: Number(info.size), ino: String(info.ino), dev: String(info.dev) };
             }
-            catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-        }
-        return candidates;
+            catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+                return null;
+            }
+        });
+        return entries.filter((entry): entry is ReferenceCandidate => entry !== null);
     })());
     const candidates = await search.paths.get(root)!;
     // メタデータで ID の一致を先に選び、改名先の1ファイルだけ指紋を計算する

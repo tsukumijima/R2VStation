@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { cp, mkdir, rename, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import dayjs from 'dayjs';
@@ -214,13 +214,14 @@ export class Operations {
         return { projectID: project.id, sessionID: sessions.some((entry) => entry.data.id === state.lastSessionID) ? state.lastSessionID : null };
     }
 
-    /** 全作品の一覧と承認待ちの総数、指定したテイクの所要時間の目安を返す。
+    /** 指定した生成中テイクの所要時間の目安を、全作品の完了履歴の中央値から求める。
+     * 生成中のテイクがなければ走査せず空のマップを返す。
      * @param durationTakes 所要時間の目安を求める生成中のテイク
-     * @returns ナビゲーション用の一覧と件数、テイク ID ごとの目安の秒数
+     * @returns テイク ID ごとの目安の秒数
      */
-    async navigation(durationTakes: Take[] = []) {
+    async estimateDurationSeconds(durationTakes: Take[]): Promise<Record<string, number | null>> {
+        if (durationTakes.length === 0) return {};
         const { projects } = await this.listProjects();
-        let pendingApprovalCount = 0;
         const durationSamples = new Map<string, number[]>();
         const seenJobs = new Set<string>();
         /** 実際の生成条件の集計キーを求める (条件が違う生成の所要時間は目安に混ぜない)。
@@ -232,21 +233,23 @@ export class Operations {
             engine.draft ? '480p' : engine.resolution, engine.draft,
             ...(isImageEngine(engine) ? [engine.imageCount ?? 1, engine.quality ?? null] : [engine.duration])]);
         const requestedKeys = new Set(durationTakes.flatMap((take) => take.engine ? [durationKey(take.engine)] : []));
-        for (const project of projects) {
-            for (const session of await listSessions(await resolveInside(this.config.projectsRoot, project.path))) {
-                pendingApprovalCount += session.data.takes.filter((take) => take.status === 'reserved' && (!take.groupIndex || take.groupIndex === 1)).length;
-                if (requestedKeys.size === 0) continue;
-                // 全作品のセッションを読む際に履歴も集計し、複製されたテイクや同時に生成した画像の組は1件にまとめる
-                for (const take of session.data.takes) {
-                    if (!take.engine || take.origin !== 'generated' || take.status !== 'completed' || !take.job?.submittedAt || !take.job.completedAt) continue;
-                    const key = durationKey(take.engine);
-                    if (!requestedKeys.has(key)) continue;
-                    const seconds = dayjs(take.job.providerCompletedAt ?? take.job.completedAt).diff(dayjs(take.job.submittedAt), 'millisecond') / 1000;
-                    if (!Number.isFinite(seconds) || seconds <= 0) continue;
-                    const jobKey = JSON.stringify([take.engine.engineId, take.job.engineJobId ?? take.groupID ?? take.id]);
-                    if (seenJobs.has(jobKey)) continue;
-                    seenJobs.add(jobKey);
-                    durationSamples.set(key, [...durationSamples.get(key) ?? [], seconds]);
+        if (requestedKeys.size > 0) {
+            const sessionsByProject = await Promise.all(projects.map(async (project) =>
+                listSessions(await resolveInside(this.config.projectsRoot, project.path))));
+            for (const sessions of sessionsByProject) {
+                for (const session of sessions) {
+                    // 複製されたテイクや同時に生成した画像の組は1件にまとめる
+                    for (const take of session.data.takes) {
+                        if (!take.engine || take.origin !== 'generated' || take.status !== 'completed' || !take.job?.submittedAt || !take.job.completedAt) continue;
+                        const key = durationKey(take.engine);
+                        if (!requestedKeys.has(key)) continue;
+                        const seconds = dayjs(take.job.providerCompletedAt ?? take.job.completedAt).diff(dayjs(take.job.submittedAt), 'millisecond') / 1000;
+                        if (!Number.isFinite(seconds) || seconds <= 0) continue;
+                        const jobKey = JSON.stringify([take.engine.engineId, take.job.engineJobId ?? take.groupID ?? take.id]);
+                        if (seenJobs.has(jobKey)) continue;
+                        seenJobs.add(jobKey);
+                        durationSamples.set(key, [...durationSamples.get(key) ?? [], seconds]);
+                    }
                 }
             }
         }
@@ -257,7 +260,62 @@ export class Operations {
             const middle = samples ? Math.floor(samples.length / 2) : 0;
             estimatedDurationSeconds[take.id] = samples ? (samples[middle] + samples[Math.floor((samples.length - 1) / 2)]) / 2 : null;
         }
+        return estimatedDurationSeconds;
+    }
+
+    /** 全作品の一覧と承認待ちの総数、指定したテイクの所要時間の目安を返す。
+     * @param durationTakes 所要時間の目安を求める生成中のテイク
+     * @returns ナビゲーション用の一覧と件数、テイク ID ごとの目安の秒数
+     */
+    async navigation(durationTakes: Take[] = []) {
+        const { projects } = await this.listProjects();
+        const sessionsByProject = await Promise.all(projects.map(async (project) =>
+            listSessions(await resolveInside(this.config.projectsRoot, project.path))));
+        let pendingApprovalCount = 0;
+        for (const sessions of sessionsByProject) {
+            for (const session of sessions) {
+                pendingApprovalCount += session.data.takes.filter((take) => take.status === 'reserved' && (!take.groupIndex || take.groupIndex === 1)).length;
+            }
+        }
+        const estimatedDurationSeconds = await this.estimateDurationSeconds(durationTakes);
         return { projects, pendingApprovalCount, estimatedDurationSeconds };
+    }
+
+    /** 全作品の承認待ちと待ち行列のテイクだけを正本から並列で集める (全セッションの参照照合やタイル読込は行わない)。
+     * @returns 承認待ち・待ち行列のエントリ一覧
+     */
+    async listPendingApprovalEntries() {
+        const { projects } = await this.listProjects();
+        const referenceSearch = this.sync.referenceSearch();
+        const perProject = await Promise.all(projects.map(async (project) => {
+            await this.sync.scanProject(project.path);
+            const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path));
+            const projectEntries = [];
+            for (const session of sessions) {
+                const pendingTakes = session.data.takes.filter((take) =>
+                    (take.status === 'reserved' || take.status === 'queued') && (take.groupIndex ?? 1) === 1);
+                if (pendingTakes.length === 0) continue;
+                const resolvedTakes = await Promise.all(pendingTakes.map(async (take) => ({
+                    ...take,
+                    isRejected: take.file?.name.startsWith('Rejected/') ?? false,
+                    path: take.file ? this.relative(path.join(session.path, take.file.name)) : undefined,
+                    tilePath: take.tile ? this.relative(path.join(session.path, take.tile.name)) : undefined,
+                    sentReferencePaths: await this.sentReferencePaths(take, referenceSearch),
+                })));
+                for (const take of resolvedTakes) {
+                    projectEntries.push({
+                        projectID: project.id,
+                        projectName: project.name,
+                        sessionID: session.data.id,
+                        sessionName: session.data.name,
+                        sessionKind: session.data.kind,
+                        take,
+                    });
+                }
+            }
+            return projectEntries;
+        }));
+        return perProject.flat();
     }
 
     /** 全作品からジョブを集める。待ち行列の正本も Session.json に置く。
@@ -377,7 +435,7 @@ export class Operations {
         const { referenceTokens } = !sourceDraft && model.inspectReferences ? await model.inspectReferences(probes, input.engine) : { referenceTokens: 0 };
         const format = referenceFormatter(input.engine.engineId);
         const blocks = sourceDraft ? session.versions.find((item) => item.version === sourceDraft!.version)?.blocks ?? [] :
-            (await this.listBlocks()).filter((block) => input.prompt.segments.some((segment) => segment.type === 'block' && segment.blockId === block.id)).map((block) => blockSchema.parse(block));
+            (await this.readBlocks()).filter((block) => input.prompt.segments.some((segment) => segment.type === 'block' && segment.blockId === block.id)).map((block) => blockSchema.parse(block));
         const sentPrompt = sourceDraft?.sentPrompt ?? expandPrompt(input, blocks, format);
         const characterCount = countPromptCharacters(sentPrompt);
         // 本生成は下書きで送った全文をそのまま使うため、提供元の API が求めるプロンプトの必須条件は新しい入力にだけ掛ける
@@ -816,10 +874,39 @@ export class Operations {
      * @param options 読み出しオプション (タイルのフレーム情報が必要ない画面では省略して高速化する)
      * @returns 作品とセッション一覧
      */
-    async openProject(projectID: string, options: { includeTileMetadata?: boolean } = {}): Promise<{ project: ProjectEntry; sessions: SessionView[] }> {
+    /** 作品のメタデータと配下のセッション正本一覧だけを返す (各セッションの参照照合やタイル情報読込を行わない)。
+     * @param projectID 作品 ID
+     * @returns 作品とセッション正本の一覧
+     */
+    async listProjectSessions(projectID: string): Promise<{ project: ProjectEntry; sessions: SessionEntry[] }> {
         const project = await this.findProject(projectID);
         await this.sync.scanProject(project.path);
         const sessions = await listSessions(await resolveInside(this.config.projectsRoot, project.path));
+        return { project, sessions };
+    }
+
+    /** 作品内の1セッションだけを表示用に構築し、他のセッションは軽量な正本一覧のまま返す。
+     * @param projectID 作品 ID
+     * @param sessionID 開くセッション ID
+     * @param options 読み出しオプション (タイルのフレーム情報が必要ない画面では省略して高速化する)
+     * @returns 作品・全セッション正本一覧・開くセッションの表示データ
+     */
+    async openProjectSession(projectID: string, sessionID: string, options: { includeTileMetadata?: boolean } = {}): Promise<{ project: ProjectEntry; sessions: SessionEntry[]; session: SessionView }> {
+        const { project, sessions } = await this.listProjectSessions(projectID);
+        const target = sessions.find((entry) => entry.data.id === sessionID);
+        if (!target) throw new Error('セッションが見つかりません。');
+        const referenceSearch = this.sync.referenceSearch();
+        const session = await this.sessionView(target, referenceSearch, options.includeTileMetadata !== false);
+        return { project, sessions, session };
+    }
+
+    /** 作品と配下のセッションをすべて表示用に読み込む。
+     * @param projectID 作品 ID
+     * @param options 読み出しオプション (タイルのフレーム情報が必要ない画面では省略して高速化する)
+     * @returns 作品とセッション一覧
+     */
+    async openProject(projectID: string, options: { includeTileMetadata?: boolean } = {}): Promise<{ project: ProjectEntry; sessions: SessionView[] }> {
+        const { project, sessions } = await this.listProjectSessions(projectID);
         // 表示用の参照の現在地は、変更通知が来るまで使い回す索引で調べる (作品ルート全体の stat を毎回繰り返さない)
         const referenceSearch = this.sync.referenceSearch();
         const includeTileMetadata = options.includeTileMetadata !== false;
@@ -1912,6 +1999,79 @@ export class Operations {
         });
     }
 
+    /** 共有ライブラリのキャラクターフォルダ名一覧を返す (ファイル走査をせず直下ディレクトリ名だけを読む)。
+     * @returns キャラクター名の一覧
+     */
+    async listCharacterNames(): Promise<string[]> {
+        try {
+            const entries = await readdir(path.join(this.config.projectsRoot, 'Library/Characters'), { withFileTypes: true });
+            return entries.filter((entry) => entry.isDirectory() && !entry.isSymbolicLink() && !entry.name.startsWith('.')).map((entry) => entry.name).sort();
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+            throw error;
+        }
+    }
+
+    /** 指定したセッションの下書きと版で使われている参照だけのメタデータを返す (全参照のフル走査を避ける)。
+     * @param projectPath 作品のルートからの相対パス
+     * @param session 開いているセッション
+     * @returns 参照されているファイルだけの ReferenceView 一覧
+     */
+    async resolveReferencesForSession(projectPath: string, session: SessionView): Promise<ReferenceView[]> {
+        const paths = new Set<string>();
+        for (const entry of session.referenceAvailability) {
+            if (!entry.isMissing && entry.path !== undefined) paths.add(entry.path);
+        }
+        for (const ref of session.draft.references) paths.add(ref.path);
+        for (const version of session.versions) {
+            for (const ref of version.composition.references) paths.add(ref.path);
+        }
+        if (paths.size === 0) return [];
+        const folderCache = new Map<string, Promise<z.infer<typeof folderSchema> | null>>();
+        /** 親フォルダの R2VStation.Folder.json を1回だけ読み込む。
+         * @param directory 親フォルダの絶対パス
+         * @returns フォルダのメタデータ (存在しなければ null)
+         */
+        const readFolderOnce = (directory: string) => {
+            let task = folderCache.get(directory);
+            if (task === undefined) {
+                task = readJSON(path.join(directory, 'R2VStation.Folder.json'), folderSchema).catch((error) => {
+                    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+                    throw error;
+                });
+                folderCache.set(directory, task);
+            }
+            return task;
+        };
+        const categoryOf = (relativePath: string): ReferenceView['category'] => {
+            if (relativePath.startsWith('Library/Characters/')) return 'character';
+            if (relativePath.startsWith(`${projectPath}/02_Reference/`)) return 'reference';
+            if (relativePath.startsWith(`${projectPath}/03_Previs/Exports/`)) return 'previs';
+            return 'media';
+        };
+        const resolved = await mapConcurrent([...paths], fileConcurrency, async (relativePath): Promise<ReferenceView | null> => {
+            try {
+                const filePath = await resolveInside(this.config.projectsRoot, relativePath);
+                const kind = this.mediaKind(filePath);
+                if (!kind) return null;
+                const [identity, folder] = await Promise.all([identify(filePath), readFolderOnce(path.dirname(filePath))]);
+                const metadata = folder?.files.find((file) => sameFile(file.identity, identity));
+                return {
+                    path: relativePath,
+                    name: path.basename(filePath),
+                    identity,
+                    kind,
+                    description: metadata?.description ?? '',
+                    category: categoryOf(relativePath),
+                };
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+                throw error;
+            }
+        });
+        return resolved.filter((entry): entry is ReferenceView => entry !== null);
+    }
+
     /** 定型文ブロックの正本だけを読む。使用数を数えないので、展開や名前の解決に使う。
      * @returns ブロック一覧
      */
@@ -1928,10 +2088,11 @@ export class Operations {
      */
     async listBlocks(): Promise<BlockView[]> {
         const blocks = await this.readBlocks();
-        const sessions: Session[] = [];
-        for (const project of (await this.listProjects()).projects) {
-            sessions.push(...(await listSessions(await resolveInside(this.config.projectsRoot, project.path))).map((entry) => entry.data));
-        }
+        if (blocks.length === 0) return [];
+        const { projects } = await this.listProjects();
+        const sessionsByProject = await Promise.all(projects.map(async (project) =>
+            listSessions(await resolveInside(this.config.projectsRoot, project.path))));
+        const sessions: Session[] = sessionsByProject.flat().map((entry) => entry.data);
         return blocks.map((block) => ({ ...block, usageCount: sessions.filter((session) =>
             session.draft.prompt.segments.some((segment) => segment.type === 'block' && segment.blockId === block.id)).length }));
     }

@@ -62,9 +62,9 @@ export class FileSync {
         await mkdir(this.root, { recursive: true });
         // ルートのハンドル1つで監視し、Windows でも子フォルダを手動で改名できるようにする
         this.watcher = watch(this.root, { recursive: true }, (_event, filename) => {
-            // 隠しファイルも含めてどこかが変われば、参照の索引は次の読み出しで作り直す
-            this.referencePaths.clear();
+            // ロックファイルや一時ファイルなどの隠しファイル操作では参照の索引を捨てない
             if (filename !== null && /(^|[/\\])\./.test(filename)) return;
+            this.referencePaths.clear();
             const top = filename?.split(path.sep)[0];
             // パスを特定できない通知では、共有素材も含めて全作品を見直す
             if (filename === null) { this.isAllDirty = true; this.isLibraryDirty = true; this.cleanProjects.clear(); }

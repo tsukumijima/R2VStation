@@ -67,6 +67,19 @@ export class RouteClient {
         return entry.data;
     }
 
+    /** 画面の応答に含まれる root loader の結果を読む。
+     * @param pathname 画面のパス
+     * @returns root loader の結果
+     */
+    async rootLoader<T = any>(pathname = '/'): Promise<T> {
+        const response = await fetch(this.base + dataPath(pathname, false));
+        const decoded = (await decode(response.body!, globalThis)).value as Record<string, { data?: T; error?: unknown }>;
+        if (response.status !== 200) throw new Error(`Root loader ${pathname} failed with ${response.status}: ${JSON.stringify(decoded)}`);
+        const entry = decoded.root;
+        if (!entry || entry.error !== undefined || entry.data === undefined) throw new Error(`Root loader ${pathname} returned no data: ${JSON.stringify(decoded)}`);
+        return entry.data;
+    }
+
     /** JSON の入力で action を呼び、成功した結果を返す。
      * @param pathname 画面のパス
      * @param body action の入力

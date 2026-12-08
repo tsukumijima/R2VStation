@@ -9,6 +9,7 @@ import { isSubmissionUnknown } from '~/utils/takeStatus';
 
 import type { ActionFunctionArgs, LoaderFunctionArgs } from 'react-router';
 import type { qcCriteriaInputSchema, SessionView } from '~/.server/operations';
+import type { Session } from '~/.server/schema';
 
 /** loader・action の失敗を画面から読める応答へ変える。
  * @param operation リクエストの処理
@@ -48,7 +49,11 @@ export type RootLoaderData = Awaited<ReturnType<typeof rootLoader>>;
  */
 export async function projectsLoader({ context }: LoaderFunctionArgs) {
     const { operations } = context.get(backgroundServicesContext);
-    return { ...await operations.listProjects(), ...await operations.navigation(), uiState: await operations.readUIState() };
+    const [{ projects, candidates }, uiState] = await Promise.all([
+        operations.listProjects(),
+        operations.readUIState(),
+    ]);
+    return { projects, candidates, uiState };
 }
 export type ProjectsLoaderData = Awaited<ReturnType<typeof projectsLoader>>;
 
@@ -69,7 +74,7 @@ export type SessionListEntry = Pick<SessionView, 'id' | 'name' | 'kind' | 'creat
  * @param session 全項目のセッション
  * @returns 一覧の1行
  */
-function toSessionListEntry(session: SessionView): SessionListEntry {
+function toSessionListEntry(session: Pick<Session, 'id' | 'name' | 'kind' | 'createdAt' | 'takes'>): SessionListEntry {
     return {
         id: session.id, name: session.name, kind: session.kind, createdAt: session.createdAt,
         takeCount: new Set(session.takes.filter((take) => take.status !== 'deleted').map((take) => take.groupID ?? take.id)).size,
@@ -86,68 +91,88 @@ function toSessionListEntry(session: SessionView): SessionListEntry {
     };
 }
 
-/** 作品・セッション一覧と参照・ブロックを返す。
+/** 作品ホーム画面 (セッション未選択) のデータを返す。
+ * セッション一覧だけを軽量に読み込み、他セッションの参照照合・タイル読込・全参照カタログ走査は行わない。
  * @param args loader の引数
  * @returns 作品画面のデータ
  */
-export async function projectLoader(args: LoaderFunctionArgs) {
-    const data = await loadProject(args);
-    return { ...data, sessions: data.sessions.map(toSessionListEntry) };
+export async function projectLoader({ context, params }: LoaderFunctionArgs) {
+    const { operations } = context.get(backgroundServicesContext);
+    const projectID = z.string().uuid().parse(params.projectId);
+    const [{ project, sessions }, currentState, blocks, characterNames] = await Promise.all([
+        operations.listProjectSessions(projectID),
+        operations.readUIState(),
+        operations.listBlocks(),
+        operations.listCharacterNames(),
+    ]);
+    const uiState = await operations.saveUIState({ lastProjectID: projectID, ...(currentState.lastProjectID !== projectID ? { lastSessionID: null } : {}) });
+    return {
+        project,
+        sessions: sessions.map((entry) => toSessionListEntry(entry.data)),
+        estimatedDurationSeconds: {} as Record<string, number | null>,
+        references: [] as Awaited<ReturnType<typeof operations.searchReferences>>,
+        characterNames,
+        blocks,
+        uiState,
+    };
 }
 export type ProjectLoaderData = Awaited<ReturnType<typeof projectLoader>>;
 
-/** 作品画面とセッション画面が共有する、全項目のセッションを含む作品のデータを読む。
- * @param args loader の引数
- * @returns 作品・全セッション・参照・ブロック・ナビゲーション
- */
-async function loadProject({ context, params, request }: LoaderFunctionArgs) {
-    const { operations } = context.get(backgroundServicesContext);
-    const projectID = z.string().uuid().parse(params.projectId);
-    const query = new URL(request.url).searchParams.get('q') ?? '';
-    const [data, references, currentState, blocks] = await Promise.all([
-        operations.openProject(projectID),
-        operations.searchReferences(query, projectID),
-        operations.readUIState(),
-        operations.listBlocks(),
-    ]);
-    const durationTakes = data.sessions.flatMap((session) => session.takes.filter((take) =>
-        take.status === 'generating' || (take.status === 'submitting' && take.job?.submittedAt !== undefined)));
-    const [uiState, nav] = await Promise.all([
-        operations.saveUIState({ lastProjectID: projectID, ...(currentState.lastProjectID !== projectID ? { lastSessionID: null } : {}) }),
-        operations.navigation(durationTakes),
-    ]);
-    return { ...data, ...nav, references, blocks, uiState };
-}
-
 /** 選んだセッションとテイクを返す。
+ * 開いている1セッションだけを参照照合・タイル読込し、他セッションは一覧の件数集計だけに留める。
+ * 参照カタログ全体は初期表示に載せず、このセッションで参照している分だけを解決して返す。
  * @param args loader の引数
  * @returns 生成画面のデータ
  */
-export async function sessionLoader(args: LoaderFunctionArgs) {
-    const data = await loadProject(args);
-    const session = data.sessions.find((entry) => entry.id === args.params.sessionId);
-    if (!session) throw new Error('セッションが見つかりません。');
-    const take = args.params.takeId ? session.takes.find((entry) => entry.id === args.params.takeId) : undefined;
-    if (args.params.takeId && !take) throw new Error('テイクが見つかりません。');
-    const { operations } = args.context.get(backgroundServicesContext);
+export async function sessionLoader({ context, params }: LoaderFunctionArgs) {
+    const { operations } = context.get(backgroundServicesContext);
+    const projectID = z.string().uuid().parse(params.projectId);
+    const sessionID = z.string().uuid().parse(params.sessionId);
+    const [{ project, sessions, session }, blocks, characterNames, monthlyUsage] = await Promise.all([
+        operations.openProjectSession(projectID, sessionID),
+        operations.listBlocks(),
+        operations.listCharacterNames(),
+        operations.monthlyUsage(),
+    ]);
+    const take = params.takeId ? session.takes.find((entry) => entry.id === params.takeId) : undefined;
+    if (params.takeId && !take) throw new Error('テイクが見つかりません。');
+    const durationTakes = session.takes.filter((entry) =>
+        entry.status === 'generating' || (entry.status === 'submitting' && entry.job?.submittedAt !== undefined));
     let estimate: Awaited<ReturnType<typeof operations.estimateGeneration>> | undefined;
     let estimateError: string | undefined;
     // 参照の検索は既定で尺を取得しないので、尺の上限の警告に使う、このセッションで選んでいる参照の尺だけを補う
     const availablePaths = new Map(session.referenceAvailability.map((entry) => [entry.refId, entry.path]));
     const selectedPaths = new Set(session.draft.references.map((reference) => availablePaths.get(reference.refId) ?? reference.path));
     // 編集途中の不完全な参照は画面全体の読み込みを止めず、生成欄へ理由を返す
-    const [uiState, monthlyUsage, references] = await Promise.all([
-        operations.saveUIState({ lastProjectID: data.project.id, lastSessionID: session.id }),
-        operations.monthlyUsage(),
-        operations.withReferenceDurations(data.references, selectedPaths),
+    const [uiState, estimatedDurationSeconds, references] = await Promise.all([
+        operations.saveUIState({ lastProjectID: project.id, lastSessionID: session.id }),
+        operations.estimateDurationSeconds(durationTakes),
+        operations.resolveReferencesForSession(project.path, session).then((resolved) => operations.withReferenceDurations(resolved, selectedPaths)),
         (async () => {
             // 画面に出すだけの見積もりなので、参照の索引は変更通知が来るまで使い回す
-            try { estimate = await operations.estimateGeneration(data.project.id, session.id, undefined, undefined, session, { shouldReuseReferenceIndex: true }); }
+            try { estimate = await operations.estimateGeneration(project.id, session.id, undefined, undefined, session, { shouldReuseReferenceIndex: true }); }
             catch (error) { estimateError = error instanceof Error ? error.message : String(error); }
         })(),
     ]);
     // 一覧の行には軽い形を渡し、開いているセッションだけを session で全項目返す
-    return { ...data, sessions: data.sessions.map(toSessionListEntry), references, uiState, session, take, generation: { capabilities: operations.generationCapabilities(session.kind), estimate, estimateError, monthlyUsage, autoPolicy: operations.autoPolicyStatus(session) } };
+    return {
+        project,
+        sessions: sessions.map((entry) => toSessionListEntry(entry.data)),
+        estimatedDurationSeconds,
+        references,
+        characterNames,
+        blocks,
+        uiState,
+        session,
+        take,
+        generation: {
+            capabilities: operations.generationCapabilities(session.kind),
+            estimate,
+            estimateError,
+            monthlyUsage,
+            autoPolicy: operations.autoPolicyStatus(session),
+        },
+    };
 }
 export type SessionLoaderData = Awaited<ReturnType<typeof sessionLoader>>;
 
@@ -159,9 +184,9 @@ export async function materialsLoader({ context, params }: LoaderFunctionArgs) {
     const { operations } = context.get(backgroundServicesContext);
     const projectID = z.string().uuid().parse(params.projectId);
     const { materials } = operations;
-    // 素材画面ではタイルのフレーム情報・ブロック一覧・参照検索・全作品のナビゲーションを省き、独立した読み出しをすべて並列化する
+    // 素材画面では各セッションの参照照合・タイル情報・全作品のナビゲーションを省き、独立した読み出しをすべて並列化する
     const [{ project, sessions }, currentState, inputs, worker, jobs] = await Promise.all([
-        operations.openProject(projectID, { includeTileMetadata: false }),
+        operations.listProjectSessions(projectID),
         operations.readUIState(),
         materials.inputs(projectID),
         materials.health(),
@@ -171,7 +196,7 @@ export async function materialsLoader({ context, params }: LoaderFunctionArgs) {
     return {
         project,
         // 画面は直前に開いていたセッションが今もあるかだけを見るので、セッションは ID だけ返す
-        sessions: sessions.map((session) => ({ id: session.id })),
+        sessions: sessions.map((session) => ({ id: session.data.id })),
         uiState,
         // 素材の身元は保存や実行のときにサーバーで照合し直すので、画面には送らない
         materials: inputs.map(({ identity: _identity, ...material }) => material),
@@ -186,13 +211,14 @@ export type MaterialsLoaderData = Awaited<ReturnType<typeof materialsLoader>>;
  */
 export async function libraryLoader({ context, request }: LoaderFunctionArgs) {
     const { operations } = context.get(backgroundServicesContext);
-    return {
-        references: await operations.searchReferences(new URL(request.url).searchParams.get('q') ?? ''),
-        blocks: await operations.listBlocks(),
-        characters: await operations.vcon.listCharacters(),
-        ...await operations.navigation(),
-        uiState: await operations.readUIState(),
-    };
+    const query = new URL(request.url).searchParams.get('q') ?? '';
+    const [references, blocks, characters, uiState] = await Promise.all([
+        operations.searchReferences(query),
+        operations.listBlocks(),
+        operations.vcon.listCharacters(),
+        operations.readUIState(),
+    ]);
+    return { references, blocks, characters, uiState };
 }
 export type LibraryLoaderData = Awaited<ReturnType<typeof libraryLoader>>;
 
@@ -202,22 +228,17 @@ export type LibraryLoaderData = Awaited<ReturnType<typeof libraryLoader>>;
  */
 export async function approvalsLoader({ context }: LoaderFunctionArgs) {
     const { operations } = context.get(backgroundServicesContext);
-    const entries = [];
-    for (const project of (await operations.listProjects()).projects) {
-        const { sessions } = await operations.openProject(project.id);
-        for (const session of sessions) {
-            for (const take of session.takes) entries.push({ projectID: project.id, projectName: project.name, sessionID: session.id, sessionName: session.name, sessionKind: session.kind, take });
-        }
-    }
-    // 画像の組は見積もりと承認を組の先頭のテイクに持つので、2枚目以降は並べない
-    // 承認する人が見る参照の画像は、openProject が投入のときと同じ身元の判定で求めた今の場所 (テイクの sentReferencePaths) で出す
-    const pending = entries.filter(({ take }) => (take.status === 'reserved' || take.status === 'queued') && (take.groupIndex ?? 1) === 1);
+    const [pending, monthlyUsage, uiState] = await Promise.all([
+        operations.listPendingApprovalEntries(),
+        operations.monthlyUsage(),
+        operations.readUIState(),
+    ]);
     return {
         reserved: pending.filter(({ take }) => take.status === 'reserved'),
         queued: pending.filter(({ take }) => take.status === 'queued').sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? '')),
         capabilities: operations.generationCapabilities(),
-        monthlyUsage: await operations.monthlyUsage(),
-        ...await operations.navigation(), uiState: await operations.readUIState(),
+        monthlyUsage,
+        uiState,
     };
 }
 export type ApprovalsLoaderData = Awaited<ReturnType<typeof approvalsLoader>>;
