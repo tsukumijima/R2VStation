@@ -211,6 +211,61 @@ export type AudioRatingValue = 1 | 2 | 3;
 export type RatingValue = AudioRatingValue | 4 | 5;
 export type RatingAxis = 'video' | 'audio';
 
+/** 動画のカット単位の評価の段階 (1 = 不可、2 = 消極的、3 = 構成点はクリア、4 = 本命) */
+export type CutRatingValue = 1 | 2 | 3 | 4;
+
+/** カット単位の評価の段階の名前 */
+export const CUT_RATING_LABELS: Record<CutRatingValue, string> = {
+    1: '不可',
+    2: '消極的',
+    3: '構成点はクリア',
+    4: '本命',
+};
+
+/** カットを検品した AI のレビュアー (Sol は機械的な要件検査、Opus と Neon は審美の採点) */
+export type AgentReviewer = 'sol' | 'opus' | 'neon';
+
+/** AI のレビュアーの表示名 */
+export const AGENT_REVIEWER_LABELS: Record<AgentReviewer, string> = {
+    sol: 'Sol',
+    opus: 'Opus',
+    neon: 'Neon',
+};
+
+/** 1つのカットに対する AI のレビュアー1人の採点と講評 */
+export interface AgentCutReview {
+    reviewer: AgentReviewer;
+    /** 採点したモデルの識別子と推論の強さ */
+    model: string;
+    effort: string | null;
+    /** Sol の機械的な要件検査の結果 (fatal は致命的な要件違反。Sol 以外は null) */
+    gate: 'pass' | 'fatal' | null;
+    rating: CutRatingValue | null;
+    memo: string;
+    /** 要件違反の項目と、根拠のフレーム番号 */
+    violations: { criterion: string; frames: number[]; note: string }[];
+    reviewedAt: string;
+}
+
+/** 動画テイクの1カットの境界と評価 */
+export interface TakeCutItem {
+    cutId: string;
+    /** 表示上のカット番号 (C1 の 1。配列の順から求める) */
+    number: number;
+    /** 0始まりのフレーム番号の半開区間 [startFrame, endFrame) */
+    startFrame: number;
+    endFrame: number;
+    startSec: number;
+    endSec: number;
+    /** 人間のカット評価とメモ */
+    rating: CutRatingValue | null;
+    memo: string;
+    /** AI の合議評価と、Opus と Neon の採点が割れているか */
+    agentRating: CutRatingValue | null;
+    hasAgentSplit: boolean;
+    agentReviews: AgentCutReview[];
+}
+
 export interface TakeItem {
     takeId: string;
     /** Take01 の 01 */
@@ -244,6 +299,14 @@ export interface TakeItem {
     /** タイル画像 (フレームの位置と時刻の記録があれば、カードの幅の縮小版と記録。なければ元の画像) */
     tile: { url: string; frames: TileFrames | null } | null;
     ratings: { video: RatingValue | null; audio: AudioRatingValue | null };
+    /** 動画のカット (カット解析がまだ済んでいない動画と、画像は null) */
+    cuts: TakeCutItem[] | null;
+    /** AI の全体評価 (人間の評価とは別に記録する。AI の評価がなければ null) */
+    agentRatings: { video: RatingValue | null; audio: AudioRatingValue | null } | null;
+    /** 映像の全体評価を人間が手動で固定しているか (false ならカットの評価から自動で求めた値) */
+    isVideoRatingManual: boolean;
+    /** 人間と AI が同じ欄へ書き込んでいた改修前の全体評価か */
+    isLegacyRating: boolean;
     memo: string;
     agentMemo: string;
     /** 送った全文 (展開後) */
@@ -337,6 +400,24 @@ export interface TakeDetails {
     /** 失敗の記録 (工程名・内容・画面の記録のパス) */
     error: { step: string; message: string; screenshot: string | null } | null;
 }
+
+/** セッションの事前検品要件の現行版 (検品で照らし合わせる必須要素・致命的な NG・加点と減点の要素・カットごとの期待内容) */
+export interface QcCriteriaItem {
+    /** 版番号 (まだ一度も保存していなければ null) */
+    version: number | null;
+    /** 凍結した版か (凍結した版を編集すると、サーバーが新しい版として保存する) */
+    isFrozen: boolean;
+    updatedAt: string | null;
+    mustHavePositive: string[];
+    mustAvoidNegative: string[];
+    niceToHavePositive: string[];
+    niceToHaveNegative: string[];
+    /** カットごとの期待内容。参照はファイルの身元とパスで指し、画面では編集せずにそのまま送り返す */
+    cutExpectations: { cutNumber: number; summary: string; references: { identity: FileIdentity; path: string }[] }[];
+}
+
+/** 事前検品要件のうち画面で編集して保存する項目 */
+export type QcCriteriaInput = Omit<QcCriteriaItem, 'version' | 'isFrozen' | 'updatedAt'>;
 
 /** 下書きの本生成で選べる解像度と、その見積もり */
 export interface FinalizeOption {

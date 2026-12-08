@@ -1,0 +1,214 @@
+// 結果の流れの上部の帯の直下で開閉する引き出し (高さ 0 から中身の高さまで滑らかに開く)
+.qc-drawer {
+    display: grid;
+    flex-shrink: 0;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 0.24s ease;
+
+    &--open {
+        grid-template-rows: 1fr;
+        border-bottom: 1px solid rgb(var(--color-border));
+    }
+
+    &__clip {
+        min-height: 0;
+        overflow: hidden;
+    }
+
+    // 開いても一覧の場所を奪いすぎないよう、画面の高さの4割で止めて中でスクロールする
+    &__panel {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        max-height: 42dvh;
+        padding: 8px 12px 12px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        background: rgb(var(--background-dark) / 0.6);
+
+        @media (max-width: 640px) {
+            max-height: 55dvh;
+            padding: 8px;
+        }
+    }
+
+    &__header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 8px;
+        min-width: 0;
+    }
+
+    &__title {
+        font-size: 14px;
+        font-weight: 700;
+    }
+
+    &__version {
+        padding: 0 6px;
+        border-radius: 4px;
+        background: rgb(var(--color-primary) / 0.16);
+        color: rgb(var(--color-primary-light));
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        font-weight: 700;
+    }
+
+    &__frozen {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 0 6px;
+        border-radius: 4px;
+        background: rgb(var(--color-warning) / 0.16);
+        color: rgb(var(--color-warning-light));
+        font-size: 12px;
+        font-weight: 700;
+        outline: none;
+        cursor: help;
+
+        &:focus-visible {
+            box-shadow: 0 0 0 2px rgb(var(--color-primary));
+        }
+    }
+
+    &__updated {
+        color: rgb(var(--text-placeholder));
+        font-size: 11.5px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    // 必須と NG、加点と減点を左右に並べる (狭い幅では1列)
+    &__lists {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 12px;
+
+        @container (max-width: 640px) {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+}
+
+.qc-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+
+    &__label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: rgb(var(--text-light));
+        font-size: 12px;
+        font-weight: 700;
+
+        &--positive {
+            color: rgb(var(--color-success-light));
+        }
+
+        &--negative {
+            color: rgb(var(--color-danger-light));
+        }
+    }
+
+    &__count {
+        color: rgb(var(--text-placeholder));
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    &__input {
+        width: 100%;
+        min-width: 0;
+        padding: 4px 8px;
+        border: 1px solid rgb(var(--text-placeholder) / 0.3);
+        border-radius: 6px;
+        background: rgb(0 0 0 / 0.16);
+        color: rgb(var(--text-normal));
+        font-size: 13.5px;
+        line-height: 1.6;
+
+        &::placeholder {
+            color: rgb(var(--text-placeholder));
+        }
+
+        &:focus {
+            border-color: rgb(var(--color-primary));
+            outline: 1px solid rgb(var(--color-primary));
+        }
+
+        // スマホで入力欄を押したときに画面が拡大されないよう、16px 以上にする
+        @media (max-width: 640px) {
+            font-size: 16px;
+            line-height: 1.5;
+        }
+    }
+}
+
+.qc-cuts {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+
+    &__empty {
+        color: rgb(var(--text-placeholder));
+        font-size: 12px;
+        line-height: 1.6;
+    }
+
+    &__row {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        min-width: 0;
+    }
+
+    &__number {
+        display: inline-flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: 2px;
+        height: 32px;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        font-weight: 700;
+
+        input {
+            width: 48px;
+            height: 28px;
+            padding: 0 6px;
+            border: 1px solid rgb(var(--text-placeholder) / 0.3);
+            border-radius: 6px;
+            background: rgb(0 0 0 / 0.16);
+            color: rgb(var(--text-normal));
+            font-variant-numeric: tabular-nums;
+
+            &:focus {
+                border-color: rgb(var(--color-primary));
+                outline: 1px solid rgb(var(--color-primary));
+            }
+
+            @media (max-width: 640px) {
+                font-size: 16px;
+            }
+        }
+    }
+
+    &__references {
+        flex-shrink: 0;
+        margin-top: 6px;
+        padding: 0 6px;
+        border-radius: 4px;
+        background: rgb(255 255 255 / 0.07);
+        color: rgb(var(--text-light));
+        font-size: 11.5px;
+        line-height: 20px;
+        white-space: nowrap;
+        outline: none;
+        cursor: help;
+    }
+}

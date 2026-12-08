@@ -4,6 +4,7 @@ import { useSignal } from '@preact/signals-react';
 import { memo, useEffect, useRef } from 'react';
 
 import { formatTakeName } from '~/components/GenerateViewModels';
+import { AutoGrowTextarea, TakeCutsSection, findCutAt, toVideoSegments } from '~/components/TakeCuts';
 import { TakeSettingChips, TakeSummary, TakeTimeStamp } from '~/components/TakeMeta';
 import { TwoStepButton } from '~/components/TwoStepButton';
 import { VideoPlayer } from '~/components/VideoPlayer';
@@ -16,7 +17,7 @@ import styles from './TakeCard.module.scss';
 
 import type { ReactNode } from 'react';
 import type { ContextMenuPosition } from '~/components/ContextMenu';
-import type { ApprovalItem, FinalizeOption, MonthlyBudget, RatingAxis, RatingValue, SessionKind, TakeItem } from '~/components/GenerateViewModels';
+import type { ApprovalItem, CutRatingValue, FinalizeOption, MonthlyBudget, RatingAxis, RatingValue, SessionKind, TakeItem } from '~/components/GenerateViewModels';
 
 
 /** 評価の段階の名前 */
@@ -49,8 +50,8 @@ const TILE_CANVAS_LIMITS = { width: 7680, height: 4320, pixels: 7680 * 4320 };
 /** カードの本体の見え方 (動画はプレイヤーかタイル、画像は組の分割か選んだ1枚) */
 export type CardMode = 'tile' | 'player';
 
-/** プレイヤーで移る時刻 (記録された秒数か、記録のない古いタイルで近似した動画の長さに対する割合) */
-export type SeekTarget = { seconds: number } | { fraction: number };
+/** プレイヤーで移る時刻 (記録された秒数か、記録のない古いタイルで近似した動画の長さに対する割合)。shouldPlay なら移った後に再生する */
+export type SeekTarget = ({ seconds: number } | { fraction: number }) & { shouldPlay?: boolean };
 
 interface TakeCardProps {
     /** カードに載せるテイク (動画は1本、画像は同時に作った組の全部) */
@@ -99,6 +100,22 @@ interface TakeCardProps {
     onCancel: () => void | Promise<void>;
     /** 人間がテイクを確認したときに未確認状態を解除する */
     onMarkViewed?: (takeIds: string[]) => void;
+    /** 選んでいるカット (再生位置が属するカットか、押して選んだカット。まだ選んでいなければ null) */
+    selectedCutId: string | null;
+    /** 全カットの行とメモ欄を展開するか (false ならカットの星を1行のバッジの帯に畳む) */
+    isCutsExpanded: boolean;
+    /** カットを選んでその先頭へ移る (shouldPlay なら再生する) */
+    onSelectCut: (cutId: string, options: { shouldPlay: boolean }) => void;
+    /** 再生位置が属するカットが変わったことを伝える (選んでいるカットを再生に合わせる) */
+    onActiveCutChange: (cutId: string) => void;
+    onRateCut: (cutId: string, value: CutRatingValue) => void;
+    /** カットのメモを保存する (保存できたら true) */
+    onCutMemoChange: (cutId: string, memo: string) => Promise<boolean>;
+    onExportCuts: (cutIds: string[]) => Promise<void>;
+    /** ループ再生のときに繰り返すカット (押して選んだカット。なければ null) */
+    loopCutId: string | null;
+    /** 繰り返すカットを変える (null なら繰り返しをやめて動画全体の再生に戻す) */
+    onLoopCut: (cutId: string | null) => void;
 }
 
 
@@ -224,6 +241,9 @@ function TakeCard(props: TakeCardProps) {
     const countSuffix = selectionCount > 1 ? ` (${selectionCount} 件)` : '';
     const isCompleted = take.status === 'completed';
     const isVideoPlayer = isImage === false && mode === 'player' && isCompleted === true && take.fileUrl !== null;
+    // カット解析が済んだ動画だけ、カットの欄とプレイヤーの区間の帯を出す
+    const cuts = isImage === false && isCompleted === true ? take.cuts : null;
+    const activeCutId = cuts !== null ? (cuts.find(cut => cut.cutId === props.selectedCutId) ?? cuts[0]).cutId : null;
 
     return (
         <article
@@ -259,12 +279,28 @@ function TakeCard(props: TakeCardProps) {
             <CardMetaRow {...props} />
             {/* 長押しのメニューは本体の上だけで受ける (ボタンの長押しと取り合わないため) */}
             <div
-                className={[styles['take-card__body'], isVideoPlayer === true ? styles['take-card__body--player'] : ''].join(' ')}
+                className={[
+                    styles['take-card__body'],
+                    isVideoPlayer === true ? styles['take-card__body--player'] : '',
+                    isVideoPlayer === true && cuts !== null ? styles['take-card__body--segments'] : '',
+                ].join(' ')}
                 style={{ '--card-aspect': bodyAspect(props) } as React.CSSProperties}
                 {...longPressHandlers}
             >
                 {isImage === true ? <ImageBody {...props} /> : <VideoBody {...props} />}
             </div>
+            {cuts !== null && activeCutId !== null && (
+                <TakeCutsSection
+                    take={take}
+                    cuts={cuts}
+                    activeCutId={activeCutId}
+                    isExpanded={isCurrent === true || props.isCutsExpanded === true}
+                    onSelectCut={props.onSelectCut}
+                    onRateCut={props.onRateCut}
+                    onCutMemoChange={props.onCutMemoChange}
+                    onExportCuts={props.onExportCuts}
+                />
+            )}
             {/* プロンプトと設定復元ボタンは視線誘導に沿って常にプレイヤー／タイルの直下に配置する */}
             <CardPromptRow
                 take={take}
@@ -298,6 +334,10 @@ function isSameTake(left: TakeItem, right: TakeItem): boolean {
         // 内部の記録は loader を読み直すたびに作り直されるので、中身の文字列で比べる (文字列は記録ごとに1回だけ作る)
         if (key === 'details') {
             return left.details === right.details || serializeDetails(left.details) === serializeDetails(right.details);
+        }
+        // カットと AI の全体評価も読み直すたびに作り直されるので、中身の文字列で比べる
+        if (key === 'cuts' || key === 'agentRatings') {
+            return left[key] === right[key] || JSON.stringify(left[key]) === JSON.stringify(right[key]);
         }
         return left[key] === right[key];
     });
@@ -392,8 +432,9 @@ function CardHeader({ takes, kind, focusTake: take, countSuffix, onRate, onToggl
                 {isImage === true && takes.length > 1 && <span className={styles['card-header__image']}>{formatTakeName(take).slice(-1)}</span>}
                 <span className={styles['card-header__model']}>{take.modelLabel !== '' ? take.modelLabel : take.engineLabel}</span>
                 <div className={styles['card-header__actions']}>
-                    {(isImage === true ? ['video'] as const : ['video', 'audio'] as const).map(axis => (
-                        <RatingStars key={axis} take={take} axis={axis} label={isImage === true ? '評価' : axis === 'video' ? '映像' : '音声'} countSuffix={countSuffix} isDisabled={isCompleted === false} onRate={value => onRate(axis, value)} />
+                    {/* 音声なしで生成した動画には、評価できない音声の星を出さない */}
+                    {(isImage === true || take.hasAudio === false ? ['video'] as const : ['video', 'audio'] as const).map(axis => (
+                        <RatingStars key={axis} take={take} kind={kind} axis={axis} label={isImage === true ? '評価' : axis === 'video' ? '映像' : '音声'} countSuffix={countSuffix} isDisabled={isCompleted === false} onRate={value => onRate(axis, value)} />
                     ))}
                     <Tooltip content={take.isRejected === true ? `不採用から戻す${countSuffix} (X)` : `不採用にする${countSuffix} (X)`}>
                         <Button
@@ -516,19 +557,27 @@ function CardPromptRow({
 
 /**
  * 映像5段階・音声3段階の評価の星 (付けた段階まで塗る。同じ段階を押すと外す)
+ *
+ * 動画の映像の星は全体評価で、カットの評価から自動で求める。押すと手動で固定し (Alt+数字と同じ)、手動で固定している間はピンの印を出す。
  */
-function RatingStars({ take, axis, label, countSuffix, isDisabled, onRate }: { take: TakeItem; axis: RatingAxis; label: string; countSuffix: string; isDisabled: boolean; onRate: (value: RatingValue) => void }) {
+function RatingStars({ take, kind, axis, label, countSuffix, isDisabled, onRate }: { take: TakeItem; kind: SessionKind; axis: RatingAxis; label: string; countSuffix: string; isDisabled: boolean; onRate: (value: RatingValue) => void }) {
+    // 動画の映像の全体評価だけ、手動の固定と Alt+数字の操作になる
+    const isOverallVideo = kind === 'video' && axis === 'video';
+    const keyPrefix = axis === 'audio' ? 'Shift+' : isOverallVideo === true ? 'Alt+' : '';
     return (
         <div className={styles['rating']} role="group" aria-label={`${label}の評価`}>
             <span className={styles['rating__label']}>{label}</span>
             {(axis === 'audio' ? ([1, 2, 3] as const) : ([1, 2, 3, 4, 5] as const)).map(value => {
                 const ratingLabel = axis === 'audio' && value <= 3 ? AUDIO_RATING_LABELS[value as 1 | 2 | 3] : VIDEO_RATING_LABELS[value];
+                const action = isOverallVideo === true
+                    ? take.isVideoRatingManual === true && take.ratings.video === value ? 'の固定を外す' : 'に固定'
+                    : '';
                 return (
-                    <Tooltip key={value} content={`${label}: ${ratingLabel}${countSuffix} (${axis === 'audio' ? 'Shift+' : ''}${value})`}>
+                    <Tooltip key={value} content={`${label}${isOverallVideo === true ? 'の全体' : ''}: ${ratingLabel}${action}${countSuffix} (${keyPrefix}${value})`}>
                         <button
                             type="button"
                             className={[styles['rating__star'], (take.ratings[axis] ?? 0) >= value ? styles['rating__star--on'] : ''].join(' ')}
-                            aria-label={`${label}: ${ratingLabel}${countSuffix}`}
+                            aria-label={`${label}: ${ratingLabel}${action}${countSuffix}`}
                             aria-pressed={take.ratings[axis] === value}
                             disabled={isDisabled}
                             onClick={() => onRate(value)}
@@ -538,6 +587,16 @@ function RatingStars({ take, axis, label, countSuffix, isDisabled, onRate }: { t
                     </Tooltip>
                 );
             })}
+            {isOverallVideo === true && take.isVideoRatingManual === true && take.ratings.video !== null && (
+                <Tooltip content={take.isLegacyRating === true
+                    ? 'カット単位の評価より前に付けた全体評価です。カットを評価するか、Alt+同じ数字で固定を外すと、カットの評価から自動で求めます'
+                    : '手動で固定した全体評価です。Alt+同じ数字で固定を外すと、カットの評価から自動で求めます'}
+                >
+                    <span className={styles['rating__manual']} tabIndex={0} aria-label={take.isLegacyRating === true ? '以前の全体評価' : '手動で固定した全体評価'}>
+                        <Icon icon={take.isLegacyRating === true ? 'solar:history-linear' : 'solar:pin-bold'} width="13" />
+                    </span>
+                </Tooltip>
+            )}
         </div>
     );
 }
@@ -550,8 +609,13 @@ function RatingStars({ take, axis, label, countSuffix, isDisabled, onRate }: { t
  *
  * プレイヤーは画面に入っているカードだけが動画を読み込み、画面の外では縮小画像に戻す。
  */
-function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approval, onModeChange, onSeekDone, onMarkViewed }: TakeCardProps) {
+function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approval, selectedCutId, loopCutId, onModeChange, onSeekDone, onMarkViewed, onActiveCutChange, onLoopCut }: TakeCardProps) {
     const videoRef = useRef<HTMLVideoElement | null>(null);
+    // 移る先の時刻を待っている間は、移る前の位置のカットを選び直さない
+    const seekTargetRef = useRef(seekTarget);
+    seekTargetRef.current = seekTarget;
+    const cuts = take.status === 'completed' ? take.cuts : null;
+    const loopCut = loopCutId !== null ? cuts?.find(cut => cut.cutId === loopCutId) : undefined;
 
     // タイルのフレームを押してプレイヤーに切り替えたときは、読み込めたらその時刻で止めて見せる
     useEffect(() => {
@@ -562,6 +626,10 @@ function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approva
         const seek = () => {
             if (Number.isFinite(video.duration) === true && video.duration > 0) {
                 video.currentTime = 'seconds' in seekTarget ? Math.min(seekTarget.seconds, video.duration) : video.duration * seekTarget.fraction;
+                // カットのバッジを押したときは、そのカットから再生する
+                if (seekTarget.shouldPlay === true) {
+                    void video.play().catch(() => undefined);
+                }
                 onSeekDone();
             }
         };
@@ -635,6 +703,25 @@ function VideoBody({ focusTake: take, mode, seekTarget, isOnScreen, now, approva
             videoRef={videoRef}
             dataTakeVideo={take.takeId}
             preload="metadata"
+            segments={cuts !== null ? toVideoSegments(cuts) : undefined}
+            activeSegmentId={cuts !== null ? selectedCutId ?? cuts[0].cutId : null}
+            // 区間を押すとそのカットを選んで繰り返し再生し、繰り返している区間をもう一度押すと動画全体の再生に戻す
+            onSegmentSelect={(cutId) => {
+                onActiveCutChange(cutId);
+                onLoopCut(loopCutId === cutId ? null : cutId);
+            }}
+            loopSegment={loopCut !== undefined ? { id: loopCut.cutId, startSec: loopCut.startSec, endSec: loopCut.endSec } : null}
+            onLoopSegmentExit={() => onLoopCut(null)}
+            onTimeChange={cuts !== null ? (seconds) => {
+                if (seekTargetRef.current !== null) {
+                    return;
+                }
+                const cut = findCutAt(cuts, seconds);
+                // カットが変わったときだけ伝え、フレームごとに選び直さない
+                if (cut !== undefined && cut.cutId !== selectedCutId) {
+                    onActiveCutChange(cut.cutId);
+                }
+            } : undefined}
             onPlay={() => {
                 if (take.isUnviewed === true) {
                     onMarkViewed?.([take.takeId]);
@@ -1034,9 +1121,7 @@ function TakeMemo({ take, field, onMemoChange }: { take: TakeItem; field: 'memo'
         <label className={styles['card-footer__memo']}>
             <span className={styles['card-footer__memo-label']}>{label}</span>
             <span className={styles['card-footer__memo-box']}>
-                <textarea
-                    rows={3}
-                    className="scrollbar-thin"
+                <AutoGrowTextarea
                     placeholder="フォーカスを外すと保存"
                     value={memo.value}
                     onFocus={() => {

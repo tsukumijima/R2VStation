@@ -8,6 +8,19 @@ import styles from './VideoPlayer.module.scss';
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 
 
+/** シークバーの直下に並べる区間 (動画のカットなど) */
+export interface VideoSegment {
+    id: string;
+    startSec: number;
+    endSec: number;
+    /** 帯の色の種類 (best は最も強調し、empty は枠線だけにする) */
+    tone: 'best' | 'good' | 'neutral' | 'bad' | 'empty';
+    /** 帯の下縁に出す点の印 (accent は注目の候補、warning は注意) */
+    marker?: 'accent' | 'warning' | null;
+    /** ツールチップと読み上げに使う説明 */
+    label: string;
+}
+
 interface VideoPlayerProps {
     /** 動画ファイルの URL */
     src: string;
@@ -33,6 +46,18 @@ interface VideoPlayerProps {
     onLoadedMetadata?: (video: HTMLVideoElement) => void;
     /** 再生開始時のコールバック */
     onPlay?: () => void;
+    /** シークバーの直下に並べる区間 (押すとその区間の先頭へ移る) */
+    segments?: VideoSegment[];
+    /** いま強調する区間 */
+    activeSegmentId?: string | null;
+    /** 区間を押したときのコールバック (シークはプレイヤーが行う) */
+    onSegmentSelect?: (segmentId: string) => void;
+    /** 表示しているフレームの時刻 (秒) が変わるたびのコールバック。対応ブラウザでは描いたフレームごとに呼ぶ */
+    onTimeChange?: (seconds: number) => void;
+    /** ループ再生のときに繰り返す区間 (指定すると、動画の末尾ではなく区間の終端で区間の先頭へ戻る) */
+    loopSegment?: { id: string; startSec: number; endSec: number } | null;
+    /** 利用者が繰り返している区間の外へ移ったとき (シークバーや早送り) のコールバック */
+    onLoopSegmentExit?: () => void;
 }
 
 
@@ -71,6 +96,12 @@ export function VideoPlayer({
     className,
     onLoadedMetadata,
     onPlay,
+    segments,
+    activeSegmentId = null,
+    onSegmentSelect,
+    onTimeChange,
+    loopSegment = null,
+    onLoopSegmentExit,
 }: VideoPlayerProps) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const internalVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -79,6 +110,18 @@ export function VideoPlayer({
     onLoadedMetadataRef.current = onLoadedMetadata;
     const onPlayRef = useRef(onPlay);
     onPlayRef.current = onPlay;
+    const onTimeChangeRef = useRef(onTimeChange);
+    onTimeChangeRef.current = onTimeChange;
+    const hasTimeChange = onTimeChange !== undefined;
+    // ループ再生のときだけ区間を繰り返す (ループしないプレイヤーでは区間の終端で止めない)
+    const activeLoopSegment = loop === true ? loopSegment : null;
+    const loopSegmentRef = useRef(activeLoopSegment);
+    loopSegmentRef.current = activeLoopSegment;
+    const onLoopSegmentExitRef = useRef(onLoopSegmentExit);
+    onLoopSegmentExitRef.current = onLoopSegmentExit;
+    // プレイヤー自身が区間の先頭へ戻したシーク (利用者が区間の外へ移ったシークと見分ける)
+    const isInternalSeekRef = useRef(false);
+    const isLooping = activeLoopSegment !== null;
 
     const isPlaying = useSignal(autoPlay);
     const currentTime = useSignal(0);
@@ -102,6 +145,137 @@ export function VideoPlayer({
         duration.value = 0;
         isPlaying.value = autoPlay;
     }, [src, autoPlay, currentTime, duration, isPlaying]);
+
+    // 表示しているフレームの時刻を親へ伝える
+    // timeupdate は 4Hz 前後でしか届かず、1秒未満のカットの切り替わりを取りこぼすため、対応ブラウザでは requestVideoFrameCallback で描いたフレームごとに伝える
+    useEffect(() => {
+        const video = internalVideoRef.current;
+        if (video === null || hasTimeChange === false) {
+            return;
+        }
+        let isActive = true;
+        let handle: number | null = null;
+        const notifyCurrentTime = () => onTimeChangeRef.current?.(video.currentTime);
+        // 描いたフレームの時刻 (mediaTime) は currentTime より正確にカットの境界と一致する
+        const handleFrame: VideoFrameRequestCallback = (_now, metadata) => {
+            if (isActive === false) {
+                return;
+            }
+            onTimeChangeRef.current?.(metadata.mediaTime);
+            handle = video.requestVideoFrameCallback(handleFrame);
+        };
+        const canUseFrameCallback = typeof video.requestVideoFrameCallback === 'function';
+        if (canUseFrameCallback === true) {
+            handle = video.requestVideoFrameCallback(handleFrame);
+        } else {
+            video.addEventListener('timeupdate', notifyCurrentTime);
+        }
+        // 一時停止中のシークでは新しいフレームの通知が届かないことがあるため、シークの完了でも伝える
+        video.addEventListener('seeked', notifyCurrentTime);
+        return () => {
+            isActive = false;
+            if (handle !== null) {
+                video.cancelVideoFrameCallback(handle);
+            }
+            video.removeEventListener('timeupdate', notifyCurrentTime);
+            video.removeEventListener('seeked', notifyCurrentTime);
+        };
+    }, [src, hasTimeChange]);
+
+    // 区間を繰り返す間は、区間の終端に達したら区間の先頭へ戻し、利用者が区間の外へ移ったら繰り返しをやめる
+    useEffect(() => {
+        const video = internalVideoRef.current;
+        if (video === null || isLooping === false) {
+            return;
+        }
+        let isActive = true;
+        let handle: number | null = null;
+        let previousTime: number | null = null;
+        let frameInterval = 1 / 30;
+
+        /**
+         * 区間の先頭へ戻す (先頭の時刻ちょうどだと直前の区間の最後のフレームを表示することがあるので、0.01 秒だけ後ろへ移る)
+         *
+         * @param segment 繰り返す区間
+         */
+        const rewind = (segment: { startSec: number }) => {
+            isInternalSeekRef.current = true;
+            video.currentTime = segment.startSec + 0.01;
+        };
+
+        /**
+         * 表示したフレームの時刻が区間の最後のフレームに達していれば、区間の先頭へ戻す
+         *
+         * @param seconds 表示したフレームの時刻 (秒)
+         */
+        const check = (seconds: number) => {
+            const segment = loopSegmentRef.current;
+            if (segment === null || isScrubbing.peek() === true || video.paused === true) {
+                return;
+            }
+            // 次のフレームが区間の外になるなら、区間の最後のフレームを出したところで先頭へ戻す
+            if (seconds + frameInterval >= segment.endSec - 0.0005) {
+                rewind(segment);
+            }
+        };
+        const handleFrame: VideoFrameRequestCallback = (_now, metadata) => {
+            if (isActive === false) {
+                return;
+            }
+            // 直前のフレームとの時刻の差から、フレームの間隔を見積もる (シーク直後の大きな差は使わない)
+            if (previousTime !== null) {
+                const delta = metadata.mediaTime - previousTime;
+                if (delta > 0 && delta < 0.2) {
+                    frameInterval = delta;
+                }
+            }
+            previousTime = metadata.mediaTime;
+            check(metadata.mediaTime);
+            handle = video.requestVideoFrameCallback(handleFrame);
+        };
+        const handleTimeUpdate = () => check(video.currentTime);
+        const canUseFrameCallback = typeof video.requestVideoFrameCallback === 'function';
+        if (canUseFrameCallback === true) {
+            handle = video.requestVideoFrameCallback(handleFrame);
+        } else {
+            video.addEventListener('timeupdate', handleTimeUpdate);
+        }
+        // 利用者がシークバーや早送りで区間の外へ移ったら、繰り返しをやめて動画全体の再生に戻す
+        const handleSeeking = () => {
+            const segment = loopSegmentRef.current;
+            previousTime = null;
+            if (isInternalSeekRef.current === true || segment === null) {
+                return;
+            }
+            if (video.currentTime < segment.startSec - 0.02 || video.currentTime >= segment.endSec) {
+                onLoopSegmentExitRef.current?.();
+            }
+        };
+        const handleSeeked = () => {
+            isInternalSeekRef.current = false;
+        };
+        // 最後の区間を繰り返すときは動画の末尾に達するので、区間の先頭へ戻して再生を続ける
+        const handleEnded = () => {
+            const segment = loopSegmentRef.current;
+            if (segment !== null) {
+                rewind(segment);
+                void video.play().catch(() => undefined);
+            }
+        };
+        video.addEventListener('seeking', handleSeeking);
+        video.addEventListener('seeked', handleSeeked);
+        video.addEventListener('ended', handleEnded);
+        return () => {
+            isActive = false;
+            if (handle !== null) {
+                video.cancelVideoFrameCallback(handle);
+            }
+            video.removeEventListener('timeupdate', handleTimeUpdate);
+            video.removeEventListener('seeking', handleSeeking);
+            video.removeEventListener('seeked', handleSeeked);
+            video.removeEventListener('ended', handleEnded);
+        };
+    }, [src, isLooping, isScrubbing]);
 
     // フルスクリーン状態の切り替わりを追随する
     useEffect(() => {
@@ -246,9 +420,31 @@ export function VideoPlayer({
         }
     };
 
+    /**
+     * 区間の先頭へ移る
+     *
+     * 先頭の時刻ちょうどへ移ると、丸めによって直前の区間の最後のフレームを表示することがあるため、0.01 秒だけ後ろへ移る。
+     *
+     * @param segment 移る区間
+     */
+    const seekToSegment = (segment: VideoSegment) => {
+        const video = internalVideoRef.current;
+        if (video !== null) {
+            const total = Number.isFinite(video.duration) === true ? video.duration : duration.peek();
+            const nextTime = total > 0 ? Math.min(total, segment.startSec + 0.01) : segment.startSec + 0.01;
+            // 押した区間を繰り返す対象にするのは呼び出し側なので、この移動では繰り返しをやめない
+            isInternalSeekRef.current = true;
+            video.currentTime = nextTime;
+            currentTime.value = nextTime;
+        }
+        onSegmentSelect?.(segment.id);
+    };
+
     const progressPercent = duration.value > 0
         ? Math.max(0, Math.min(100, (currentTime.value / duration.value) * 100))
         : 0;
+    // メタデータを読み込む前は、区間の終わりの最大値を動画の長さの代わりにする
+    const segmentTotal = duration.value > 0 ? duration.value : Math.max(0, ...(segments ?? []).map(segment => segment.endSec));
 
     return (
         <div
@@ -274,7 +470,8 @@ export function VideoPlayer({
                     poster={poster}
                     preload={preload}
                     autoPlay={autoPlay}
-                    loop={loop}
+                    // 区間を繰り返す間は動画の末尾で先頭へ戻さず、区間の先頭へ戻す
+                    loop={loop === true && isLooping === false}
                     muted={defaultMuted}
                     playsInline
                     disableRemotePlayback
@@ -308,7 +505,10 @@ export function VideoPlayer({
                         isPlaying.value = false;
                     }}
                     onEnded={() => {
-                        isPlaying.value = false;
+                        // 区間を繰り返す間は末尾から区間の先頭へ戻して再生を続けるので、再生中の表示のままにする
+                        if (loopSegmentRef.current === null) {
+                            isPlaying.value = false;
+                        }
                     }}
                     onVolumeChange={(event) => {
                         isMuted.value = event.currentTarget.muted || event.currentTarget.volume === 0;
@@ -357,6 +557,40 @@ export function VideoPlayer({
                         <div className={styles['video-player__thumb']} style={{ left: `${progressPercent}%` }} />
                     </div>
                 </div>
+
+                {/* シークバーの直下に区間の帯を並べる (映像の上には何も重ねない) */}
+                {segments !== undefined && segments.length > 0 && segmentTotal > 0 && (
+                    <div className={styles['video-player__segments']} role="group" aria-label="区間">
+                        {segments.map(segment => {
+                            // 繰り返している区間は、もう一度押すと動画全体の再生に戻ることを添える
+                            const label = segment.id === activeLoopSegment?.id ? `${segment.label} / 繰り返し再生中。もう一度押すと動画全体の再生に戻ります` : segment.label;
+                            return (
+                                <Tooltip key={segment.id} content={label} delay={300} closeDelay={0}>
+                                    <button
+                                        type="button"
+                                        className={[
+                                            styles['video-player__segment'],
+                                            styles[`video-player__segment--${segment.tone}`],
+                                            segment.id === activeSegmentId ? styles['video-player__segment--active'] : '',
+                                            segment.id === activeLoopSegment?.id ? styles['video-player__segment--looping'] : '',
+                                        ].join(' ')}
+                                        style={{
+                                            left: `${(segment.startSec / segmentTotal) * 100}%`,
+                                            width: `${(Math.max(0, segment.endSec - segment.startSec) / segmentTotal) * 100}%`,
+                                        }}
+                                        aria-label={label}
+                                        aria-current={segment.id === activeSegmentId ? 'true' : undefined}
+                                        onClick={() => seekToSegment(segment)}
+                                    >
+                                        {segment.marker !== undefined && segment.marker !== null && (
+                                            <span className={[styles['video-player__segment-marker'], styles[`video-player__segment-marker--${segment.marker}`]].join(' ')} />
+                                        )}
+                                    </button>
+                                </Tooltip>
+                            );
+                        })}
+                    </div>
+                )}
 
                 <div className={styles['video-player__controls']}>
                     <div className={styles['video-player__group']}>

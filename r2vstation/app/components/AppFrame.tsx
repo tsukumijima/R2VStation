@@ -18,7 +18,8 @@ import type { RootLoaderData } from '~/.server/route-handlers';
 export const APP_FRAME_RAIL_PX = 80;
 
 /** 全体のナビゲーションの場所 */
-type FrameSection = 'vcon' | 'sessions' | 'materials' | 'library' | 'settings' | 'approvals';
+// Vコンテ ('vcon') は当面の制作フローで使わないため封印している (routes.ts の ignoredRouteFiles と組で戻す)
+type FrameSection = 'sessions' | 'previs' | 'materials' | 'library' | 'settings' | 'approvals';
 
 interface NavEntry {
     key: FrameSection;
@@ -29,7 +30,8 @@ interface NavEntry {
 /** 作品を開いているときに上部へ並べる制作セクション */
 const PROJECT_SECTIONS: NavEntry[] = [
     { key: 'sessions', label: 'セッション', icon: 'solar:clapperboard-play-linear' },
-    { key: 'vcon', label: 'Vコンテ', icon: 'solar:clapperboard-edit-linear' },
+    // { key: 'vcon', label: 'Vコンテ', icon: 'solar:clapperboard-edit-linear' },
+    { key: 'previs', label: 'プリビズ', icon: 'solar:camera-linear' },
     { key: 'materials', label: '素材', icon: 'solar:magic-stick-3-linear' },
 ];
 
@@ -67,8 +69,11 @@ function sectionOf(pathname: string): FrameSection | null {
     if (pathname.startsWith('/library')) {
         return 'library';
     }
-    if (/^\/projects\/[^/]+\/vcon(\/|$)/.test(pathname)) {
-        return 'vcon';
+    // if (/^\/projects\/[^/]+\/vcon(\/|$)/.test(pathname)) {
+    //     return 'vcon';
+    // }
+    if (/^\/projects\/[^/]+\/previs(\/|$)/.test(pathname)) {
+        return 'previs';
     }
     if (/^\/projects\/[^/]+\/materials(\/|$)/.test(pathname)) {
         return 'materials';
@@ -93,7 +98,7 @@ function isInSession(pathname: string): boolean {
 /**
  * 全画面に共通の枠
  *
- * PC は左端の縦バーに「セッション」「Vコンテ」「素材」を上段、「ライブラリ」(と予約があるときだけ「承認待ち」) を下段に並べる。
+ * PC は左端の縦バーに「セッション」「プリビズ」「素材」を上段、「ライブラリ」(と予約があるときだけ「承認待ち」) を下段に並べる。
  * 作品はすべての制作画面を包含する概念のためタブには置かず、各画面左上の切替ボタンから共通の ProjectManagerModal を開く。
  * 起動時やルート (/) 訪問時は、前回または最新の作品のセッション一覧を自動で開く。
  *
@@ -164,8 +169,11 @@ export function AppFrame({ children }: { children: ReactNode }) {
             return '/';
         }
         const encodedProjectId = encodeURIComponent(activeProjectId);
-        if (section === 'vcon') {
-            return `/projects/${encodedProjectId}/vcon`;
+        // if (section === 'vcon') {
+        //     return `/projects/${encodedProjectId}/vcon`;
+        // }
+        if (section === 'previs') {
+            return `/projects/${encodedProjectId}/previs`;
         }
         if (section === 'materials') {
             return `/projects/${encodedProjectId}/materials`;

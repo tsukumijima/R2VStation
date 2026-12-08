@@ -43,6 +43,11 @@
         &--player {
             height: calc(min(62dvh, calc((100cqw - 20px) / var(--card-aspect))) + 47px);
         }
+
+        // カットの区間の帯 (12px) もシークバーの直下に加わる
+        &--player#{&}--segments {
+            height: calc(min(62dvh, calc((100cqw - 20px) / var(--card-aspect))) + 59px);
+        }
     }
 
     &__media {
@@ -237,6 +242,20 @@
 
         &--on {
             color: rgb(var(--color-highlight));
+        }
+    }
+
+    // 手動で固定した全体評価の印
+    &__manual {
+        display: inline-flex;
+        margin-left: 2px;
+        color: rgb(var(--color-primary-light));
+        outline: none;
+        cursor: help;
+
+        &:focus-visible {
+            border-radius: 4px;
+            box-shadow: 0 0 0 2px rgb(var(--color-primary));
         }
     }
 }
@@ -445,7 +464,7 @@
             white-space: nowrap;
         }
 
-        // 外枠に余白を持たせ、内側の textarea を最低3行 (内容に応じて最大6行) の整数行で切り抜いて次行の頭が見切れないようにする
+        // 外枠に余白を持たせ、内側の textarea は1行から内容に合わせて伸ばし、中ではスクロールさせない
         &-box {
             display: flex;
             flex: 1;
@@ -462,27 +481,21 @@
         }
 
         textarea {
-            display: block;
             width: 100%;
             min-width: 0;
-            min-height: 3lh;
-            max-height: 6lh;
             padding: 0;
-            overflow-y: auto;
-            resize: none;
             border: 0;
             background: transparent;
             color: rgb(var(--text-normal));
             font-size: 14px;
             line-height: 1.5;
-            field-sizing: content;
 
             &:focus {
                 outline: none;
             }
         }
 
-        // スマホ幅ではラベルを上へ置き、最低3行分の入力欄を横幅いっぱいに広げる
+        // スマホ幅ではラベルを上へ置き、入力欄を横幅いっぱいに広げる
         @media (max-width: 640px) {
             flex-direction: column;
             align-items: stretch;
@@ -499,11 +512,10 @@
                 padding: 6px 10px;
             }
 
+            // 行の高さが小数のピクセルになると、内容の高さが丸めで1px はみ出して見えるので、16px × 1.5 の 24px にする
             textarea {
-                min-height: 3lh;
-                max-height: 5lh;
                 font-size: 16px;
-                line-height: 1.45;
+                line-height: 1.5;
             }
         }
     }

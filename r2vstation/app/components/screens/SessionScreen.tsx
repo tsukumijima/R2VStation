@@ -7,10 +7,11 @@ import { useLoaderData, useNavigate } from 'react-router';
 import { AppModal } from '~/components/AppModal';
 import { AppShell, resolveSessionPaneCollapsed, useWindowWidth } from '~/components/AppShell';
 import { GenerateBar, findCapability } from '~/components/GenerateBar';
-import { formatTakeName } from '~/components/GenerateViewModels';
+import { CUT_RATING_LABELS, formatTakeName } from '~/components/GenerateViewModels';
 import { ProjectSwitcherButton } from '~/components/ProjectSwitcherButton';
 import { PromptEditor } from '~/components/PromptEditor';
 import { PromptVersionDiffModal } from '~/components/PromptVersionDiffModal';
+import { QcCriteriaDrawer } from '~/components/QcCriteriaDrawer';
 import { ReferencePanel } from '~/components/ReferencePanel';
 import { ReferencePickerModal } from '~/components/ReferencePickerModal';
 import {
@@ -22,11 +23,13 @@ import {
     restoreVersionComposition,
     toEngineOptions,
     toMonthlyBudget,
+    toQcCriteriaItem,
     toReferenceItem,
     toTakeItem,
 } from '~/components/screens/viewModels';
 import { SessionList } from '~/components/SessionList';
 import handleStyles from '~/components/SheetDragHandle.module.scss';
+import { formatCutName } from '~/components/TakeCuts';
 import { TakePanel } from '~/components/TakePanel';
 import { UploadModal } from '~/components/UploadModal';
 import { AutoPolicyPanel, defaultSessionAutoPolicy } from '~/components/vcon/AutoPolicyPanel';
@@ -42,6 +45,7 @@ import { useSheetDrag } from '~/hooks/useSheetDrag';
 import { useSaveUIState } from '~/hooks/useUIState';
 import { isSessionPaneCollapsed } from '~/stores/navigation';
 import { adoptStoredUploadDestination, describeUploadDestination, lastUploadDestination, rememberUploadDestination } from '~/stores/uploadDestination';
+import { computeOverallVideoRating } from '~/utils/overallVideoRating';
 import { expandPromptDoc, formatEstimate, getReferenceLimitProblems, isSameIdentity } from '~/utils/PromptDoc';
 import { stableStringify } from '~/utils/stableStringify';
 import { createUUID } from '~/utils/uuid';
@@ -49,7 +53,7 @@ import { createUUID } from '~/utils/uuid';
 import styles from './SessionScreen.module.scss';
 
 import type { ReactNode } from 'react';
-import type { BlockInline, EngineSettings, PromptDoc, RatingAxis, RatingValue, ReferenceItem, SessionKind, TakeItem } from '~/components/GenerateViewModels';
+import type { BlockInline, CutRatingValue, EngineSettings, PromptDoc, QcCriteriaInput, RatingAxis, RatingValue, ReferenceItem, SessionKind, TakeItem } from '~/components/GenerateViewModels';
 import type { PromptEditorHandle } from '~/components/PromptEditor';
 import type { PromptVersionEntry } from '~/components/PromptVersionDiffModal';
 import type { DraftReference, GenerationData, GenerationEstimate, ReferenceView, SessionDetailView, TakeView } from '~/components/screens/viewModels';
@@ -68,6 +72,9 @@ const PROMPT_SAVE_DEBOUNCE_MS = 800;
 
 /** 参照や設定を変えたときに、下書きの保存を待つ時間 (ミリ秒)。続けて操作したときにまとめる */
 const DRAFT_SAVE_DEBOUNCE_MS = 150;
+
+/** 確認済みにするテイクを、まとめて1回で送るまで待つ時間 (ミリ秒)。画面に入ったカードが続けて既読になるときにまとめる */
+const VIEWED_FLUSH_DELAY_MS = 250;
 
 /** 畳んだフォームの帯の高さ (端末の下端の余白を除く、px) */
 const SHEET_PEEK_PX = 124;
@@ -366,9 +373,14 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     const recoveryOperation = useOperation(editingSessionPath);
     const policyOperation = useOperation(editingSessionPath);
     const materialOperation = useOperation(editingSessionPath);
+    const qcCriteriaOperation = useOperation(editingSessionPath);
+    const cutExportOperation = useOperation(editingSessionPath);
     const libraryOperation = useOperation('/library');
     const editorHandleRef = useRef<PromptEditorHandle | null>(null);
     const viewedSentRef = useRef<Set<string>>(new Set());
+    // 確認済みにする送信を待っているテイクと、まとめて送るまでのタイマー
+    const pendingViewedIdsRef = useRef<Set<string>>(new Set());
+    const viewedFlushTimerRef = useRef<number | null>(null);
 
     const draft = useSignal<Composition>(session.draft);
     const recoveryTarget = useSignal<TakeItem | null>(null);
@@ -382,6 +394,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
         }
     }, [shellLayout.referenceHeightPx, referenceHeight]);
     const isAutoPolicyOpen = useSignal(false);
+    // 結果の流れの上部の帯の直下に、事前検品要件の引き出しを開いているか
+    const isQcCriteriaOpen = useSignal(false);
     const isVersionDiffOpen = useSignal(false);
     const diffTargetVersion = useSignal<number | null>(null);
     const quickMaterialTarget = useSignal<{ takeId: string; filePath: string; initialSec: number } | null>(null);
@@ -406,6 +420,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     const lastSavedKeyRef = useRef(stableStringify(session.draft));
     // テイクの操作は順に送る (同じ口で続けて送ると前の要求が打ち切られるため)
     const takeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+    // カットの書き出しは時間がかかることがあるので、評価の操作を待たせないよう別の口で順に送る
+    const cutExportQueueRef = useRef<Promise<unknown>>(Promise.resolve());
     const sheetRef = useRef<HTMLElement | null>(null);
     const sheetTravelPx = useRef(0);
     const { distancePx, dragHandlers, onClick: onSheetHandleClick } = useSheetDrag({
@@ -514,13 +530,28 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     };
 
     /**
-     * 直前の評価・メモ・不採用の操作を元に戻す
+     * 評価・メモ・不採用の操作を元に戻す
+     *
+     * スナックバーの「元に戻す」はその通知の操作だけを戻し、Ctrl/Cmd+Z は直前の操作を戻す。
+     *
+     * @param operationId 戻す操作の ID (省略時は直前の操作)
      */
-    const undoTakeOperation = async () => {
-        const result = await runTakeOperation({ intent: 'undoTakeOperation' });
+    const undoTakeOperation = async (operationId?: string) => {
+        const result = await runTakeOperation({ intent: 'undoTakeOperation', ...(operationId !== undefined ? { operationId } : {}) });
         if (isSucceeded(result) === true) {
-            void showSnackbar('success', '直前のテイクの操作を元に戻しました。');
+            void showSnackbar('success', operationId !== undefined ? 'テイクの操作を元に戻しました。' : '直前のテイクの操作を元に戻しました。');
         }
+    };
+
+    /**
+     * 操作の結果から、その操作だけを戻すスナックバーの「元に戻す」を作る
+     *
+     * @param result 評価・不採用の操作の結果 (成功したもの)
+     * @returns スナックバーの操作ボタン
+     */
+    const undoActionFor = (result: { result: unknown }) => {
+        const operationId = (result.result as { operationId?: string } | null)?.operationId;
+        return { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: () => void undoTakeOperation(operationId) };
     };
 
     // ***** 参照 *****
@@ -674,6 +705,49 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
      * @returns 「Take03・Take04」の形
      */
     const takeNames = (takeIds: string[]) => takes.filter(take => takeIds.includes(take.takeId)).map(formatTakeName).join('・');
+
+    /**
+     * カットの名前を並べる (スナックバーの文言用。4件以上は件数にまとめる)
+     *
+     * @param targets 対象のカット
+     * @returns 「Take03 C2・Take04 C1」か「5 カット」の形
+     */
+    const cutNames = (targets: { takeId: string; cutId: string }[]) => {
+        if (targets.length > 3) {
+            return `${targets.length} カット`;
+        }
+        return targets.flatMap(({ takeId, cutId }) => {
+            const take = takes.find(item => item.takeId === takeId);
+            const cut = take?.cuts?.find(item => item.cutId === cutId);
+            return take !== undefined && cut !== undefined ? [formatCutName(take, cut)] : [];
+        }).join('・');
+    };
+
+    /**
+     * カットの見た目を先に変える
+     *
+     * @param targets 対象のカット
+     * @param patch 変える項目
+     */
+    const overrideCuts = (targets: { takeId: string; cutId: string }[], patch: { rating?: CutRatingValue | null; memo?: string }) => {
+        const keys = new Set(targets.map(({ takeId, cutId }) => `${takeId}:${cutId}`));
+        overrideTakes([...new Set(targets.map(target => target.takeId))], (take) => {
+            const cuts = take.cuts?.map(cut => keys.has(`${take.takeId}:${cut.cutId}`) ? { ...cut, ...patch } : cut) ?? null;
+            if (patch.rating === undefined || cuts === null) {
+                return { cuts, isUnviewed: false };
+            }
+            // サーバーと同じ規則で、カードの総合星と絞り込みが読み直しを待たずにカットの評価と揃うよう全体評価も求め直す
+            // 改修前の全体評価は、カットを評価した時点で手動の固定を外してカットの評価からの算出へ切り替わる
+            const isManual = take.isVideoRatingManual === true && take.isLegacyRating === false;
+            return {
+                cuts,
+                ratings: isManual === true ? take.ratings : { ...take.ratings, video: computeOverallVideoRating(cuts.map(cut => cut.rating)) },
+                isVideoRatingManual: isManual,
+                isLegacyRating: false,
+                isUnviewed: false,
+            };
+        });
+    };
 
     const limitProblems = getReferenceLimitProblems(references, model.referenceLimits);
     const promptText = expandPromptDoc(draft.value.prompt as PromptDoc, references, blocks);
@@ -1496,35 +1570,55 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
         </>
     );
 
-    /**
-     * 選んだ動画テイクをこのセッションが紐づく Vコンテのカットへ直接当て込む
-     *
-     * @param takeId 当て込むテイク ID
-     */
-    const assignTakeToVCon = async (takeId: string) => {
-        const result = await takeOperation.run<{ updatedCutIds: string[]; firstCutId: string }>({
-            intent: 'assignTakeToVConCuts',
-            takeID: takeId,
-        });
-        if (isSucceeded(result) === false) {
-            return;
-        }
-        const count = result.result.updatedCutIds.length;
-        const firstCutId = result.result.firstCutId;
-        void showSnackbar('success', `${takeNames([takeId])} を Vコンテの ${count} カットへ当て込みました。`, {
-            timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
-            action: {
-                label: 'Vコンテで確認',
-                icon: 'solar:clapperboard-edit-linear',
-                onPress: () => navigate(`${projectPath}/vcon?cut=${encodeURIComponent(firstCutId)}`),
-            },
-        });
-    };
+    // Vコンテは封印しているため、テイクを Vコンテのカットへ当て込む操作も画面に出さない
+    // /**
+    //  * 選んだ動画テイクをこのセッションが紐づく Vコンテのカットへ直接当て込む
+    //  *
+    //  * @param takeId 当て込むテイク ID
+    //  */
+    // const assignTakeToVCon = async (takeId: string) => {
+    //     const result = await takeOperation.run<{ updatedCutIds: string[]; firstCutId: string }>({
+    //         intent: 'assignTakeToVConCuts',
+    //         takeID: takeId,
+    //     });
+    //     if (isSucceeded(result) === false) {
+    //         return;
+    //     }
+    //     const count = result.result.updatedCutIds.length;
+    //     const firstCutId = result.result.firstCutId;
+    //     void showSnackbar('success', `${takeNames([takeId])} を Vコンテの ${count} カットへ当て込みました。`, {
+    //         timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+    //         action: {
+    //             label: 'Vコンテで確認',
+    //             icon: 'solar:clapperboard-edit-linear',
+    //             onPress: () => navigate(`${projectPath}/vcon?cut=${encodeURIComponent(firstCutId)}`),
+    //         },
+    //     });
+    // };
 
     // ***** 結果の流れ *****
 
     const isCollapsed = resolveSessionPaneCollapsed(isSessionPaneCollapsed.value, windowWidth);
-    const hasLinkedCuts = session.linkedCutIds !== undefined && session.linkedCutIds.length > 0;
+    // const hasLinkedCuts = session.linkedCutIds !== undefined && session.linkedCutIds.length > 0;
+    const qcCriteria = toQcCriteriaItem(session.qcCriteria);
+    // 事前検品要件はカットを AI が検品する動画のセッションだけで編集する
+    const qcCriteriaButton = session.kind === 'video' ? (
+        <Tooltip content={isQcCriteriaOpen.value === true ? '事前検品要件を閉じます' : 'このセッションの事前検品要件 (必須要素・致命的な NG・カットごとの期待内容) を開きます'}>
+            <Button
+                size="sm"
+                variant={isQcCriteriaOpen.value === true ? 'flat' : 'light'}
+                color={isQcCriteriaOpen.value === true ? 'primary' : 'default'}
+                className="shrink-0"
+                aria-expanded={isQcCriteriaOpen.value}
+                startContent={<Icon icon="solar:clipboard-check-linear" width="16" />}
+                onPress={() => {
+                    isQcCriteriaOpen.value = isQcCriteriaOpen.value === false;
+                }}
+            >
+                検品要件{qcCriteria.version !== null ? ` v${qcCriteria.version}` : ''}
+            </Button>
+        </Tooltip>
+    ) : null;
     const toolbarLeading = isDesktop === true ? (
         <div className={styles['session-heading']}>
             <Tooltip content={isCollapsed === true ? 'セッションの一覧を開く' : 'セッションの一覧を畳む'}>
@@ -1550,7 +1644,9 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                     </Tooltip>
                 </>
             )}
-            {hasLinkedCuts === true && (
+            {qcCriteriaButton}
+            {/* Vコンテは封印しているため、紐づく Vコンテ画面へ戻るボタンを出さない
+            hasLinkedCuts === true && (
                 <Tooltip content="このセッションが紐づく Vコンテ画面へ戻ります">
                     <Button
                         size="sm"
@@ -1563,7 +1659,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                         Vコンテ ({session.linkedCutIds!.length}カット)
                     </Button>
                 </Tooltip>
-            )}
+            )
+            */}
         </div>
     ) : undefined;
 
@@ -1593,20 +1690,14 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                 onMarkTakesViewedOptimistic(takeIds);
                 const result = await runTakeOperation({ intent: 'rateTakes', takeIDs: takeIds, ratings });
                 if (isSucceeded(result) === true) {
-                    // 画像は評価が1つだけなので、映像と音声を言い分けない
+                    // 画像は評価が1つだけなので、映像と音声を言い分けない (動画の映像の評価は onOverrideVideoRating が受け持つ)
                     const axisName = session.kind === 'image' ? '' : axis === 'video' ? '映像' : '音声';
-                    const label = value === null ? `${axisName}の評価を外しました` : `${axisName === '' ? '評価' : axisName}を「${['', '部分的に使える', '使える', '本命'][value]}」にしました`;
-                    const actions = [
-                        ...(value === 3 && session.kind === 'video' && hasLinkedCuts === true && takeIds.length === 1 ? [{
-                            label: 'カットへ当て込む',
-                            icon: 'solar:clapperboard-edit-linear',
-                            onPress: () => void assignTakeToVCon(takeIds[0]),
-                        }] : []),
-                        { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: undoTakeOperation },
-                    ];
+                    const valueLabel = value === null ? '' : session.kind === 'image' || axis === 'video' ? `★${value}` : ['', '部分的に使える', '使える', '本命'][value];
+                    const label = value === null ? `${axisName}の評価を外しました` : `${axisName === '' ? '評価' : axisName}を「${valueLabel}」にしました`;
+                    // Vコンテは封印しているため、本命にしたテイクをカットへ当て込む操作は出さない
                     void showSnackbar('success', `${takeNames(takeIds)} の${label}。`, {
                         timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
-                        actions,
+                        action: undoActionFor(result),
                     });
                 } else {
                     takeOverrides.value = new Map();
@@ -1621,13 +1712,118 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                         ? `${takeNames(takeIds)} を不採用にしました (Rejected フォルダへ移しました)。`
                         : `${takeNames(takeIds)} を不採用から戻しました。`, {
                         timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
-                        action: { label: '元に戻す', icon: 'solar:undo-left-linear', onPress: undoTakeOperation },
+                        action: undoActionFor(result),
                     });
                 } else {
                     takeOverrides.value = new Map();
                 }
             }}
             onUndo={() => void undoTakeOperation()}
+            onRateCuts={async (targets, value) => {
+                overrideCuts(targets, { rating: value });
+                onMarkTakesViewedOptimistic([...new Set(targets.map(target => target.takeId))]);
+                const result = await runTakeOperation({ intent: 'rateCuts', targets: targets.map(({ takeId, cutId }) => ({ takeId, cutId })), rating: value });
+                if (isSucceeded(result) === true) {
+                    void showSnackbar('success', value === null
+                        ? `${cutNames(targets)} の評価を外しました。`
+                        : `${cutNames(targets)} を「${CUT_RATING_LABELS[value]}」(★${value}) にしました。`, {
+                        timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+                        action: undoActionFor(result),
+                    });
+                } else {
+                    takeOverrides.value = new Map();
+                }
+            }}
+            onCutMemoChange={async (takeId, cutId, memo) => {
+                overrideCuts([{ takeId, cutId }], { memo });
+                onMarkTakesViewedOptimistic([takeId]);
+                const result = await runTakeOperation({ intent: 'saveCutMemo', target: { takeId, cutId }, memo });
+                if (result.ok === false) {
+                    takeOverrides.value = new Map();
+                    void showSnackbar('error', `${cutNames([{ takeId, cutId }])} のメモを保存できませんでした。入力した内容は欄に残しているので、もう一度フォーカスを外すと保存し直します。${result.error}`);
+                    return false;
+                }
+                void showSnackbar('success', `${cutNames([{ takeId, cutId }])} のメモを保存しました。`);
+                return true;
+            }}
+            onExportCuts={async (targets) => {
+                // 書き出しは評価の操作とは別の口で、1件ずつ順に送る
+                const running = cutExportQueueRef.current.then(() => cutExportOperation.run<{ exports: { path: string; method: 'lossless_copy' | 'smart_cut' | 'reencode_crf10'; isExisting: boolean }[] }>({
+                    intent: 'exportCuts',
+                    targets: targets.map(({ takeId, cutId }) => ({ takeId, cutId })),
+                }));
+                cutExportQueueRef.current = running.catch(() => undefined);
+                const result = await running;
+                if (isSucceeded(result) === false) {
+                    return;
+                }
+                const { exports } = result.result;
+                const created = exports.filter(entry => entry.isExisting === false);
+                const existingCount = exports.length - created.length;
+                // 書き出し方ごとの件数 (無劣化のコピーか、境界のフレームだけか、区間全体を再エンコードしたか) と、書き出し済みのファイルを返した件数を添える
+                const methodNotes = ([
+                    ['lossless_copy', '無劣化でコピー'],
+                    ['smart_cut', '境界のフレームだけ再エンコード'],
+                    ['reencode_crf10', '区間全体を高画質で再エンコード'],
+                ] as const).flatMap(([method, label]) => {
+                    const count = created.filter(entry => entry.method === method).length;
+                    return count === 0 ? [] : [exports.length === 1 ? label : `${label} ${count} 件`];
+                });
+                if (exports.length === 1) {
+                    const fileName = exports[0].path.split('/').at(-1);
+                    void showSnackbar('success', existingCount === 1
+                        ? `${fileName} は書き出し済みだったため、05_Export/Cuts の既存のファイルをそのまま使います。`
+                        : `${fileName} を 05_Export/Cuts に書き出しました (${methodNotes[0]})。`);
+                    return;
+                }
+                const notes = [...methodNotes, ...(existingCount > 0 ? [`書き出し済みのため既存のファイルを使用 ${existingCount} 件`] : [])];
+                void showSnackbar('success', `${exports.length} カットを 05_Export/Cuts に書き出しました (${notes.join('・')})。`);
+            }}
+            onOverrideVideoRating={async (takeIds, value) => {
+                overrideTakes(takeIds, take => ({
+                    // 固定を外したときは、サーバーと同じくカットの評価から求め直す (カット解析の前なら未評価に戻る)
+                    ratings: { ...take.ratings, video: value ?? (take.cuts !== null ? computeOverallVideoRating(take.cuts.map(cut => cut.rating)) : null) },
+                    isVideoRatingManual: value !== null,
+                    isLegacyRating: false,
+                    isUnviewed: false,
+                }));
+                onMarkTakesViewedOptimistic(takeIds);
+                // 動画の映像の評価を指定すると手動の固定になり、null を指定すると固定を外してカットの評価からの算出へ戻る
+                const result = await runTakeOperation({ intent: 'rateTakes', takeIDs: takeIds, ratings: { video: value } });
+                if (isSucceeded(result) === true) {
+                    void showSnackbar('success', value === null
+                        ? `${takeNames(takeIds)} の映像の全体評価の固定を外しました。カットの評価から自動で求めます。`
+                        : `${takeNames(takeIds)} の映像の全体評価を★${value}に固定しました。`, {
+                        timeout: UNDO_SNACKBAR_TIMEOUT_SEC,
+                        action: undoActionFor(result),
+                    });
+                } else {
+                    takeOverrides.value = new Map();
+                }
+            }}
+            toolbarDrawer={session.kind === 'video' ? (
+                <QcCriteriaDrawer
+                    isOpen={isQcCriteriaOpen.value}
+                    criteria={qcCriteria}
+                    onClose={() => {
+                        isQcCriteriaOpen.value = false;
+                    }}
+                    onSave={async (criteria: QcCriteriaInput) => {
+                        // カット別の参照は、操作層がパスから身元を調べ直すので、パスだけを送る
+                        const result = await qcCriteriaOperation.run({
+                            intent: 'saveSessionQcCriteria',
+                            criteria: { ...criteria, cutExpectations: criteria.cutExpectations.map(row => ({ ...row, references: row.references.map(reference => reference.path) })) },
+                        });
+                        if (isSucceeded(result) === false) {
+                            return false;
+                        }
+                        void showSnackbar('success', qcCriteria.isFrozen === true
+                            ? '凍結済みの版は残したまま、事前検品要件を新しい版として保存しました。'
+                            : '事前検品要件を保存しました。AI の検品はこの要件と照らし合わせます。');
+                        return true;
+                    }}
+                />
+            ) : undefined}
             onMemoChange={async (takeId, memo, field) => {
                 if (field === 'memo') {
                     overrideTakes([takeId], () => ({ isUnviewed: false }));
@@ -1668,7 +1864,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                 providerJobId.value = '';
             }}
             isTakeMatchingDraft={isTakeMatchingDraft}
-            onAssignToVCon={session.kind === 'video' && hasLinkedCuts === true ? assignTakeToVCon : undefined}
+            // Vコンテは封印しているため、テイクを Vコンテのカットへ当て込むメニューも出さない
+            // onAssignToVCon={session.kind === 'video' && hasLinkedCuts === true ? assignTakeToVCon : undefined}
             onMarkViewed={(takeIds) => {
                 const unviewedIds = takeIds.filter(id =>
                     viewedSentRef.current.has(id) === false
@@ -1679,16 +1876,27 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                 }
                 for (const id of unviewedIds) {
                     viewedSentRef.current.add(id);
+                    pendingViewedIdsRef.current.add(id);
                 }
                 overrideTakes(unviewedIds, () => ({ isUnviewed: false }));
                 onMarkTakesViewedOptimistic(unviewedIds);
-                void runTakeOperation({ intent: 'markTakesViewed', takeIDs: unviewedIds }).then((result) => {
-                    if (isSucceeded(result) === false) {
-                        for (const id of unviewedIds) {
-                            viewedSentRef.current.delete(id);
+                // 画面に入ったカードが続けて既読になるので、短い間にまとめてから1回で送る
+                if (viewedFlushTimerRef.current !== null) {
+                    window.clearTimeout(viewedFlushTimerRef.current);
+                }
+                viewedFlushTimerRef.current = window.setTimeout(() => {
+                    viewedFlushTimerRef.current = null;
+                    const batch = [...pendingViewedIdsRef.current];
+                    pendingViewedIdsRef.current = new Set();
+                    void runTakeOperation({ intent: 'markTakesViewed', takeIDs: batch }).then((result) => {
+                        // 送れなかったテイクは、次に見たときに送り直せるよう送信済みの印を外す
+                        if (isSucceeded(result) === false) {
+                            for (const id of batch) {
+                                viewedSentRef.current.delete(id);
+                            }
                         }
-                    }
-                });
+                    });
+                }, VIEWED_FLUSH_DELAY_MS);
             }}
             onOpenInMaterials={(takeId) => {
                 const take = sessionTakes.find(item => item.id === takeId);
@@ -1772,6 +1980,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                     <ProjectSwitcherButton projectId={project.id} projectName={project.name} compact />
                     <h1 className="truncate text-xs font-bold leading-snug text-app-light">{session.name}</h1>
                 </div>
+                {qcCriteriaButton}
+                {/* Vコンテは封印しているため、Vコンテ画面へ移るボタンを出さない
                 <Button
                     size="sm"
                     variant="flat"
@@ -1784,6 +1994,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                 >
                     {hasLinkedCuts === true ? `Vコンテ (${session.linkedCutIds!.length})` : 'Vコンテ'}
                 </Button>
+                */}
             </header>
             <div className={styles['mobile-feed']}>{takePanel}</div>
             {/* バックドロップは常にマウントし、シートの開度・ドラッグ位置に合わせて滑らかにフェードする */}

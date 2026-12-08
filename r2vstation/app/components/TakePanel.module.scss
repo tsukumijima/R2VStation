@@ -143,6 +143,20 @@
     }
 }
 
+// 未評価の範囲 (全カット・一部) の切り替え
+.feed-toolbar__scope {
+    flex-shrink: 0;
+    height: 30px;
+    min-width: 0;
+    gap: 4px;
+    padding: 0 10px;
+    font-weight: 700;
+
+    .take-panel--mobile & {
+        height: 28px;
+    }
+}
+
 .feed-chip {
     display: inline-flex;
     align-items: center;
@@ -203,6 +217,19 @@
     font-size: 14px;
     line-height: 1.6;
     text-align: center;
+}
+
+// ***** カット一覧 *****
+
+.cut-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 8px 72px;
+
+    .take-panel--mobile & {
+        padding: 6px 4px 72px;
+    }
 }
 
 // ***** 格子 *****

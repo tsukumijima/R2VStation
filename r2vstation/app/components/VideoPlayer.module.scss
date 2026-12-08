@@ -101,6 +101,92 @@
         }
     }
 
+    // シークバーの直下の区間の帯 (8px の帯と、下縁の点の印のための 4px)
+    &__segments {
+        position: relative;
+        height: 12px;
+        margin: 0 8px;
+    }
+
+    // 隣の区間との間に 1px の隙間を空けて、境界を見分けやすくする
+    &__segment {
+        position: absolute;
+        top: 0;
+        height: 8px;
+        padding: 0;
+        border-right: 1px solid rgb(var(--background-dark));
+        border-left: 1px solid rgb(var(--background-dark));
+        border-radius: 3px;
+        cursor: pointer;
+        transition: filter 0.12s ease, box-shadow 0.12s ease;
+
+        &:hover {
+            filter: brightness(1.2);
+        }
+
+        &:focus-visible {
+            outline: 2px solid rgb(var(--color-primary-light));
+            outline-offset: 1px;
+        }
+
+        // 本命は金色で塗り、ワインレッドの縁で強調する
+        &--best {
+            background: rgb(var(--color-highlight));
+            box-shadow: inset 0 0 0 1px rgb(var(--color-primary-light));
+        }
+
+        &--good {
+            background: rgb(var(--color-success));
+        }
+
+        &--neutral {
+            background: rgb(var(--text-placeholder));
+        }
+
+        &--bad {
+            background: rgb(var(--color-primary-dark));
+        }
+
+        // 未評価は塗らずに枠線だけにする (暗い背景の上でも区間の範囲が見えるよう、枠線は明るめにする)
+        &--empty {
+            background: rgb(255 255 255 / 0.04);
+            box-shadow: inset 0 0 0 1px rgb(var(--text-placeholder));
+        }
+
+        // 再生位置が属する区間は、白い枠で示す (下縁の点の印と重ならないよう、下線にはしない)
+        &--active {
+            z-index: 1;
+            outline: 2px solid rgb(var(--text-normal));
+            outline-offset: 0;
+        }
+
+        // 繰り返し再生している区間は、金色の破線の枠で示す
+        &--looping {
+            z-index: 2;
+            outline: 2px dashed rgb(var(--color-highlight));
+            outline-offset: 1px;
+        }
+    }
+
+    &__segment-marker {
+        position: absolute;
+        bottom: -4px;
+        left: 50%;
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        transform: translateX(-50%);
+        pointer-events: none;
+
+        &--accent {
+            background: rgb(var(--color-highlight));
+        }
+
+        &--warning {
+            background: rgb(var(--color-warning));
+        }
+    }
+
     &__controls {
         display: flex;
         align-items: center;

@@ -13,8 +13,10 @@ import type {
     ModelCapability,
     MonthlyBudget,
     PromptBlockItem,
+    QcCriteriaItem,
     ReferenceItem,
     ReferenceKind,
+    TakeCutItem,
     TakeDetails,
     TakeItem,
 } from '~/components/GenerateViewModels';
@@ -269,6 +271,10 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
             ? { url: `${mediaUrl('thumbnails', take.tilePath)}?size=1600`, frames: take.tileMetadata }
             : { url: mediaUrl('files', take.tilePath), frames: null },
         ratings: take.ratings,
+        cuts: take.cuts !== undefined && take.cuts.length > 0 ? take.cuts.map(toTakeCutItem) : null,
+        agentRatings: take.agentRatings ?? null,
+        isVideoRatingManual: take.isVideoRatingManual === true,
+        isLegacyRating: take.isLegacyRating === true,
         memo: take.memo,
         agentMemo: take.agentMemo,
         sentPrompt: take.sentPrompt ?? null,
@@ -294,6 +300,61 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
             completedAt: take.job?.completedAt ?? null,
         }),
         details: toTakeDetails(take),
+    };
+}
+
+/**
+ * テイクのカットを部品の形にする
+ *
+ * @param cut 正本のカット
+ * @param index 配列の中の位置 (表示上のカット番号は位置から求める)
+ * @returns 部品の形
+ */
+function toTakeCutItem(cut: NonNullable<TakeView['cuts']>[number], index: number): TakeCutItem {
+    return {
+        cutId: cut.id,
+        number: index + 1,
+        startFrame: cut.startFrame,
+        endFrame: cut.endFrame,
+        startSec: cut.startSec,
+        endSec: cut.endSec,
+        rating: cut.rating,
+        memo: cut.memo,
+        agentRating: cut.agentRating,
+        hasAgentSplit: cut.hasAgentSplit,
+        agentReviews: cut.agentReviews.map(review => ({
+            reviewer: review.reviewer,
+            model: review.model,
+            effort: review.effort ?? null,
+            gate: review.gate ?? null,
+            rating: review.rating,
+            memo: review.memo,
+            violations: review.violations ?? [],
+            reviewedAt: review.reviewedAt,
+        })),
+    };
+}
+
+/**
+ * セッションの事前検品要件の現行版を部品の形にする
+ *
+ * @param qcCriteria セッションの正本の事前検品要件 (まだ一度も保存していなければ undefined)
+ * @returns 部品の形 (未保存なら空の要件)
+ */
+export function toQcCriteriaItem(qcCriteria: SessionDetailView['qcCriteria']): QcCriteriaItem {
+    const current = qcCriteria?.versions.find(version => version.version === qcCriteria.currentVersion) ?? qcCriteria?.versions.at(-1);
+    if (current === undefined) {
+        return { version: null, isFrozen: false, updatedAt: null, mustHavePositive: [], mustAvoidNegative: [], niceToHavePositive: [], niceToHaveNegative: [], cutExpectations: [] };
+    }
+    return {
+        version: current.version,
+        isFrozen: current.isFrozen,
+        updatedAt: current.updatedAt,
+        mustHavePositive: current.mustHavePositive,
+        mustAvoidNegative: current.mustAvoidNegative,
+        niceToHavePositive: current.niceToHavePositive,
+        niceToHaveNegative: current.niceToHaveNegative,
+        cutExpectations: current.cutExpectations,
     };
 }
 
