@@ -10,11 +10,51 @@ import { createCanvas, GlobalFonts, ImageData } from '@napi-rs/canvas';
 import sharp from 'sharp';
 import { z } from 'zod';
 
+import { probeVideo as probeVideoStructure } from '~/.server/cuts/probe';
 import { identify } from '~/.server/fs';
-import { findFrameIndex, probeVideo, readFrames } from '~/.server/tiles/ffmpeg';
+import { readFrames } from '~/.server/tiles/ffmpeg';
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { VideoInfo } from '~/.server/tiles/ffmpeg';
+
+type VideoInfo = {
+    width: number;
+    height: number;
+    duration: number;
+    timestamps: number[];
+};
+
+/**
+ * 動画の表示寸法・尺・全フレームの表示時刻を取得する。
+ * @param filePath 動画の絶対パス
+ * @returns 動画の表示寸法と各フレームの表示開始秒
+ */
+async function probeVideo(filePath: string): Promise<VideoInfo> {
+    const probed = await probeVideoStructure(filePath);
+    return {
+        width: probed.displayWidth,
+        height: probed.displayHeight,
+        duration: probed.durationSec,
+        timestamps: probed.frames.map((frame) => frame.startSec),
+    };
+}
+
+/**
+ * 指定時刻に対応するフレーム番号を返す。
+ * @param timestamps 各フレームの表示開始秒 (昇順)
+ * @param time 検索する秒数
+ * @returns 該当するフレーム番号
+ */
+function findFrameIndex(timestamps: number[], time: number): number {
+    let low = 0;
+    let high = timestamps.length;
+    // 可変フレームレートでも、丸めたフレーム番号に頼らず表示時刻で選ぶ
+    while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (timestamps[middle] <= time + 0.0000001) low = middle + 1;
+        else high = middle;
+    }
+    return Math.max(0, low - 1);
+}
 
 const execute = promisify(execFile);
 

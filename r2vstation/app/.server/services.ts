@@ -3,6 +3,7 @@ import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 import { applyConfigInPlace, readConfig, type Config } from '~/.server/config';
+import { MediaAnalysisQueue } from '~/.server/cuts/queue';
 import { RunwayAdapter, RunwayBrowser } from '~/.server/engines/runway';
 import { tryFileLock } from '~/.server/fs';
 import { GenerationRunner } from '~/.server/generation';
@@ -60,6 +61,7 @@ export async function startServices(appRoot: string, isDevelopment = false, port
     let tick: Promise<void> | undefined;
     // リーダーの間だけ動かす常駐処理。新しい処理はこの配列へ1行ずつ追加する
     const leaderServices: LeaderService[] = [
+        new MediaAnalysisQueue(),
         createPrevisLeaderService(),
     ];
     // 開始に成功し、リーダーを降りるときに停止する常駐処理

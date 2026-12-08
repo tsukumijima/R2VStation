@@ -1,77 +1,13 @@
-import type { AnalysisResult, AnalysisSample, AnalyzedCut } from '~/.server/tiles/types';
-
-
+// カット境界の検出と動き量の計測に使う縮小フレームの寸法
 export const ANALYSIS_WIDTH = 160;
 export const ANALYSIS_HEIGHT = 90;
-export const MAX_ANALYSIS_SAMPLES = 1800;
-export const MIN_SAMPLE_INTERVAL = 0.12;
-const ADAPTIVE_WINDOW = 3;
-const ADAPTIVE_RATIO = 3.0;
-const MIN_CUT_SCORE = 0.16;
-const MIN_CUT_DURATION = 0.7;
-type HSVFrame = {
+
+/** 縮小フレームの各画素の HSV 成分 */
+export type HSVFrame = {
     hue: Uint8Array;
     luminance: Uint8Array;
     saturation: Uint8Array;
 };
-
-/**
- * 解析サンプルの局所変化量からカット境界とカット内の動き量を組み立てる。
- * @param samples 時刻順に並んだ解析サンプル
- * @param duration 動画全体の長さ (秒)
- * @param sourceWidth 回転を反映した動画の横幅
- * @param sourceHeight 回転を反映した動画の高さ
- * @returns 動画寸法、解析サンプル、カット範囲
- */
-export function buildAnalysisResult(
-    samples: AnalysisSample[],
-    duration: number,
-    sourceWidth: number,
-    sourceHeight: number,
-): AnalysisResult {
-    // 局所的に動き続ける区間では平均スコアも上がるため、突出した変化だけを境界として採用する
-    const cutStartIndexes = [0];
-    let previousCutTime = 0;
-    for (let sampleIndex = ADAPTIVE_WINDOW; sampleIndex < samples.length - ADAPTIVE_WINDOW; sampleIndex += 1) {
-        let surroundingTotal = 0;
-        for (let offset = -ADAPTIVE_WINDOW; offset <= ADAPTIVE_WINDOW; offset += 1) {
-            if (offset !== 0) {
-                surroundingTotal += samples[sampleIndex + offset].change;
-            }
-        }
-        const surroundingAverage = surroundingTotal / (ADAPTIVE_WINDOW * 2);
-        const adaptiveRatio = samples[sampleIndex].change / Math.max(surroundingAverage, 0.0001);
-        const hasMinimumLength = samples[sampleIndex].time - previousCutTime >= MIN_CUT_DURATION;
-
-        if (samples[sampleIndex].change >= MIN_CUT_SCORE && adaptiveRatio >= ADAPTIVE_RATIO && hasMinimumLength) {
-            cutStartIndexes.push(sampleIndex);
-            previousCutTime = samples[sampleIndex].time;
-        }
-    }
-
-    const cuts: AnalyzedCut[] = cutStartIndexes.map((startIndex, cutIndex) => {
-        const endIndex = cutStartIndexes[cutIndex + 1] ?? samples.length;
-        const cutSamples = samples.slice(startIndex, endIndex);
-        const cutDuration = cutSamples.at(-1)!.time - cutSamples[0].time;
-        const averageMotion = cutSamples.reduce((total, sample) => total + sample.motion, 0) / cutSamples.length;
-        return {
-            averageMotion,
-            duration: cutDuration,
-            endIndex,
-            isStatic: averageMotion < 0.018 && cutDuration >= 0.8,
-            startIndex,
-        };
-    });
-
-    return {
-        cuts,
-        cutCount: cuts.length,
-        duration,
-        samples,
-        sourceHeight,
-        sourceWidth,
-    };
-}
 
 /**
  * RGB 画素を PySceneDetect と同じ比較軸になる HSV 成分へ変換する。

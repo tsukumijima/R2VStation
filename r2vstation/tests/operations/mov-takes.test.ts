@@ -13,7 +13,7 @@ import { Operations } from '~/.server/operations';
 import { sessionSchema } from '~/.server/schema';
 import { FileSync } from '~/.server/sync';
 
-import { runnerInternals } from '../helpers/internals';
+import { createAnalysisQueue, runnerInternals } from '../helpers/internals';
 import { createTestVideo } from '../helpers/media';
 import { createTempDirectory } from '../helpers/temp';
 
@@ -65,7 +65,7 @@ it('MOV の取り込み予定を正本から回収し、サムネイルとタイ
     const entry = (await operations.listGenerationTakes())[0];
     expect(entry.take).toMatchObject({ id, status: 'completed', file: { name } });
     expect(entry.take.pendingImport).toBeUndefined();
-    await runnerInternals(runner).manualTile(entry);
+    expect(await createAnalysisQueue(operations, data).processNext()).toBe(true);
 
     const { session: loaded } = await operations.readSession(project.id, session.id);
     const take = loaded.takes[0];

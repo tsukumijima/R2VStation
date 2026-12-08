@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, createReadStream } from 'node:fs';
-import { copyFile, link, mkdir, mkdtemp, open, rm, stat } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { link, open, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -12,17 +12,15 @@ import { resolveModel } from '~/.server/engines/providers';
 import { selectNextTakes } from '~/.server/engines/providers/runway/queue';
 import { ReferenceDelivery } from '~/.server/engines/references';
 import { RunwayError } from '~/.server/engines/runway';
-import { drainFileOperations, identify, resolveInside, sameFile, serialize, videoExtensions, writeJSON } from '~/.server/fs';
+import { drainFileOperations, identify, resolveInside } from '~/.server/fs';
 import { generationGroup } from '~/.server/schema';
-import { TileGenerator } from '~/.server/tiles';
-import { tileMetadataPath, tileMetadataSchema } from '~/.server/tiles/metadata';
 
 import type { EngineAdapter, SubmissionReceipt } from '~/.server/engines/adapter';
 import type { Operations } from '~/.server/operations';
 
 type GenerationEntry = Awaited<ReturnType<Operations['listGenerationTakes']>>[number];
 
-/** server.js が所有する投入処理。正本を読み、投入からタイルの取り込みまで進める。 */
+/** server.js が所有する投入処理。正本を読み、投入から動画の取り込みまで進める。 */
 export class GenerationRunner {
     readonly id = randomUUID();
     // 既存のジョブを終えて本番へ引き継ぐ間は、待ち行列から新しい投入を始めない
@@ -36,7 +34,6 @@ export class GenerationRunner {
     private readonly pollFailures = new Map<string, number>();
     private readonly downloadFailures = new Map<string, number>();
     private readonly preparationFailures = new Map<string, number>();
-    private readonly tileFailures = new Map<string, { identity: string; attempts: number; retryAt: number }>();
     private readonly awaitingReceipts = new Set<Promise<void>>();
     private isStopping = false;
 
@@ -137,16 +134,6 @@ export class GenerationRunner {
         const allEntries = await this.operations.listGenerationTakes();
         const entries = allEntries.filter(({ take }) => !take.groupIndex || take.groupIndex === 1);
         const unfinishedGroups = new Set(allEntries.filter(({ take }) => take.groupID && take.status === 'generating').map(({ take }) => take.groupID));
-        // 手動追加も、生成した動画と同じタイル生成の待ち行列に入れる
-        for (const entry of entries.filter(({ take }) => take.status === 'completed' && take.file && !take.file.isIdentityPending && !take.tile && videoExtensions.has(path.extname(take.file.name).toLowerCase()))) {
-            if (this.isStopping || this.shouldYield || this.running.has(entry.take.id)) continue;
-            const failure = this.tileFailures.get(entry.take.id);
-            // ファイルの差し替えと再起動では再試行でき、同じ動画の失敗は間隔と回数で抑える
-            if (failure && failure.identity === JSON.stringify(entry.take.file!.identity) && Date.now() < failure.retryAt) continue;
-            const job = this.manualTile(entry).catch((error) => console.error('Manual tile job failed', error));
-            this.running.set(entry.take.id, job);
-            void job.finally(() => this.running.delete(entry.take.id));
-        }
         // 受付不明の投入も枠を使っている可能性があるため、次の投入の判定には含める
         const active = entries.filter(({ take }) => ['preparing', 'submitting', 'generating'].includes(take.status) ||
             (['completed', 'failed'].includes(take.status) && unfinishedGroups.has(take.groupID)));
@@ -284,66 +271,7 @@ export class GenerationRunner {
         await this.completeImport(entry, takeID);
     }
 
-    /** 手動追加された動画の保存先でタイルを作り、同じテイクへ記録する。
-     * @param entry タイルがないテイク
-     */
-    private async manualTile(entry: GenerationEntry): Promise<void> {
-        let temporary: string | undefined;
-        let identity = JSON.stringify(entry.take.file?.identity);
-        try {
-            const { session } = await this.operations.readSession(entry.projectID, entry.sessionID);
-            const sourceTake = session.takes.find((item) => item.id === entry.take.id);
-            if (!sourceTake?.file || sourceTake.tile || sourceTake.status !== 'completed' || this.abort.signal.aborted) return;
-            const sourceIdentity = sourceTake.file.identity;
-            identity = JSON.stringify(sourceIdentity);
-            const source = await resolveInside(this.operations.config.projectsRoot, path.join(session.path, sourceTake.file.name));
-            const cache = path.join(this.dataDirectory, 'cache/tiles');
-            await mkdir(cache, { recursive: true });
-            temporary = await mkdtemp(path.join(cache, 'tile-'));
-            const tilePath = path.join(temporary, 'tile.jpg');
-            // 動画の解析とタイル生成は作品のロックを保持せずに行う
-            const generated = await TileGenerator.generate(source, tilePath);
-            await this.operations.changeSession(entry.projectID, entry.sessionID, async (session, directory) => {
-                const take = session.takes.find((item) => item.id === entry.take.id);
-                if (!take?.file || take.tile || take.status !== 'completed' || this.abort.signal.aborted) return;
-                const current = await resolveInside(this.operations.config.projectsRoot, path.relative(this.operations.config.projectsRoot, path.join(directory, take.file.name)));
-                const currentIdentity = await identify(current);
-                if (!sameFile(currentIdentity, sourceIdentity) || currentIdentity.fingerprint !== sourceIdentity.fingerprint) throw new Error('タイルの作成中に動画が変わりました。更新された動画で再試行します。');
-                const destination = path.join(path.dirname(current), path.parse(current).name + '_tile.jpg');
-                const metadataPath = tileMetadataPath(destination);
-                const staged = path.join(path.dirname(destination), `.r2vtmp-${randomUUID()}.jpg`);
-                try {
-                    await copyFile(tilePath, staged, constants.COPYFILE_EXCL);
-                    try { await link(staged, destination); }
-                    catch (error) {
-                        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-                        // 配置だけ済んだタイルは同じ内容なら引き継ぎ、別内容のファイルは保持する
-                        const [placed, expected] = await Promise.all([importDigest(destination), importDigest(staged)]);
-                        if (placed.size !== expected.size || placed.sha256 !== expected.sha256) throw new Error('同名のタイル画像があります。画像の名前を確認してください。');
-                    }
-                } finally { await rm(staged, { force: true }); }
-                // 描画に使ったフレーム情報を保存し、画面へ実際の時刻を返す
-                if (generated?.metadata) await serialize(metadataPath, () => writeJSON(metadataPath, tileMetadataSchema, generated.metadata));
-                take.tile = { name: path.relative(directory, destination).split(path.sep).join('/'), identity: await identify(destination) };
-                if (take.job?.error?.step === 'manual-tile') delete take.job.error;
-            });
-            this.tileFailures.delete(entry.take.id);
-        } catch (error) {
-            if (this.abort.signal.aborted) return;
-            const previous = this.tileFailures.get(entry.take.id);
-            const attempts = (previous?.identity === identity ? previous.attempts : 0) + 1;
-            // 再生成に失敗しても動画は保持し、3回目以降は再起動かファイルの差し替えを待つ
-            this.tileFailures.set(entry.take.id, { identity, attempts, retryAt: attempts >= 3 ? Infinity : Date.now() + (attempts === 1 ? 30000 : 120000) });
-            const reason = error instanceof Error ? error.message : String(error);
-            const message = attempts >= 3 ? `${reason} タイルの生成に3回失敗したため停止しました。動画を差し替えるか、サーバーを再起動すると再試行できます。` : reason;
-            await this.operations.changeSession(entry.projectID, entry.sessionID, (session) => {
-                const take = session.takes.find((item) => item.id === entry.take.id);
-                if (take && !take.tile) take.job = { ...take.job, error: { step: 'manual-tile', message } };
-            });
-        } finally { if (temporary) await rm(temporary, { recursive: true }); }
-    }
-
-    /** 投入・完了待ち・ダウンロード・タイル生成・取り込みを実行する。
+    /** 投入・完了待ち・ダウンロード・取り込みを実行する。
      * @param entry 処理するテイク
      * @param adapter 投入先のエンジン
      */
@@ -540,8 +468,7 @@ export class GenerationRunner {
                 await this.importOutput(entry, take.id, downloaded, name);
                 downloaded = undefined;
                 this.downloadFailures.delete(take.id);
-                // 動画の取り込みはタイルの成否から独立して確定し、欠けたタイルは常駐処理でも再生成する
-                await this.manualTile(entry);
+                // カット解析とタイルの作成は、取り込みの変更通知を受けたメディア解析キュー (cuts/queue.ts) が行う
                 break;
             }
         } catch (error) {
@@ -624,7 +551,7 @@ export class GenerationRunner {
  * @param filePath 対象のファイル
  * @returns 照合用のサイズと SHA-256
  */
-async function importDigest(filePath: string): Promise<{ sha256: string; size: number }> {
+export async function importDigest(filePath: string): Promise<{ sha256: string; size: number }> {
     const info = await stat(filePath);
     const hash = createHash('sha256');
     for await (const chunk of createReadStream(filePath)) hash.update(chunk);

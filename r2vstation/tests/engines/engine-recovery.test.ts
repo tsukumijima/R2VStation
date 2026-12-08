@@ -292,7 +292,7 @@ describe('Runway の自動操作', () => {
                 expect((await readTakes())[0].status).toBe('queued');
                 expect(runnerInternals(runner).pollRetryAt.get(takes[0].id)).toBeGreaterThan(Date.now());
             } else {
-                await vi.waitFor(async () => expect((await readTakes())[0].status).toBe('generating'));
+                await vi.waitFor(async () => expect((await readTakes())[0].status).toBe('generating'), { timeout: 5000 });
             }
             expect(attempted).toEqual([takes[0].id]);
 

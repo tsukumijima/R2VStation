@@ -20,7 +20,7 @@ import { FileSync } from '~/.server/sync';
 import { TileGenerator } from '~/.server/tiles/index';
 import { WorkerClient } from '~/.server/worker';
 
-import { dispatchOnce, runnerInternals, type GenerationEntry } from '../helpers/internals';
+import { createAnalysisQueue, dispatchOnce, runnerInternals, type GenerationEntry } from '../helpers/internals';
 import { createTempDirectory } from '../helpers/temp';
 import { startModelArkMock, type ModelArkMock } from '../mocks/modelark';
 import { startWorkerMock, type WorkerMock } from '../mocks/worker';
@@ -156,21 +156,27 @@ function shortenThirtySecondTimers(milliseconds: number): void {
 }
 
 describe('タイル画像と取り込み', () => {
-    it('タイルの作成に失敗しても取り込んだ動画は残り、後から作り直せる', async () => {
+    it('取り込みはタイルの作成を待たずに確定し、タイルの作成に失敗しても動画とカットは残って後から作り直せる', async () => {
         const f = await createFixture('tile-failure');
         const entry = await takeEntry(f);
-        TileGenerator.generate = async () => { throw new Error('ffprobe unavailable'); };
         await runnerInternals(f.runner).run(entry, f.adapter());
         const take = (await sessionJSON(f.sessionPath)).takes[0];
         expect(take.status).toBe('completed');
         expect((await stat(path.join(f.sessionPath, take.file.name))).size).toBeGreaterThan(0);
         expect(take.tile).toBeUndefined();
-        TileGenerator.generate = async (_source, destination) => {
-            await copyFile(sampleVideo, destination);
-            return undefined as never;
-        };
-        await runnerInternals(f.runner).manualTile({ ...entry, take });
-        expect((await sessionJSON(f.sessionPath)).takes[0].tile).toBeTruthy();
+        TileGenerator.generate = async () => { throw new Error('canvas unavailable'); };
+        expect(await createAnalysisQueue(f.operations, f.data).processNext()).toBe(true);
+        const failed = (await sessionJSON(f.sessionPath)).takes[0];
+        expect(failed.file.name).toBe(take.file.name);
+        expect(failed.tile).toBeUndefined();
+        expect(failed.cuts.length).toBeGreaterThan(0);
+        expect(failed.job.error.message).toMatch(/canvas unavailable/);
+        // 再起動後のキューは、失敗の間隔を待たずにもう一度作る
+        TileGenerator.generate = originalTile;
+        expect(await createAnalysisQueue(f.operations, f.data).processNext()).toBe(true);
+        const retried = (await sessionJSON(f.sessionPath)).takes[0];
+        expect(retried.tile).toBeTruthy();
+        expect(retried.job.error).toBeUndefined();
     });
 
     it('改名したタイルを身元で追い、元の名前に置かれた別のファイルとは取り違えない', async () => {
@@ -356,19 +362,18 @@ describe('生成の完了確認と予算', () => {
 });
 
 describe('作品のロック', () => {
-    it('タイルの作成中は作品のロックを解放する', async () => {
+    it('カット解析とタイルの作成中は作品のロックを解放する', async () => {
         const f = await createFixture('tile-lock');
         await copyFile(sampleVideo, path.join(f.sessionPath, 'source.mp4'));
         await f.sync.scanProject(f.project.path);
         const gate = deferred();
         const started = deferred();
-        TileGenerator.generate = async (_source, destination) => {
+        TileGenerator.generate = async (...args) => {
             started.resolve();
             await gate.promise;
-            await writeFile(destination, 'tile');
-            return undefined as never;
+            return originalTile.apply(TileGenerator, args);
         };
-        const job = runnerInternals(f.runner).manualTile((await f.operations.listGenerationTakes())[0]);
+        const job = createAnalysisQueue(f.operations, f.data).processNext();
         await started.promise;
         let isUnlocked = false;
         const access = serialize(path.join(f.root, f.project.path), async () => { isUnlocked = true; });

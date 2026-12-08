@@ -1,3 +1,5 @@
+import { MediaAnalysisQueue } from '~/.server/cuts/queue';
+
 import type { EngineAdapter } from '~/.server/engines/adapter';
 import type { GenerationRunner } from '~/.server/generation';
 import type { Operations } from '~/.server/operations';
@@ -14,7 +16,6 @@ export interface GenerationRunnerInternals {
     timer?: ReturnType<typeof setTimeout>;
     dispatch(): Promise<void>;
     run(entry: GenerationEntry, adapter: Partial<EngineAdapter>): Promise<void>;
-    manualTile(entry: GenerationEntry): Promise<void>;
 }
 
 /** GenerationRunner の内部をテストから扱える型で返す。
@@ -23,6 +24,24 @@ export interface GenerationRunnerInternals {
  */
 export function runnerInternals(runner: GenerationRunner): GenerationRunnerInternals {
     return runner as unknown as GenerationRunnerInternals;
+}
+
+/** テストから直接呼ぶ MediaAnalysisQueue の内部。常駐の解析ループを待たずに1本ずつ解析するために使う */
+export interface MediaAnalysisQueueInternals {
+    failures: Map<string, { fingerprint: string; attempts: number; retryAt: number }>;
+    processNext(): Promise<boolean>;
+}
+
+/** 解析ループを起動せずに、操作層を渡したメディア解析キューを作る。
+ * @param operations 対象の操作層
+ * @param dataDirectory タイルの一時保存先を置くデータディレクトリ
+ * @returns 1本ずつ解析を進められるキューの内部
+ */
+export function createAnalysisQueue(operations: Operations, dataDirectory: string): MediaAnalysisQueueInternals {
+    const queue = new MediaAnalysisQueue();
+    // start() を呼ぶと解析ループが動き出すため、ループが使う操作層とデータディレクトリだけを渡す
+    Object.assign(queue, { operations, context: { dataDirectory } });
+    return queue as unknown as MediaAnalysisQueueInternals;
 }
 
 /** テストから直接呼ぶ Operations の内部 */

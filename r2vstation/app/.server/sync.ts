@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { listProjects, listSessions, type SessionEntry } from '~/.server/catalog';
 import { fileConcurrency, identify, imageExtensions, mapConcurrent, readJSON, recycle, resolveInside, sameFile, serialize, videoExtensions, walk, writeJSON } from '~/.server/fs';
-import { folderSchema, generationBillingID, sessionSchema, type FileIdentity, type Folder, type Take } from '~/.server/schema';
+import { folderSchema, generationBillingID, sessionSchema, type FileIdentity, type Folder, type SessionQcCriteriaVersion, type Take } from '~/.server/schema';
 import { readTileMetadata, tileMetadataPath } from '~/.server/tiles/metadata';
 
 import type { ReferenceSearch } from '~/.server/engines/references';
@@ -188,8 +188,51 @@ export class FileSync {
             }
             const files: LocatedFile[] = [];
             const derived = new Set<string>();
+            // 作品フォルダの走査とファイルの身元の取得は1回の走査の中で使い回し、タイルの探索とフォルダの来歴の追随でも共有する
+            const paths = await walk(directory);
+            const identities = new Map<string, Promise<FileIdentity>>();
+            const identifyOnce = (filePath: string) => {
+                let identity = identities.get(filePath);
+                if (identity === undefined) {
+                    identity = identify(filePath);
+                    identities.set(filePath, identity);
+                }
+                return identity;
+            };
+            /** 走査中に改名・削除したファイルを、走査結果と身元の記録へ反映する。
+             * @param oldPath 元のパス
+             * @param newPath 新しいパス (削除なら undefined)
+             */
+            const movePath = (oldPath: string, newPath?: string) => {
+                const index = paths.indexOf(oldPath);
+                if (index >= 0) paths.splice(index, 1);
+                identities.delete(oldPath);
+                if (newPath !== undefined) {
+                    paths.push(newPath);
+                    identities.delete(newPath);
+                }
+            };
+            /** テイクの記録と身元が一致するタイルを、フレーム情報と一緒にごみ箱へ送り、記録から外す。
+             * 別の画像に置き換わっていたら消さずに記録だけを外し、次の走査で読み直さない。
+             * @param session タイルを記録したセッション
+             * @param take タイルを持つテイク
+             */
+            const recycleTile = async (session: SessionEntry, take: Take) => {
+                const tilePath = await resolveInside(this.root, path.relative(this.root, path.join(session.path, take.tile!.name)));
+                try {
+                    if (sameFile(take.tile!.identity, await identify(tilePath))) {
+                        const metadata = await readTileMetadata(tilePath);
+                        await recycle(metadata ? [tilePath, tileMetadataPath(tilePath)] : [tilePath]);
+                        movePath(tilePath);
+                        if (metadata) movePath(tileMetadataPath(tilePath));
+                    }
+                } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+                }
+                delete take.tile;
+            };
             // 派生物はフォルダの来歴に記録された身元から除外する
-            for (const filePath of await walk(directory)) {
+            for (const filePath of paths) {
                 if (path.basename(filePath) !== 'R2VStation.Folder.json') continue;
                 const folder = await readJSON(filePath, folderSchema);
                 for (const file of folder.files) {
@@ -211,7 +254,7 @@ export class FileSync {
                         if (!(session.data.kind === 'image' ? imageExtensions : videoExtensions).has(extension)) continue;
                         const filePath = await resolveInside(this.root, path.relative(this.root, path.join(subdirectory, name)));
                         if (!(await stat(filePath)).isFile()) continue;
-                        const identity = await identify(filePath);
+                        const identity = await identifyOnce(filePath);
                         if (!derived.has(`${identity.dev}:${identity.ino}`)) files.push({ path: filePath, identity, session });
                     }
                 }
@@ -243,22 +286,21 @@ export class FileSync {
                 const file = matched.get(take);
                 if (!file) {
                     // 動画の削除が確定したら、身元が一致するタイルもごみ箱へ送る
-                    if (!take.file!.isIdentityPending && take.tile && !take.tile.isIdentityPending) {
-                        const tilePath = await resolveInside(this.root, path.relative(this.root, path.join(session.path, take.tile.name)));
-                        try {
-                            // 別の画像に置き換わっていたら消さずに記録だけを外し、次の走査で読み直さない
-                            if (sameFile(take.tile.identity, await identify(tilePath))) {
-                                const metadata = await readTileMetadata(tilePath);
-                                await recycle(metadata ? [tilePath, tileMetadataPath(tilePath)] : [tilePath]);
-                            }
-                            delete take.tile;
-                        } catch (error) {
-                            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-                            delete take.tile;
-                        }
-                    }
+                    if (!take.file!.isIdentityPending && take.tile && !take.tile.isIdentityPending) await recycleTile(session, take);
                     if (take.status === 'completed') take.status = 'deleted';
                     continue;
+                }
+                // ファイル ID が同じまま同じパスへ別の動画が上書きされたら、別の映像へ旧カット・カット解析・評価・タイルを引き継がない
+                // 改名・Rejected/ への出し入れ・セッション間の移動では指紋が変わらないので、評価とカットをすべて保持する
+                if (!take.file!.isIdentityPending && take.file!.identity.fingerprint !== file.identity.fingerprint) {
+                    delete take.cuts;
+                    delete take.cutsAnalysis;
+                    // 人が手動で固定した全体評価と旧形式の評価も、上書き前の映像に付けたものなので外す
+                    take.ratings = { video: null, audio: null };
+                    delete take.isVideoRatingManual;
+                    delete take.isLegacyRating;
+                    delete take.agentRatings;
+                    if (take.tile && !take.tile.isIdentityPending) await recycleTile(session, take);
                 }
                 if (session !== file.session) {
                     // 元の版を移動先の番号へ対応付け、同じ番号の別内容へ結び付くことを防ぐ
@@ -270,6 +312,30 @@ export class FileSync {
                             file.session.data.versions.push(targetVersion);
                         }
                         take.version = targetVersion.version;
+                    }
+                    // テイクと AI の採点が参照する事前検品ルーブリックの版も、移動先の同じ内容の版へ対応付ける
+                    // 移動先に同じ内容の版がなければ凍結した複製を新しい版番号で追加し、同じ番号の別の基準を指さないようにする
+                    const reviews = (take.cuts ?? []).flatMap((cut) => cut.agentReviews);
+                    const criteriaContent = (entry: SessionQcCriteriaVersion) => JSON.stringify({ ...entry, version: 0, updatedAt: '', isFrozen: false });
+                    const criteriaVersions = new Map<number, number>();
+                    for (const versionNumber of new Set([take.qcCriteriaVersion, ...reviews.map((review) => review.qcCriteriaVersion)])) {
+                        const criteria = session.data.qcCriteria?.versions.find((entry) => entry.version === versionNumber);
+                        if (versionNumber === undefined || criteria === undefined) continue;
+                        const targetVersions = file.session.data.qcCriteria?.versions ?? [];
+                        let targetCriteria = targetVersions.find((entry) => criteriaContent(entry) === criteriaContent(criteria));
+                        // 移動元で凍結した版を移動先の未凍結の同じ内容の版へ対応付けたら、移動先の版も凍結し、過去の AI の採点の前提を以後の編集で変えない
+                        if (targetCriteria && criteria.isFrozen) targetCriteria.isFrozen = true;
+                        if (!targetCriteria) {
+                            targetCriteria = { ...structuredClone(criteria), version: Math.max(0, ...targetVersions.map((entry) => entry.version)) + 1, isFrozen: true };
+                            // 移動先にルーブリックがなければ、移動したテイクの版を現在の版として作る
+                            file.session.data.qcCriteria ??= { currentVersion: targetCriteria.version, versions: [] };
+                            file.session.data.qcCriteria.versions.push(targetCriteria);
+                        }
+                        criteriaVersions.set(versionNumber, targetCriteria.version);
+                    }
+                    if (take.qcCriteriaVersion !== undefined) take.qcCriteriaVersion = criteriaVersions.get(take.qcCriteriaVersion) ?? take.qcCriteriaVersion;
+                    for (const review of reviews) {
+                        if (review.qcCriteriaVersion !== undefined) review.qcCriteriaVersion = criteriaVersions.get(review.qcCriteriaVersion) ?? review.qcCriteriaVersion;
                     }
                     session.data.takes = session.data.takes.filter((entry) => entry !== take);
                     file.session.data.takes.push(take);
@@ -300,8 +366,8 @@ export class FileSync {
                             catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
                             if (!isOriginal) {
                                 let located: string | undefined;
-                                for (const candidate of (await walk(directory)).filter((entry) => /\.(jpg|jpeg|png|webp)$/i.test(entry))) {
-                                    if (sameFile(take.tile.identity, await identify(candidate))) { located = candidate; break; }
+                                for (const candidate of paths.filter((entry) => /\.(jpg|jpeg|png|webp)$/i.test(entry))) {
+                                    if (sameFile(take.tile.identity, await identifyOnce(candidate))) { located = candidate; break; }
                                 }
                                 if (!located) delete take.tile;
                                 oldTile = located ?? '';
@@ -316,7 +382,11 @@ export class FileSync {
                                     // 手動の改名や移動でも、フレーム情報を画像と同じフォルダへ移す
                                     if (metadata) await assertAbsent(tileMetadataPath(newTile));
                                     await rename(oldTile, newTile);
-                                    if (metadata) await rename(tileMetadataPath(oldTile), tileMetadataPath(newTile));
+                                    movePath(oldTile, newTile);
+                                    if (metadata) {
+                                        await rename(tileMetadataPath(oldTile), tileMetadataPath(newTile));
+                                        movePath(tileMetadataPath(oldTile), tileMetadataPath(newTile));
+                                    }
                                 }
                                 take.tile = { name: path.relative(file.session.path, newTile).split(path.sep).join('/'), identity: await identify(newTile) };
                             }
@@ -344,7 +414,7 @@ export class FileSync {
                 await serialize(path.join(session.path, 'Session.json'), () => writeJSON(path.join(session.path, 'Session.json'), sessionSchema, session.data));
                 this.notify();
             }
-            await this.scanFolders(directory);
+            await this.scanFolders(directory, paths, identifyOnce);
             this.cleanProjects.add(relativePath);
         });
         this.projectScans.add(scan);
@@ -354,16 +424,25 @@ export class FileSync {
 
     /** フォルダの説明と来歴を、作品内の移動・複製へ追随させる。
      * @param directory 作品か共有ライブラリの絶対パス
+     * @param paths 作品の走査で取得済みのファイル一覧 (省略すると走査する)
+     * @param identifyFile 作品の走査と共有する身元の取得
      */
-    private async scanFolders(directory: string): Promise<void> {
-        const paths = await walk(directory);
+    private async scanFolders(directory: string, paths?: string[], identifyFile: (filePath: string) => Promise<FileIdentity> = identify): Promise<void> {
+        paths ??= await walk(directory);
         const folders = new Map<string, Folder>();
         for (const filePath of paths.filter((entry) => path.basename(entry) === 'R2VStation.Folder.json')) {
             folders.set(path.dirname(filePath), await readJSON(filePath, folderSchema));
         }
         const media = paths.filter((entry) => !entry.endsWith('.json') && !path.basename(entry).startsWith('.'));
         // 作品内の全メディアを同時に開かないよう、身元の取得は同時実行数を絞る
-        const identities = await mapConcurrent(media, fileConcurrency, async (filePath) => ({ path: filePath, identity: await identify(filePath) }));
+        // 作品の走査の初めに取得した一覧を使うため、走査中に消えたファイルは読み飛ばす
+        const identities = (await mapConcurrent(media, fileConcurrency, async (filePath) => {
+            try { return [{ path: filePath, identity: await identifyFile(filePath) }]; }
+            catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+                throw error;
+            }
+        })).flat();
         const used = new Set<string>();
         const records = [...folders].flatMap(([parent, folder]) => folder.files.map((file) => ({ parent, file })));
         const matches = new Map<typeof records[number], typeof identities[number]>();

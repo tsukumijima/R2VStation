@@ -3,11 +3,11 @@ import { fileURLToPath } from 'node:url';
 
 import { createCanvas, GlobalFonts, ImageData } from '@napi-rs/canvas';
 
-import { findFrameIndex, readFrames } from '~/.server/tiles/ffmpeg';
+import { readFrames } from '~/.server/tiles/ffmpeg';
 
-import type { VideoInfo } from '~/.server/tiles/ffmpeg';
+import type { CutAnalysis } from '~/.server/cuts/detector';
 import type { TileMetadata } from '~/.server/tiles/metadata';
-import type { AnalysisResult, FramePlan } from '~/.server/tiles/types';
+import type { FramePlan } from '~/.server/tiles/types';
 
 const CUT_COLORS = ['#65E68A', '#FFE176', '#FFAC72', '#FF8FB8', '#CF9CFF', '#86B7FF', '#6FE0E6', '#76E6A2'];
 /**
@@ -28,20 +28,19 @@ function formatTimestamp(seconds: number): string {
  * 代表フレームを JPEG のタイル画像へ描画する。
  * @param videoPath 元動画の絶対パス
  * @param outputPath JPEG の保存先
- * @param info 動画の表示寸法とフレーム時刻
- * @param result カットと動き量の解析結果
+ * @param analysis 動画の表示寸法・フレーム時刻とカット
  * @param plan 描画する代表フレームとグリッド
- * @returns 保存した画像の寸法と、各フレームの矩形・実フレーム時刻
+ * @param signal 中断の合図
+ * @returns 保存した画像の寸法と、各フレームの矩形・フレーム番号・時刻・カット
  */
-export async function renderTileImage(
-    videoPath: string, outputPath: string, info: VideoInfo, result: AnalysisResult, plan: FramePlan,
-): Promise<TileMetadata> {
-    const frameAspectRatio = result.sourceWidth / result.sourceHeight;
+export async function renderTileImage(videoPath: string, outputPath: string, analysis: CutAnalysis, plan: FramePlan, signal?: AbortSignal): Promise<TileMetadata> {
+    const { displayWidth, displayHeight, frames: videoFrames } = analysis.probe;
+    const frameAspectRatio = displayWidth / displayHeight;
     const columns = plan.columns;
     const rows = plan.rows;
     const captionRatio = 0.15;
     const canvasLimits = { width: 7680, height: 4320, pixels: 7680 * 4320 };
-    const maximumCellWidth = Math.min(result.sourceWidth, Math.floor(canvasLimits.width / columns));
+    const maximumCellWidth = Math.min(displayWidth, Math.floor(canvasLimits.width / columns));
     const maximumCellWidthFromHeight = Math.floor(canvasLimits.height / rows / (1 / frameAspectRatio + captionRatio));
     const maximumCellWidthFromPixels = Math.floor(Math.sqrt(canvasLimits.pixels / (columns * rows * (1 / frameAspectRatio + captionRatio))));
     const cellWidth = Math.max(80, Math.min(maximumCellWidth, maximumCellWidthFromHeight, maximumCellWidthFromPixels));
@@ -61,7 +60,7 @@ export async function renderTileImage(
     context.fillRect(0, 0, canvas.width, canvas.height);
     const frameCanvas = createCanvas(cellWidth, frameHeight);
     const frameContext = frameCanvas.getContext('2d');
-    const indexes = plan.frames.map((frame) => findFrameIndex(info.timestamps, frame.time));
+    const indexes = plan.frames.map((frame) => frame.frameIndex);
     const uniqueIndexes = [...new Set(indexes)];
     await readFrames(videoPath, uniqueIndexes, cellWidth, frameHeight, (pixels, decodedIndex) => {
         frameContext.putImageData(new ImageData(pixels, cellWidth, frameHeight), 0, 0);
@@ -77,13 +76,13 @@ export async function renderTileImage(
             context.font = `600 ${timestampFontSize}px "Tile Caption"`;
             context.textAlign = 'right';
             context.textBaseline = 'middle';
-            context.fillText(formatTimestamp(info.timestamps[indexes[frameIndex]]), left + cellWidth - captionHeight * 0.28, top + frameHeight + captionHeight / 2);
+            context.fillText(formatTimestamp(videoFrames[indexes[frameIndex]].startSec), left + cellWidth - captionHeight * 0.28, top + frameHeight + captionHeight / 2);
 
         }
-    });
+    }, signal);
 
     // 同じカットが折り返す場合は行ごとに枠を分割し、左右端の開放で連続性を示す
-    for (let cutIndex = 0; cutIndex < result.cutCount; cutIndex += 1) {
+    for (let cutIndex = 0; cutIndex < analysis.cuts.length; cutIndex += 1) {
         const frameIndexes = plan.frames
             .map((frame, frameIndex) => frame.cutIndex === cutIndex ? frameIndex : -1)
             .filter((frameIndex) => frameIndex >= 0);
@@ -150,9 +149,10 @@ export async function renderTileImage(
     await writeFile(outputPath, await canvas.encode('jpeg', 92));
     return {
         width: canvas.width, height: canvas.height,
-        frames: indexes.map((index, frameIndex) => ({
-            x: frameIndex % columns * cellWidth, y: Math.floor(frameIndex / columns) * cellHeight,
-            width: cellWidth, height: cellHeight, time: info.timestamps[index],
+        frames: plan.frames.map((frame, order) => ({
+            x: order % columns * cellWidth, y: Math.floor(order / columns) * cellHeight,
+            width: cellWidth, height: cellHeight, time: videoFrames[frame.frameIndex].startSec,
+            frameIndex: frame.frameIndex, cutId: frame.cutId,
         })),
     };
 }

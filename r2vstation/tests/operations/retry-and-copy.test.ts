@@ -13,7 +13,8 @@ import { Operations } from '~/.server/operations';
 import { FileSync } from '~/.server/sync';
 import { TileGenerator } from '~/.server/tiles/index';
 
-import { dispatchOnce, operationsInternals, runnerInternals, type GenerationEntry } from '../helpers/internals';
+import { createAnalysisQueue, dispatchOnce, operationsInternals, runnerInternals, type GenerationEntry } from '../helpers/internals';
+import { createTestVideo } from '../helpers/media';
 import { createTempDirectory } from '../helpers/temp';
 
 import type { StartSubmission } from '~/.server/engines/adapter';
@@ -187,85 +188,79 @@ describe('ModelArk の完了確認', () => {
 });
 
 describe('タイル画像の作成', () => {
-    it('間隔を空けて3回まで試し、再起動後にもう一度試す', async () => {
+    it('間隔を空けて3回まで試し、再起動後と動画の差し替え後にもう一度試す', async () => {
         const f = await createFixture('tiles');
-        await writeFile(path.join(f.sessionPath, 'source.mp4'), 'unsupported video');
+        const source = path.join(f.sessionPath, 'source.mp4');
+        await writeFile(source, 'unsupported video');
         await f.sync.scanProject(f.project.path);
         const clock = freezeClock();
-        let calls = 0;
-        TileGenerator.generate = async () => {
-            calls++;
-            throw new Error('unsupported codec');
-        };
-        await dispatchOnce(f.runner);
-        expect(calls).toBe(1);
-        await dispatchOnce(f.runner);
-        expect(calls).toBe(1);
+        let queue = createAnalysisQueue(f.operations, f.data);
+        expect(await queue.processNext()).toBe(true);
+        expect(await queue.processNext()).toBe(false);
         clock.advance(30000);
-        await dispatchOnce(f.runner);
-        expect(calls).toBe(2);
+        expect(await queue.processNext()).toBe(true);
         clock.advance(120000);
-        await dispatchOnce(f.runner);
-        expect(calls).toBe(3);
+        expect(await queue.processNext()).toBe(true);
         clock.advance(3600000);
-        await dispatchOnce(f.runner);
-        expect(calls).toBe(3);
+        expect(await queue.processNext()).toBe(false);
         const take = (await sessionJSON(f.sessionPath)).takes[0];
         expect(take.status).toBe('completed');
-        expect(take.job.error.message).toMatch(/unsupported codec/);
-        await f.runner.close();
-        const restarted = f.restartRunner();
-        TileGenerator.generate = async (_source, destination) => {
-            calls++;
-            await writeFile(destination, 'tile');
-            return undefined as never;
-        };
-        await dispatchOnce(restarted);
-        expect(calls).toBe(4);
+        expect(take.job.error.message).toMatch(/3回失敗/);
+        queue = createAnalysisQueue(f.operations, f.data);
+        expect(await queue.processNext()).toBe(true);
+        // 同じパスの動画を差し替えると、同じキューでもすぐに解析し直す
+        await createTestVideo(source);
+        await f.sync.scanProject(f.project.path);
+        expect(await queue.processNext()).toBe(true);
         const retried = (await sessionJSON(f.sessionPath)).takes[0];
         expect(retried.tile).toBeTruthy();
+        expect(retried.cuts.length).toBeGreaterThan(0);
         expect(retried.job?.error).toBeUndefined();
     });
 
-    it('同名のタイル画像があれば上書きせずに止める', async () => {
+    it('同名のタイル画像があれば上書きせずに止め、カットの解析結果は記録する', async () => {
         const f = await createFixture('tile-collision');
-        await writeFile(path.join(f.sessionPath, 'source.mp4'), 'video');
+        await createTestVideo(path.join(f.sessionPath, 'source.mp4'));
         await writeFile(path.join(f.sessionPath, 'source_tile.jpg'), 'handmade');
         await f.sync.scanProject(f.project.path);
         const clock = freezeClock();
-        let calls = 0;
-        TileGenerator.generate = async (_source, destination) => {
-            calls++;
-            await writeFile(destination, 'tile');
-            return undefined as never;
-        };
+        const queue = createAnalysisQueue(f.operations, f.data);
+        let attempts = 0;
         for (const advance of [0, 1000, 30000, 120000, 3600000]) {
             clock.advance(advance);
-            await dispatchOnce(f.runner);
+            if (await queue.processNext()) attempts++;
         }
-        expect(calls).toBe(3);
+        expect(attempts).toBe(3);
         expect(await readFile(path.join(f.sessionPath, 'source_tile.jpg'), 'utf8')).toBe('handmade');
-        expect((await sessionJSON(f.sessionPath)).takes[0].job.error.message).toMatch(/同名のタイル画像/);
+        const take = (await sessionJSON(f.sessionPath)).takes[0];
+        expect(take.job.error.message).toMatch(/同名のタイル画像/);
+        expect(take.cuts.length).toBeGreaterThan(0);
     });
 
-    it('作成中に動画が変わったら、今の身元ですぐに作り直す', async () => {
+    it('作成中に動画が変わったら記録せず、差し替え後の動画ですぐに作り直す', async () => {
         const f = await createFixture('tile-changed');
         const source = path.join(f.sessionPath, 'source.mp4');
-        await writeFile(source, 'video');
+        await createTestVideo(source);
         await f.sync.scanProject(f.project.path);
+        const replacement = path.join(directory, 'tile-changed', 'replacement.mp4');
+        await createTestVideo(replacement, { duration: 3 });
         let calls = 0;
-        TileGenerator.generate = async (_source, destination) => {
+        TileGenerator.generate = async (...args) => {
             calls++;
-            await writeFile(destination, 'tile');
-            if (calls === 1) await writeFile(source, 'changed video');
-            return undefined as never;
+            if (calls === 1) await writeFile(source, await readFile(replacement));
+            return originalTile.apply(TileGenerator, args);
         };
-        await dispatchOnce(f.runner);
-        expect(calls).toBe(1);
-        expect((await sessionJSON(f.sessionPath)).takes[0].tile).toBeUndefined();
-        await dispatchOnce(f.runner);
+        const queue = createAnalysisQueue(f.operations, f.data);
+        expect(await queue.processNext()).toBe(true);
+        const changed = (await sessionJSON(f.sessionPath)).takes[0];
+        expect(changed.tile).toBeUndefined();
+        expect(changed.cuts).toBeUndefined();
+        await f.sync.scanProject(f.project.path);
+        expect(await queue.processNext()).toBe(true);
         expect(calls).toBe(2);
-        expect((await sessionJSON(f.sessionPath)).takes[0].tile).toBeTruthy();
+        const retried = (await sessionJSON(f.sessionPath)).takes[0];
+        expect(retried.tile).toBeTruthy();
+        expect(retried.cutsAnalysis.totalFrames).toBe(72);
     });
 });
 

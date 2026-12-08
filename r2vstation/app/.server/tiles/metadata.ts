@@ -18,6 +18,9 @@ export const tileMetadataSchema = z.object({
         width: z.number().int().positive(),
         height: z.number().int().positive(),
         time: z.number().nonnegative(),
+        // カット解析から作ったタイルだけが持つ、表示順の0始まりのフレーム番号とカット ID (既存のタイルは作り直さない)
+        frameIndex: z.number().int().nonnegative().optional(),
+        cutId: z.string().min(1).optional(),
     })),
 });
 export type TileMetadata = z.infer<typeof tileMetadataSchema>;

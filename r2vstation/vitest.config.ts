@@ -17,7 +17,7 @@ export default defineConfig({
                 extends: true,
                 test: {
                     name: 'in-process',
-                    include: ['tests/engines/**/*.test.ts', 'tests/operations/**/*.test.ts', 'tests/inspection/**/*.test.ts', 'tests/previs/**/*.test.ts'],
+                    include: ['tests/cuts/**/*.test.ts', 'tests/engines/**/*.test.ts', 'tests/operations/**/*.test.ts', 'tests/inspection/**/*.test.ts', 'tests/previs/**/*.test.ts'],
                 },
             },
             {
