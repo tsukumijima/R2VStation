@@ -249,6 +249,15 @@ describe('カット単位の検品と AI の評価の記録', () => {
         expect(criteriaOnly.qcCriteria).toMatchObject({ version: 1, mustHavePositive: ['Character A walks'] });
         expect(criteriaOnly.takes).toEqual({ total: 1, returned: 0, nextOffset: 0, items: [] });
 
+        // 評価の記録後に別レビュアーが inspect_media を呼んでも、media.cuts に人間や他 AI の評価・メモ・違反理由が漏れない
+        const { json: postReviewInspect } = await call(codex, 'inspect_media', { projectID: f.project.id, items: [{ kind: 'take', ...f.ids, takeID: f.takeID, views: [{ type: 'frames', frames: [0] }] }] });
+        const inspectedCuts = postReviewInspect.items[0].media.cuts as Record<string, unknown>[];
+        expect(inspectedCuts).toHaveLength(2);
+        for (const cut of inspectedCuts) {
+            expect(Object.keys(cut).sort()).toEqual(['cutNumber', 'endFrame', 'endSec', 'startFrame', 'startSec']);
+        }
+        expect(JSON.stringify(postReviewInspect)).not.toMatch(/Strong layout|Extra fingers|Hand breaks|Human note|agentReviews|agentRating/);
+
         // 人間がメモ付きで星を下げたカットは、較正事例としてダメ出しの分類で返す
         await f.operations.rateCuts(f.project.id, f.session.id, [{ takeId: f.takeID, cutId: 'cut-24' }], 1);
         const { json: calibration } = await call(codex, 'get_human_calibration_examples', { projectID: f.project.id, sessionID: f.session.id });

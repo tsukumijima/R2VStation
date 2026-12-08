@@ -87,7 +87,8 @@ export function registerReviewTools({ server, operations, clientName, canViewVid
                 cuts: cuts.map((cut, index) => ({ number: index + 1, id: cut.id, startFrame: cut.startFrame, endFrame: cut.endFrame, startSec: cut.startSec, endSec: cut.endSec })),
                 qcCriteriaVersion: session.qcCriteria?.currentVersion ?? null,
             });
-            return { label, source: { type: 'video', filePath, cuts } };
+            // 独立採点で他者評価や人間評価がマニフェストへ漏れないよう、inspection にはカット境界だけを渡す
+            return { label, source: { type: 'video', filePath, cuts: cuts.map(({ startFrame, endFrame }) => ({ startFrame, endFrame })) } };
         };
 
         const inspectionItems: InspectionItem<Omit<InspectTarget, 'views'>>[] = [];

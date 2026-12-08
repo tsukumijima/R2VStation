@@ -354,7 +354,8 @@ async function planVideo(
 ): Promise<ItemPlan> {
     const info = await probeVideo(filePath);
     const totalFrames = info.timestamps.length;
-    const cuts = sourceCuts ?? [{ startFrame: 0, endFrame: totalFrames }];
+    // 呼び出し元が評価などの余分な項目を持つカット配列を渡しても、マニフェストへ漏れないよう境界だけに絞る
+    const cuts = sourceCuts ? sourceCuts.map(({ startFrame, endFrame }) => ({ startFrame, endFrame })) : [{ startFrame: 0, endFrame: totalFrames }];
     // 検品中に別の動画へ差し替わった場合などに、存在しないフレームを指さないよう境界を照合する
     if (cuts.length === 0 || cuts[0].startFrame !== 0 || cuts.at(-1)!.endFrame !== totalFrames
         || cuts.some((cut, index) => cut.startFrame >= cut.endFrame || (index > 0 && cuts[index - 1].endFrame !== cut.startFrame))) {
