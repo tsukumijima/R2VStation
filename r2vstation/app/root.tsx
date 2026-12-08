@@ -8,16 +8,36 @@ import {
     Scripts,
     ScrollRestoration,
     isRouteErrorResponse,
+    useLoaderData,
     useRouteError,
     type MetaFunction,
+    type ShouldRevalidateFunctionArgs,
 } from 'react-router';
 
 import { AppFrame } from '~/components/AppFrame';
 import Snackbar from '~/components/Snackbar';
 import { SnackbarProvider } from '~/contexts/snackbar';
+import { shouldRevalidateRoot } from '~/stores/navigation';
 import styles from '~/styles/global.scss?url';
 
 export { rootLoader as loader } from '~/.server/route-handlers';
+
+/**
+ * 通常の画面遷移では全作品を走査する rootLoader を毎回再実行しない。
+ * action の後・ルート (/) への移動・SSE 変更通知を受けた再検証・同じ URL での明示的な再検証では再実行する。
+ * @param args 遷移前後の URL・フォーム送信の有無・既定の判定
+ * @returns rootLoader を再実行するか
+ */
+export function shouldRevalidate({ currentUrl, nextUrl, formMethod, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs) {
+    // 1回の遷移で shouldRevalidate は複数回評価されるため、ここでは消費せず rootLoader 完了後にリセットする
+    if (shouldRevalidateRoot.peek() === true) {
+        return true;
+    }
+    if (formMethod === undefined && currentUrl.href !== nextUrl.href && nextUrl.pathname !== '/') {
+        return false;
+    }
+    return defaultShouldRevalidate;
+}
 
 /**
  * ブラウザの再読み込みで稼働中のビルドの HTML を取得する。
@@ -117,6 +137,11 @@ export function ErrorBoundary() {
 }
 
 export default function App() {
+    const rootData = useLoaderData();
+    useEffect(() => {
+        shouldRevalidateRoot.value = false;
+    }, [rootData]);
+
     // サーバー描画と hydration の初回描画を揃え、ブラウザ API を使う UI は hydration 後に表示する
     const isHydrated = useSyncExternalStore(() => () => {}, () => true, () => false);
     if (isHydrated === false) {

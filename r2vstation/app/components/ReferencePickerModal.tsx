@@ -1,4 +1,4 @@
-import { Button, Input, ModalBody, ModalContent, ModalFooter, ModalHeader } from '@heroui/react';
+import { Button, Input, ModalBody, ModalContent, ModalFooter, ModalHeader, Spinner } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 
@@ -13,6 +13,8 @@ import type { ReferenceItem } from '~/components/GenerateViewModels';
 
 interface ReferencePickerModalProps {
     isOpen: boolean;
+    /** 参照カタログを読み込み中か */
+    isLoading?: boolean;
     /** 作品と Library にある参照 (refId はパス) */
     references: ReferenceItem[];
     /** いま参照欄にあるファイルのパス */
@@ -43,7 +45,7 @@ function resolveFolderCategory(filePath: string): string {
  *
  * 押すたびに参照欄へ足す・外すを切り替え、何枚でも続けて選べる。名前と説明文・フォルダ別チップで絞り込める。
  */
-export function ReferencePickerModal({ isOpen, references, selectedPaths, onToggle, onClose }: ReferencePickerModalProps) {
+export function ReferencePickerModal({ isOpen, isLoading = false, references, selectedPaths, onToggle, onClose }: ReferencePickerModalProps) {
     const isSheet = useMediaQuery(SHEET_MEDIA_QUERY);
     const query = useSignal('');
     const activeCategory = useSignal<string>('all');
@@ -123,7 +125,12 @@ export function ReferencePickerModal({ isOpen, references, selectedPaths, onTogg
                             </div>
                         )}
                     </div>
-                    {filtered.length === 0 && (
+                    {isLoading === true && references.length === 0 ? (
+                        <div className="flex items-center justify-center gap-2 py-10 text-sm text-app-light">
+                            <Spinner size="sm" />
+                            <span>参照を読み込んでいます...</span>
+                        </div>
+                    ) : filtered.length === 0 && (
                         <p className="py-6 text-center text-sm text-app-placeholder">
                             {references.length === 0
                                 ? '作品の 02_Reference と Library/Characters にファイルがありません。「ファイルをアップロード」から追加できます。'

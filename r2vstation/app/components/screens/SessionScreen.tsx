@@ -402,6 +402,43 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     const uploadFiles = useSignal<File[]>([]);
     const pendingFrame = useSignal<PendingFrame | null>(null);
     const isPickerOpen = useSignal(false);
+    // 参照ピッカーを開いたときだけ全カタログをオンデマンド取得する (初期遷移のペイロードと走査を省く)
+    const pickerCatalog = useSignal<ReferenceView[]>([]);
+    const isPickerLoading = useSignal(false);
+    const pickerOpenValue = isPickerOpen.value;
+    useEffect(() => {
+        if (pickerOpenValue === false) {
+            return;
+        }
+        const controller = new AbortController();
+        isPickerLoading.value = true;
+        void fetch(`/api/references?projectId=${encodeURIComponent(project.id)}`, { signal: controller.signal })
+            .then(async (response) => {
+                const payload = await response.json() as { references?: ReferenceView[]; error?: string };
+                if (response.ok === false || Array.isArray(payload.references) === false) {
+                    throw new Error(payload.error ?? '参照一覧を読み込めませんでした。');
+                }
+                pickerCatalog.value = payload.references;
+            })
+            .catch((error: unknown) => {
+                if (controller.signal.aborted === true) return;
+                const reason = error instanceof Error ? error.message : String(error);
+                void showSnackbar('error', `参照一覧を読み込めませんでした。${reason}`);
+            })
+            .finally(() => {
+                if (controller.signal.aborted === false) {
+                    isPickerLoading.value = false;
+                }
+            });
+        return () => {
+            controller.abort();
+        };
+    }, [pickerOpenValue, project.id, data, pickerCatalog, isPickerLoading]);
+
+    // 別の作品へ移ったら、前の作品のピッカー用カタログを破棄する
+    useEffect(() => {
+        pickerCatalog.value = [];
+    }, [project.id, pickerCatalog]);
     const previewRefId = useSignal<string | null>(null);
     // スマホのフォームのシートを引き出しているか
     const isSheetOpen = useSignal(false);
@@ -556,16 +593,15 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
 
     // ***** 参照 *****
 
-    const catalog = data.references as ReferenceView[];
+    const sessionReferences = data.references as ReferenceView[];
+    const catalog = pickerCatalog.value.length > 0 ? [...sessionReferences, ...pickerCatalog.value] : sessionReferences;
     // 説明文と現在地は loader から引くので、読み直すたびに作り直す (現在地は記録したパスではなく身元で求める)
     const references = draft.value.references.map(reference => toReferenceItem(reference, catalog, session.referenceAvailability));
     const generation = data.generation;
     // 生成バーには、このセッションの種類 (動画か画像か) で使えるエンジンだけを出す
     const engines = generation !== undefined ? toEngineOptions(generation.capabilities.filter(entry => entry.kind === session.kind)) : [];
     const { model } = findCapability(engines, draft.value.engine as EngineSettings);
-    const characters = [...new Set(catalog
-        .map(reference => /^Library\/Characters\/([^/]+)\//.exec(reference.path)?.[1])
-        .filter((name): name is string => name !== undefined))];
+    const characters = data.characterNames;
 
     /**
      * 参照を参照欄の末尾へ足す
@@ -615,6 +651,16 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
         }
         uploadFiles.value = [];
         if (added.length > 0) {
+            // ピッカー未開のまま直接アップロードしても、再取得を待たずにサムネイルとファイル名を表示できるように補う
+            const uploadedItems: ReferenceView[] = added.map(item => ({
+                path: item.path,
+                name: item.path.split('/').at(-1) ?? item.path,
+                identity: item.identity,
+                kind: item.kind,
+                description: '',
+                category: item.path.startsWith('Library/Characters/') ? 'character' : 'reference',
+            }));
+            pickerCatalog.value = [...pickerCatalog.value, ...uploadedItems];
             addReferences(added);
             void showSnackbar('success', `${added.length} 件を ${describeUploadDestination(destination)} に保存して、参照に追加しました。`);
         }
@@ -1445,8 +1491,9 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
             />
             <ReferencePickerModal
                 isOpen={isPickerOpen.value}
-                // いまのモデルで使えない種類の参照は選ぶ面に出さない
-                references={catalog.map(toCatalogItem).filter(reference => model.referenceLimits[reference.kind] > 0)}
+                isLoading={isPickerLoading.value}
+                // いまのモデルで使えない種類の参照は選ぶ面に出さない (閉じている間は1,000件超の変換を省く)
+                references={isPickerOpen.value === true ? pickerCatalog.value.map(toCatalogItem).filter(reference => model.referenceLimits[reference.kind] > 0) : []}
                 // 選んだ状態は、身元で引き当てた現在地で示す
                 selectedPaths={new Set(references.filter(item => item.isMissing === false).map(item => item.path))}
                 onToggle={(reference: ReferenceItem) => {

@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { useRevalidator } from 'react-router';
 
+import { shouldRevalidateRoot } from '~/stores/navigation';
+
 
 /** 変化の通知が続いたときに、まとめて1回だけ読み直すまでの待ち時間 (ミリ秒) */
 const REVALIDATE_DEBOUNCE_MS = 250;
@@ -31,6 +33,8 @@ export function useRevalidateOnChanges(): void {
         const source = new EventSource('/api/events');
         let timer: number | null = null;
         const handleChanged = () => {
+            // 画面遷移と重なっても承認待ち件数などの rootLoader 更新を取りこぼさないよう合図を残す
+            shouldRevalidateRoot.value = true;
             // 書き込みが続くと通知も続くので、少し待ってからまとめて読み直す
             if (timer !== null) {
                 window.clearTimeout(timer);
