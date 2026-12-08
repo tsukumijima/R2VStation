@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'react';
 
 import { VerticalResizeHandle } from '~/components/VerticalResizeHandle';
 import { useLongPress } from '~/hooks/useLongPress';
+import { usePreservedScroll } from '~/hooks/usePreservedScroll';
 import EntryListSelection from '~/utils/EntryListSelection';
 
 import styles from './MaterialBrowser.module.scss';
@@ -248,9 +249,12 @@ export function MaterialBrowser({ entries, rootLabels, selection, onSelectionCha
         }
     };
 
+    const treeScrollRef = usePreservedScroll<HTMLUListElement>('material-browser-tree');
+
     return (
         <div className={styles['material-browser']}>
             <ul
+                ref={treeScrollRef}
                 className={`${styles['material-browser__tree']} scrollbar-thin`}
                 style={treeOnly === true ? { flex: '1 1 auto', height: 'auto', maxHeight: 'none', borderBottom: 'none' } : { height: treeHeight.value }}
                 role="tree"

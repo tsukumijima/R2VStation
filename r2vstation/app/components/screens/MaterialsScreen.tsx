@@ -18,6 +18,7 @@ import { UploadModal } from '~/components/UploadModal';
 import { showSnackbar } from '~/contexts/snackbar';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
 import { isSucceeded, useOperation } from '~/hooks/useOperation';
+import { usePreservedScroll } from '~/hooks/usePreservedScroll';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
 import { useSaveUIState } from '~/hooks/useUIState';
 import { adoptStoredUploadDestination, describeUploadDestination, rememberUploadDestination } from '~/stores/uploadDestination';
@@ -582,6 +583,8 @@ export function MaterialsScreen() {
     // 加工パネルを開くか (2枚以上選択でグリッド合成中、または明示的に開いているとき)
     const isControlsShown = isComposing === true || isProcessOpen.value === true;
 
+    const galleryScrollRef = usePreservedScroll<HTMLDivElement>(`material-gallery:${data.project.id}:${activeFolder.value ?? 'all'}`);
+
     // 画像を2枚以上選んだら並べて1枚合成、未選択なら中央いっぱいにフォルダ内サムネイルグリッド、1件選択ならビューワーを表示する
     const compare = isComposing === true && hasVideoInGrid === false ? (
         <MaterialGrid
@@ -636,6 +639,7 @@ export function MaterialsScreen() {
                 </div>
             ) : (
                 <div
+                    ref={galleryScrollRef}
                     className={`${styles['material-gallery__grid']} scrollbar-thin`}
                     onClick={(event) => {
                         // グリッドの余白クリックで複数選択を解除する (Finder と同じ)

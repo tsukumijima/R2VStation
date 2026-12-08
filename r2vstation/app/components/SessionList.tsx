@@ -8,6 +8,7 @@ import { AppModal } from '~/components/AppModal';
 import { ContextMenu } from '~/components/ContextMenu';
 import { ProjectSwitcherButton } from '~/components/ProjectSwitcherButton';
 import { useLongPress } from '~/hooks/useLongPress';
+import { usePreservedScroll } from '~/hooks/usePreservedScroll';
 
 import styles from './SessionList.module.scss';
 
@@ -55,6 +56,7 @@ export function SessionList({
     const renameTarget = useSignal<SessionListItemView | null>(null);
     const renameDraft = useSignal('');
     const isRenaming = useSignal(false);
+    const listScrollRef = usePreservedScroll<HTMLUListElement>(`session-list:${currentProjectId}`);
 
     /**
      * 新しいセッションを作り、作り終わるまでボタンを読み込み中にする
@@ -133,7 +135,7 @@ export function SessionList({
                 </div>
             </div>
 
-            <ul className={`${styles['session-list__items']} scrollbar-thin`} aria-label="セッション">
+            <ul ref={listScrollRef} className={`${styles['session-list__items']} scrollbar-thin`} aria-label="セッション">
                 {sessions.length === 0 && (
                     <li className={styles['session-list__empty']}>まだセッションはありません。「動画を作る」か「画像を作る」から作れます。</li>
                 )}

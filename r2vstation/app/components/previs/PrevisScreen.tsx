@@ -14,6 +14,7 @@ import { mediaUrl } from '~/components/screens/viewModels';
 import { showSnackbar } from '~/contexts/snackbar';
 import { DESKTOP_MEDIA_QUERY, useMediaQuery } from '~/hooks/useMediaQuery';
 import { isSucceeded, useOperation } from '~/hooks/useOperation';
+import { usePreservedScroll } from '~/hooks/usePreservedScroll';
 import { useRevalidateOnChanges } from '~/hooks/useRevalidateOnChanges';
 import { useSaveUIState } from '~/hooks/useUIState';
 import { defaultPrevisCameraState } from '~/previs/camera-rig';
@@ -509,8 +510,9 @@ export function PrevisScreen() {
 
     const latestOutput = shot?.outputs;
     const projectPath = data.project.path;
+    const paneScrollRef = usePreservedScroll<HTMLDivElement>(`previs-pane:${data.project.id}:${world?.id ?? ''}`);
     const pane = (
-        <div className={`${styles['previs-pane']} scrollbar-thin`}>
+        <div ref={paneScrollRef} className={`${styles['previs-pane']} scrollbar-thin`}>
             <div className={styles['previs-pane__world']}>
                 <Select
                     size="sm"
