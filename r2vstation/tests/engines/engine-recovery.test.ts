@@ -216,12 +216,23 @@ describe('Runway の自動操作', () => {
         await expect(polling.operate(signal(), async (_page, setStep) => { setStep('submit'); throw new errors.TimeoutError('locator.click: Timeout'); })).rejects.toBeInstanceOf(RunwayError);
         const unknown = await polling.operate(signal(), async (_page, setStep) => { setStep('submit'); throw new RunwayError('submit', 'Unknown submission', undefined, true); }).catch((error: unknown) => error);
         expect(unknown instanceof RunwayError && unknown.isSubmissionUnknown).toBe(true);
-        const pendingTake = { id: randomUUID(), engine: { ...engine, engineId: 'runway-credits', model: 'seedance-2.5' }, status: 'generating', job: { engineJobId: randomUUID() } } as Take;
+        const engineJobId = randomUUID();
+        const pendingTake = { id: randomUUID(), engine: { ...engine, engineId: 'runway-credits', model: 'seedance-2.5' }, status: 'generating', job: { engineJobId } } as Take;
         const fakeOperations = { config: f.config, changeSession: async (_project: string, _session: string, change: (session: { takes: Take[] }) => Promise<void>) => { await change({ takes: [pendingTake] }); } };
         const runner = new GenerationRunner(fakeOperations as never, f.data);
-        await runnerInternals(runner).run({ take: pendingTake } as never, { poll: async () => { throw new TransientPollError('Offline'); } });
+        const adapter = {
+            poll: vi.fn(async () => { throw new TransientPollError('Offline'); }),
+            submit: vi.fn(),
+        };
+        await runnerInternals(runner).run({ take: pendingTake } as never, adapter);
         expect(pendingTake.status).toBe('generating');
         expect(runnerInternals(runner).pollRetryAt.has(pendingTake.id)).toBe(true);
+        // 状態を確認できないまま再試行を使い切ったら、受付を保って生成枠を解放する
+        for (let attempt = 0; pendingTake.status === 'generating' && attempt < 30; attempt++) {
+            await runnerInternals(runner).run({ take: pendingTake } as never, adapter);
+        }
+        expect(pendingTake).toMatchObject({ status: 'failed', job: { engineJobId, error: { step: 'poll', message: expect.stringContaining('Offline') } } });
+        expect(adapter.submit).not.toHaveBeenCalled();
     });
 
     // 同じセッションの先頭でプロンプト入力に失敗しても、次の走査で後続の動画を準備できる

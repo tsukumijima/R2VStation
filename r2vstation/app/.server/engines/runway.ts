@@ -25,6 +25,8 @@ const stepNames: Record<string, string> = {
     ready: '投入前の確認', submit: '投入', reconcile: '受付結果の照合', poll: '完了の確認', download: 'ダウンロード',
     capacity: '生成枠の確認', popover: '開いているパネルを閉じる操作',
 };
+const cancelGenerationName = /^Cancel(?: generation)?$/i;
+const legacyFailureText = /^(?:Generation (?:failed|blocked|timed out)|Error\b|Failed\b|Cancelled\b|Canceled\b|Rejected\b|(?:Content|Provider) Policy\b|Policy Violation\b|Moderation\b)|(?:violates? our usage policy|content moderation|unable to generate|something went wrong)/i;
 const assetSchema = z.object({
     identity: identitySchema, name: z.string(), assetID: z.string().uuid().optional(), folderUrl: z.string().url().optional(),
     version: z.number().int().positive().optional(), previousAssetIDs: z.array(z.string().uuid()).optional(),
@@ -1188,16 +1190,24 @@ export class RunwayBrowser {
                     throw new Error('記録した Runway の結果を見つけられません。セッションの履歴を確認してください。');
                 }
                 const generationKey = await row.getAttribute('data-generation-key');
-                if (generationKey) return this.pollColumnResult(page, row, takeID, job, generationKey);
+                if (generationKey) {
+                    const result = await this.pollColumnResult(page, row, takeID, job, generationKey);
+                    if (result.status !== 'unknown') return result;
+                    // 照合した行の表示だけが不明なときは、同じ履歴を1回読み直してから完了確認の再試行へ渡す
+                    if (attempt === 1) break;
+                    await page.reload({ waitUntil: 'domcontentloaded' });
+                    await this.requireEditor(page);
+                    continue;
+                }
                 if (job.outputKind === 'image') {
                     const output = row.locator('[data-output-mode="image"]');
                     const images = row.locator('img[role="button"][aria-roledescription="draggable"]');
-                    const cancel = output.getByRole('button', { name: 'Cancel', exact: true });
-                    const failure = output.getByText(/failed|error|rejected|content policy|usage policy|moderation/i);
+                    const cancel = output.getByRole('button', { name: cancelGenerationName });
                     const pending = output.locator('[data-image-placeholder]');
-                    await images.first().or(cancel).or(pending).or(failure).first().waitFor({ state: 'attached' });
+                    await images.or(cancel).or(pending).or(output.locator('h3')).or(output.getByText(legacyFailureText)).first().waitFor({ state: 'attached' });
                     if (await cancel.count() || await pending.count()) return this.readProgress(output);
-                    if (await failure.count()) return { status: 'failed', error: await failure.first().innerText() };
+                    const failure = await this.readFailure(output);
+                    if (failure) return { status: 'failed', error: failure };
                     const paths = await this.imageResultPaths(row);
                     if (paths.length !== job.imageCount) throw new TransientPollError('Runway の完成画像を読み込み中です。同じ結果を再確認します。');
                     if (!job.resultImagePaths && !await this.resultOnPage(page, { ...job, state: 'attempted' })) throw new Error('完成画像の入力を再確認できません。');
@@ -1206,14 +1216,14 @@ export class RunwayBrowser {
                     return { status: 'succeeded', imageUrls: paths.map((_, index) => `runway:${takeID}:${index}`) };
                 }
                 const output = row.locator('[data-output-mode="video"]');
-                const failure = output.getByRole('main').filter({ hasText: /error|failed|rejected|cancelled|content policy|usage policy|moderation/i });
                 const unavailable = output.getByText('This generation is no longer available.', { exact: true });
+                const cancel = row.getByRole('button', { name: cancelGenerationName });
                 // Unlimited の順番待ちの間は、生成中の Cancel も進み具合も出ない
                 const queue = output.getByText('In queue', { exact: true });
                 const progress = output.locator('[data-progress]');
                 // 行の表示直後には video 要素がないため、状態を表す要素が現れるまで待つ
-                await output.locator('video[src]').or(output.getByRole('button', { name: 'Cancel', exact: true }))
-                    .or(queue).or(progress).or(failure).or(unavailable).first().waitFor({ state: 'attached' });
+                await output.locator('video[src]').or(cancel).or(queue).or(progress).or(unavailable)
+                    .or(output.locator('h3')).or(output.getByText(legacyFailureText)).first().waitFor({ state: 'attached' });
                 const video = row.locator('video[data-in-feed="true"]');
                 if (await video.count() > 0 && await video.first().getAttribute('src')) {
                     // 完了までに一覧の行が変わった場合も、入力を再照合してから動画の ID を固定する
@@ -1225,15 +1235,16 @@ export class RunwayBrowser {
                     return { status: 'succeeded', videoUrl: `runway:${takeID}` };
                 }
                 // 再試行中の表示にも failed が含まれ得るため、処理中の Cancel を先に判定する
-                if (await row.getByRole('button', { name: 'Cancel', exact: true }).count() > 0 || await progress.count() > 0) return this.readProgress(output);
+                if (await cancel.count() > 0 || await progress.count() > 0) return this.readProgress(output);
                 if (await queue.count() > 0) return { status: 'queued' };
-                if (await failure.count() > 0) return { status: 'failed', error: await failure.innerText() };
+                const failure = await this.readFailure(output);
+                if (failure) return { status: 'failed', error: failure };
                 if (await unavailable.count() === 0) break;
                 if (attempt === 1) throw new Error('この生成結果は Runway で取得できなくなっています。Runway の履歴を確認してください。');
                 await page.reload({ waitUntil: 'domcontentloaded' });
                 await this.requireEditor(page);
             }
-            throw new TransientPollError('Runway の結果の表示を切り替え中です。同じ結果を再確認します。');
+            throw new TransientPollError('Runway の画面から生成結果の状態を確認できませんでした。状態の確認に失敗し続ける場合は、Runway の履歴を確認し、同じテイクの結果取得を再開してください。');
         }, 'status');
     }
 
@@ -1297,40 +1308,54 @@ export class RunwayBrowser {
         if (await content.getByText(/^(?:In queue|Queued|Waiting)$/i).count()) return { status: 'queued' };
         const unavailable = content.getByText('This generation is no longer available.', { exact: true });
         if (await unavailable.count()) throw new Error('この生成結果は Runway で取得できなくなっています。Runway の履歴を確認してください。');
-        const failure = await this.readColumnFailure(content);
+        // 進行中の表示やキャンセル操作がある間は、再試行などの文言を失敗と誤判定しない
+        const progress = row.locator(':is([role="progressbar"], [data-progress], [role="status"][aria-label^="Generating " i]):visible');
+        const cancel = content.getByRole('button', { name: cancelGenerationName });
+        if (await progress.or(cancel).count() > 0) return this.readProgress(content);
+        const failure = await this.readFailure(content);
         if (failure) return { status: 'failed', error: failure };
-        return this.readProgress(content);
+        // 行だけが見つかっても生成中とは限らないため、状態の判定を保留する
+        return { status: 'unknown' };
     }
 
-    /** Column view の結果領域に失敗やポリシー違反のカードが表示されていれば、理由の文言を返す。
-     * @param content ヘッダを除いた生成グループの結果領域
+    /** 入力を照合済みの結果領域から、Runway が表示する失敗理由を読む。
+     * @param output 照合した行の結果領域
      * @returns 失敗の理由 (失敗表示がなければ undefined)
      */
-    private async readColumnFailure(content: Locator): Promise<string | undefined> {
-        // 進行中の表示やキャンセル操作がある間は、再試行などの文言を失敗と誤判定しない
-        if (await content.locator('[role="progressbar"]').count() > 0 || await content.getByRole('button', { name: 'Cancel', exact: true }).count() > 0) {
-            return undefined;
-        }
-        // Runway の失敗タイルは属性付きのタグと完全見出しを持つ (CSS ハッシュ付きのクラス名には依存しない)
-        const structured = await content.evaluateAll((nodes) => {
-            for (const node of nodes) {
-                const tag = node.querySelector<HTMLElement>('[data-tone="policy"], [data-tone="error"], [data-tone="danger"]');
-                const fullHeading = node.querySelector<HTMLElement>('[data-heading="full"]');
-                const heading = fullHeading ?? node.querySelector<HTMLElement>('h3');
+    private async readFailure(output: Locator): Promise<string | undefined> {
+        const structured = await output.locator('h3').evaluateAll((headings) => {
+            for (const element of headings) {
+                // 失敗カードのタグは見出しを包む要素の隣にあり、通常のエラーでは neutral も使われる
+                if (!(element instanceof HTMLElement) || !element.getClientRects().length) continue;
+                const container = element.parentElement?.parentElement;
+                const tag = container?.querySelector<HTMLElement>(':scope > [data-tone]');
                 const tagText = tag?.innerText.replace(/\s+/g, ' ').trim();
-                const headingText = heading?.innerText.replace(/\s+/g, ' ').trim();
-                if (tagText || (fullHeading && headingText)) {
-                    return [tagText, headingText].filter(Boolean).join(': ');
+                const fullHeading = element.querySelector<HTMLElement>('[data-heading="full"]');
+                // 一覧では本文の隣にヘルプがあり、従来のフィードではカードの footer にある
+                const hasInlineHelp = element.nextElementSibling?.hasAttribute('data-inline-help');
+                const hasGenerationHelp = container?.parentElement?.querySelector(':scope > footer a[href^="https://help.runwayml.com/hc/en-us/articles/32880432736659"]');
+                const failedTile = element.closest('[data-box-select-ignore]');
+                const hasFailureAction = failedTile?.hasAttribute('data-dismissible') || failedTile?.querySelector('button[aria-label="Retry"]');
+                const hasFailureTag = /^(?:.+ Error|Error|Content Policy|Provider Policy|Cancelled|Canceled|Plan Required|Model (?:Disabled|Unavailable)|High Demand)$/i.test(tagText ?? '');
+                if (!hasInlineHelp && !hasGenerationHelp && !hasFailureAction && !hasFailureTag && !fullHeading) continue;
+
+                // 短縮表示があっても理由の全文を読み、別段落にある詳細から返金案内だけを除く
+                const heading = (fullHeading?.textContent ?? element.innerText).replace(/\s+/g, ' ').trim();
+                const details = [];
+                for (const paragraph of element.nextElementSibling?.querySelectorAll<HTMLElement>('p') ?? []) {
+                    const detail = paragraph.innerText.replace(/\s+/g, ' ').trim()
+                        .replace(/(?:^(?:Any used|Your) credits have been refunded(?: \([^)]*\))?\.|No credits were used(?: for this attempt)?\.)\s*/i, '').trim();
+                    if (detail && detail !== heading) details.push(detail);
                 }
+                const reason = [heading, ...details].filter(Boolean).join('\n');
+                return [tagText, reason].filter(Boolean).join(': ');
             }
             return undefined;
         });
         if (structured) return structured;
-        // DOM の属性構成が変わった場合も、代表的な失敗・ポリシー違反の文言から検知する
-        const failure = content.getByText(/^(?:Generation failed|Failed|Cancelled|Canceled|Content Policy|Policy Violation|Moderation)/i)
-            .or(content.getByText(/(?:violate(?:s)? our usage policy|content moderation|unable to generate|something went wrong)/i));
-        if (await failure.count()) return (await failure.first().innerText()).replace(/\s+/g, ' ').trim();
-        return undefined;
+        // 旧画面など、失敗をカードで包まない結果表示も扱う
+        return output.getByText(legacyFailureText).evaluateAll((nodes) => nodes.find((node): node is HTMLElement =>
+            node instanceof HTMLElement && node.getClientRects().length > 0)?.innerText.replace(/\s+/g, ' ').trim());
     }
 
     /** 対象の出力領域に表示された待ち状態とパーセンテージだけを読む。

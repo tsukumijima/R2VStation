@@ -188,6 +188,12 @@ export const takeSchema = z.object({
     .transform((take) => {
         // 手動追加には生成元がないため、既存の記録に混入した設定も読み出し時に外す
         if (take.origin === 'manual') delete take.engine;
+        // 古い記録も含め、失敗が確定したテイクに生成中の状態や進捗を表示しない
+        if (take.status === 'failed' && take.job) {
+            delete take.job.engineStatus;
+            delete take.job.queuePosition;
+            delete take.job.progress;
+        }
         return take;
     });
 export const projectSchema = z.object({

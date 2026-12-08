@@ -131,38 +131,60 @@ describe('Runway の Column view での受付と完了確認', () => {
         }
     });
 
-    it('Column view の Content Policy 失敗カードを失敗として検知し、理由を返す', async () => {
+    it.each([
+        {
+            name: 'Column view のポリシー違反は短縮見出しがあっても理由の全文を返す',
+            tag: 'Content Policy', tone: 'policy',
+            heading: '<span data-heading="full">Input may violate our <a href="https://runwayml.com/safety/usage-policy">usage policy</a> around sexually explicit content and nudity.&nbsp;<button type="button"></button></span>' +
+                '<span data-heading="compact">Input may violate our usage policy. <a href="https://runwayml.com/safety/usage-policy">Learn more</a>.</span>',
+            reasons: ['Input may violate our usage policy around sexually explicit content and nudity.'],
+        },
+        {
+            name: 'Column view の Seedance 参照サイズ超過は通常の見出しから理由を返す',
+            tag: 'Seedance Error', tone: 'neutral',
+            heading: 'Image reference exceeds 30 MB. Please use a smaller image.',
+            reasons: ['Image reference exceeds 30 MB. Please use a smaller image.'],
+        },
+        {
+            name: 'Feed view の入力エラーは一般的な見出しに続く具体的な理由も返す',
+            tag: 'Kling Error', tone: 'neutral', isFeed: true,
+            heading: 'Unsupported framerate', detail: '<p>The selected video uses an unsupported frame rate. Please try a different video.</p>',
+            reasons: ['Unsupported framerate', 'The selected video uses an unsupported frame rate. Please try a different video.'],
+        },
+        {
+            name: 'Column view は未知の失敗文言もカード構造で判定し、再試行の表示中は待つ',
+            tag: 'Future model', tone: 'neutral', hasActiveState: true,
+            heading: 'A reference could not be decoded.',
+            reasons: ['A reference could not be decoded.'],
+        },
+    ])('$name', async ({ tag, tone, heading, detail = '', isFeed, hasActiveState, reasons }) => {
         const context = await chrome.newContext({ serviceWorkers: 'block' });
         try {
             const status = await context.newPage();
-            const sessionURL = 'https://example.test/?sessionId=policy';
+            const sessionURL = 'https://example.test/?sessionId=failed';
             const confirmedKey = randomUUID();
             const takeID = randomUUID();
             const signal = AbortSignal.timeout(20000);
+            const help = '<a href="https://help.runwayml.com/hc/en-us/articles/32880432736659-Why-am-I-receiving-errors-when-trying-to-generate">Learn more</a> about generation errors.';
+            const credits = '<p>Any used credits have been refunded (they may take a few moments to appear).</p>';
+            const card = `<div><div>
+                <span data-tone="${tone}">${tag}</span>
+                <div><h3>${heading}</h3>
+                    ${isFeed ? `<div>${detail}${credits}</div>` : `<div data-inline-help="true"><div>${credits}<span>${help}</span></div></div>`}
+                </div>
+            </div>${isFeed ? `<footer>${help}</footer>` : ''}</div>`;
             const html = `
                 <textarea aria-label="Prompt"></textarea>
-                <div role="radiogroup" aria-label="Layout"><input type="radio" aria-label="Column view" checked></div>
-                <section data-generation-key="${confirmedKey}">
-                    <header><span aria-label="Seedance 2.5"></span><span title="Sample prompt"></span></header>
-                    <div>
-                        <div data-dismissible="true">
-                            <div>
-                                <span data-tone="policy">Content Policy</span>
-                                <div>
-                                    <h3>
-                                        <span data-heading="full">Input may violate our <a href="https://runwayml.com/safety/usage-policy">usage policy</a> around sexually explicit content and nudity.&nbsp;<button type="button"></button></span>
-                                        <span data-heading="compact">Input may violate our usage policy. <a href="https://runwayml.com/safety/usage-policy">Learn more</a>.</span>
-                                    </h3>
-                                    <div data-inline-help="true">
-                                        <p>Any used credits have been refunded.</p>
-                                    </div>
-                                </div>
-                            </div>
-                            <button type="button" aria-label="Reuse"></button>
-                            <button type="button" aria-label="Dismiss"></button>
-                        </div>
-                    </div>
-                </section>
+                ${isFeed ? `<button aria-label="Feed view" aria-pressed="true"></button>
+                    <div data-testid="virtuoso-scroller"><div data-item-index="0">
+                        <div data-output-mode="video"><span>Seedance 2.0</span><main>${card}</main></div>
+                    </div></div>` :
+        `<div role="radiogroup" aria-label="Layout"><input type="radio" aria-label="Column view" checked></div>
+                    <section data-generation-key="${confirmedKey}">
+                        <header><span aria-label="Seedance 2.0"></span><span title="Sample prompt"></span></header>
+                        <div data-box-select-ignore="true">${card}<button aria-label="Retry"></button></div>
+                        ${hasActiveState ? '<div role="status" aria-label="Generating video, 26%">26%</div>' : ''}
+                    </section>`}
             `;
             await context.route('**/*', (route) => route.abort());
             await status.route(sessionURL, (route) => route.fulfill({ contentType: 'text/html', body: html }));
@@ -178,16 +200,39 @@ describe('Runway の Column view での受付と完了確認', () => {
                 sessionUrl: sessionURL,
                 state: 'accepted',
                 previousIndexes: [],
-                resultGenerationKey: confirmedKey,
-                expectedModel: 'Seedance 2.5',
+                ...(isFeed ? { resultIndex: 0 } : { resultGenerationKey: confirmedKey }),
+                expectedModel: 'Seedance 2.0',
                 inputPrompt: 'Sample prompt',
                 outputKind: 'video',
             }));
             const adapter = new RunwayAdapter('runway-unlimited', runway);
-            expect(await adapter.poll(takeID, signal)).toEqual({
-                status: 'failed',
-                error: 'Content Policy: Input may violate our usage policy around sexually explicit content and nudity.',
+            // ポーリングは失敗カードの Retry を操作せず、確定した理由だけを返す
+            await status.evaluate(() => {
+                document.querySelector('button[aria-label="Retry"]')?.addEventListener('click', () => document.querySelector('h3')?.remove());
             });
+            if (hasActiveState) {
+                expect(await adapter.poll(takeID, signal)).toEqual({ status: 'running', progress: 0.26 });
+                await status.getByRole('status').evaluate((element) => element.remove());
+            }
+            const result = await adapter.poll(takeID, signal);
+            expect(result.status).toBe('failed');
+            expect(result.error).toContain(tag);
+            for (const reason of reasons) expect(result.error).toContain(reason);
+            if (hasActiveState) {
+                // 画面更新で状態を示す要素が全部変わっても、別の行のエラーと結び付けず同じ受付の再確認に回す
+                await status.unroute(sessionURL);
+                let reloads = 0;
+                await status.route(sessionURL, (route) => {
+                    reloads++;
+                    const unknown = html.replace(card, '<div>Unrecognized status</div>').replace('<div role="status" aria-label="Generating video, 26%">26%</div>', '');
+                    return route.fulfill({ contentType: 'text/html', body: unknown + html.slice(html.indexOf('<section')).replace(confirmedKey, 'another-generation') });
+                });
+                await status.reload();
+                const initialLoads = reloads;
+                await expect(adapter.poll(takeID, signal)).rejects.toBeInstanceOf(TransientPollError);
+                expect(reloads).toBeGreaterThan(initialLoads);
+                expect(JSON.parse(await readFile(path.join(jobsDir, `${takeID}.json`), 'utf8'))).toMatchObject({ state: 'accepted', resultGenerationKey: confirmedKey });
+            }
         } finally {
             await context.close();
         }
