@@ -72,12 +72,9 @@
         display: flex;
         align-items: center;
         flex: 1 1 320px;
+        flex-wrap: wrap;
         gap: 4px;
         min-width: 0;
-        overflow-x: auto;
-        scrollbar-width: none;
-        // 狭い幅では横へ送るので、右端を薄くして続きがあることを見せる
-        mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
     }
 
     &__end {
@@ -103,6 +100,11 @@
 
     .take-panel--mobile &__chips {
         flex-basis: 100%;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        // スマホ幅では横スワイプで送るので、右端を薄くして続きがあることを見せる
+        mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
     }
 
     .take-panel--mobile &__end {
@@ -161,13 +163,13 @@
     display: inline-flex;
     align-items: center;
     flex-shrink: 0;
-    gap: 5px;
-    height: 30px;
-    padding: 0 11px;
+    gap: 4px;
+    height: 28px;
+    padding: 0 9px;
     border-radius: 9999px;
     background: rgb(255 255 255 / 0.06);
     color: rgb(var(--text-light));
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 700;
     white-space: nowrap;
     transition: background-color 0.15s ease, color 0.15s ease;

@@ -236,15 +236,17 @@ function matchesRating(take: TakeItem, rating: RatingFilter, unratedScope: Unrat
     }
     const { video, audio } = take.ratings;
     const cuts = take.cuts ?? [];
+    // カット解析が後から入った改修前の評価テイクは、人間がカット評価を付けるまで従来のテイク評価で絞り込む
+    const useTakeRating = take.cuts === null || (take.isLegacyRating === true && cuts.every(cut => cut.rating === null));
     switch (rating) {
-        case 'bestCut': return cuts.some(cut => cut.rating === 4) || (take.cuts === null && video === 5) || audio === 3;
-        case 'usableCut': return cuts.some(cut => (cut.rating ?? 0) >= 3) || (take.cuts === null && (video ?? 0) >= 3);
+        case 'bestCut': return cuts.some(cut => cut.rating === 4) || (useTakeRating && video === 5) || audio === 3;
+        case 'usableCut': return cuts.some(cut => (cut.rating ?? 0) >= 3) || (useTakeRating && (video ?? 0) >= 3);
         case 'overall4': return (video ?? 0) >= 4;
         case 'agentBest': return cuts.some(cut => cut.rating === null && cut.agentRating === 4);
         case 'divergent': return cuts.some(isDivergentCut);
         default: {
-            // カット解析の前の動画と画像は、テイク単位の評価がないものを未評価とする
-            if (take.cuts === null) {
+            // カット解析の前の動画・改修前の評価が残る動画・画像は、テイク単位の評価がないものを未評価とする
+            if (useTakeRating) {
                 return video === null && audio === null;
             }
             const ratedCount = cuts.filter(cut => cut.rating !== null).length;

@@ -514,6 +514,7 @@ export function PrevisScreen() {
             <div className={styles['previs-pane__world']}>
                 <Select
                     size="sm"
+                    className="min-w-0 flex-1"
                     aria-label="ワールド"
                     placeholder="ワールドがありません"
                     selectedKeys={world !== null ? [world.id] : []}
@@ -538,6 +539,7 @@ export function PrevisScreen() {
                         variant="flat"
                         color="primary"
                         isIconOnly
+                        className="shrink-0"
                         aria-label="新しいショットを作る"
                         isDisabled={world === null}
                         isLoading={runningAction.value === 'create'}
