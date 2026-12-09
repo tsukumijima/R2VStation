@@ -68,6 +68,13 @@ export const qcCriteriaInputSchema = z.object({
         references: z.array(z.string().min(1)).default([]),
     })).default([]),
 });
+/** 設計意図の最大文字数 (get_session のたびに返すため、応答が際限なく大きくならないよう上限を置く) */
+const designIntentMaxLength = 20000;
+/** 設計意図の入力。前後の空白を除いて保存し、空文字列は記録を消す意味で受け付ける */
+export const designIntentInputSchema = z.object({
+    text: z.string().trim().max(designIntentMaxLength, `設計意図は${designIntentMaxLength}文字以内にしてください。`),
+    via: z.enum(['ui', 'mcp']),
+});
 /** AI レビュアー1人分の検品結果の入力 */
 export const takeReviewInputSchema = z.object({
     // 検品したファイルの指紋とカット境界 (各カットの "id:startFrame-endFrame")。検品中の差し替えと再解析を検知する
@@ -576,6 +583,9 @@ export class Operations {
                 // 事前検品ルーブリックがあれば現行版を凍結し、生成時点の要件としてテイクに版番号を記録する
                 const qcCriteria = session.qcCriteria?.versions.find((version) => version.version === session.qcCriteria?.currentVersion);
                 if (qcCriteria !== undefined) qcCriteria.isFrozen = true;
+                // 設計意図も同じく現行版を凍結し、どの意図で生成したテイクかを後から人間の評価と突き合わせられるようにする
+                const designIntent = session.designIntent?.versions.find((version) => version.version === session.designIntent?.currentVersion);
+                if (designIntent !== undefined) designIntent.isFrozen = true;
                 for (let index = 1; index <= size; index++) session.takes.push({
                     id: index === 1 ? id : randomUUID(), version: session.versions.at(-1)!.version, number,
                     ...(session.kind === 'image' ? { groupID: id, groupIndex: index, groupSize: size } : {}),
@@ -587,6 +597,7 @@ export class Operations {
                     clientRequestId: index === 1 ? options.clientRequestId : undefined,
                     ratings: { video: null, audio: null }, memo: '', agentMemo: '', createdAt: now,
                     ...(qcCriteria !== undefined ? { qcCriteriaVersion: qcCriteria.version } : {}),
+                    ...(designIntent !== undefined ? { designIntentVersion: designIntent.version } : {}),
                 });
             });
             return updated.takes.find((take) => take.id === id)!;
@@ -1468,6 +1479,33 @@ export class Operations {
             session.qcCriteria = {
                 currentVersion: version,
                 versions: [...session.qcCriteria?.versions ?? [], { version, updatedAt, isFrozen: false, ...content }],
+            };
+        });
+    }
+
+    /** セッションの設計意図を保存する。
+     * 事前検品ルーブリックと同じく、現行版がまだ生成に使われていなければその版を書き換え、使われて凍結済みなら次の版を作る。内容が現行版と同じなら書き込まない。
+     * @param projectID 作品 ID
+     * @param sessionID セッション ID
+     * @param input 設計意図の本文と、書き込んだのが画面か MCP か
+     * @returns 更新したセッション
+     */
+    async saveSessionDesignIntent(projectID: string, sessionID: string, input: z.input<typeof designIntentInputSchema>): Promise<SessionView> {
+        const valid = designIntentInputSchema.parse(input);
+        return this.changeSession(projectID, sessionID, (session) => {
+            const current = session.designIntent?.versions.find((version) => version.version === session.designIntent?.currentVersion);
+            // 同じ内容の再保存と、まだ記録のないセッションへの空の保存は書き込まない
+            if (current === undefined ? valid.text === '' : current.text === valid.text) return false;
+            const updatedAt = new Date().toISOString();
+            // 凍結していない現行版は、まだどのテイクにも使われていないので上書きする
+            if (current !== undefined && current.isFrozen !== true) {
+                Object.assign(current, { text: valid.text, updatedAt, updatedVia: valid.via });
+                return;
+            }
+            const version = Math.max(0, ...session.designIntent?.versions.map((item) => item.version) ?? []) + 1;
+            session.designIntent = {
+                currentVersion: version,
+                versions: [...session.designIntent?.versions ?? [], { version, updatedAt, isFrozen: false, text: valid.text, updatedVia: valid.via }],
             };
         });
     }

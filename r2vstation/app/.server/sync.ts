@@ -337,6 +337,19 @@ export class FileSync {
                     for (const review of reviews) {
                         if (review.qcCriteriaVersion !== undefined) review.qcCriteriaVersion = criteriaVersions.get(review.qcCriteriaVersion) ?? review.qcCriteriaVersion;
                     }
+                    // テイクの生成時点の設計意図の版も、移動先の同じ本文の版へ対応付ける (なければ凍結した複製を新しい版番号で追加する)
+                    const designIntent = session.data.designIntent?.versions.find((entry) => entry.version === take.designIntentVersion);
+                    if (designIntent !== undefined) {
+                        const targetVersions = file.session.data.designIntent?.versions ?? [];
+                        let targetIntent = targetVersions.find((entry) => entry.text === designIntent.text);
+                        if (targetIntent && designIntent.isFrozen) targetIntent.isFrozen = true;
+                        if (!targetIntent) {
+                            targetIntent = { ...structuredClone(designIntent), version: Math.max(0, ...targetVersions.map((entry) => entry.version)) + 1, isFrozen: true };
+                            file.session.data.designIntent ??= { currentVersion: targetIntent.version, versions: [] };
+                            file.session.data.designIntent.versions.push(targetIntent);
+                        }
+                        take.designIntentVersion = targetIntent.version;
+                    }
                     session.data.takes = session.data.takes.filter((entry) => entry !== take);
                     file.session.data.takes.push(take);
                 }

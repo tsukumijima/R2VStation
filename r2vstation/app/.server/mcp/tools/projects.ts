@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { expandPrompt, promptToText } from '~/.server/engines/prompt';
 import { videoExtensions } from '~/.server/fs';
 import { cutSignatureOf, integerInput, numberedReferences, page, pageInput, parseInput, readOnly, sessionInput, strictInput, textResult, uuidString, type McpToolContext } from '~/.server/mcp/shared';
-import { takeSchema, type AgentCutReviewEntry, type Composition, type SessionQcCriteriaVersion } from '~/.server/schema';
+import { takeSchema, type AgentCutReviewEntry, type Composition, type SessionDesignIntentVersion, type SessionQcCriteriaVersion } from '~/.server/schema';
 
 import type { SessionView } from '~/.server/operations';
 
@@ -20,6 +20,14 @@ function qcCriteriaView(version: SessionQcCriteriaVersion) {
         niceToHavePositive: version.niceToHavePositive, niceToHaveNegative: version.niceToHaveNegative,
         cutExpectations: version.cutExpectations.map((expectation) => ({ cutNumber: expectation.cutNumber, summary: expectation.summary, references: expectation.references.map((reference) => reference.path) })),
     };
+}
+
+/** 設計意図の1版を、MCP で読む形にする。
+ * @param version 設計意図の版
+ * @returns 版番号・凍結の有無・最後に書き込んだ経路・本文
+ */
+function designIntentView(version: SessionDesignIntentVersion) {
+    return { version: version.version, updatedAt: version.updatedAt, isFrozen: version.isFrozen, updatedVia: version.updatedVia ?? null, text: version.text };
 }
 
 /** AI レビュアーの記録を、メモと違反の根拠を含めるかに応じて MCP で読む形にする。
@@ -51,6 +59,7 @@ function takeView(take: SessionView['takes'][number], options: { includeReviewDe
         ratings: take.ratings, isVideoRatingManual: take.isVideoRatingManual, isLegacyRating: take.isLegacyRating, memo: take.memo,
         // AI の合議評価とメモ (人間の評価とは別に記録する。総評の agentMemo は includeReviewDetails が有効なときだけ返す)
         agentRatings: take.agentRatings, ...(options.includeReviewDetails ? { agentMemo: take.agentMemo } : {}), qcCriteriaVersion: take.qcCriteriaVersion,
+        designIntentVersion: take.designIntentVersion,
         // review_take に渡すファイルの指紋とカット境界
         contentFingerprint: take.file?.identity.fingerprint,
         ...(isVideo && take.status === 'completed' ? { cutsStatus: isCutsReady ? 'ready' : 'pending' } : {}),
@@ -123,7 +132,7 @@ export function registerProjectTools({ server, operations }: McpToolContext): vo
     });
 
     server.registerTool('get_session', {
-        description: '下書き・検品の期待要件・テイクの評価とカット・review_take の照合値を返します。limit: 0 でテイクを省けます。',
+        description: '下書き・設計意図・検品の期待要件・テイクの評価とカット・review_take の照合値を返します。limit: 0 でテイクを省けます。',
         inputSchema: {
             ...sessionInput, takeID: uuidString.optional(), status: z.string().optional().describe('completed など'), isRejected: z.boolean().optional(),
             order: z.enum(['oldest', 'newest']).optional(), version: integerInput.min(1).optional(),
@@ -153,6 +162,10 @@ export function registerProjectTools({ server, operations }: McpToolContext): vo
             && (!status || take.status === status) && (isRejected === undefined || take.isRejected === isRejected))
             .sort((left, right) => (left.number - right.number || (left.groupIndex ?? 0) - (right.groupIndex ?? 0)) * (order === 'newest' ? -1 : 1));
         const currentCriteria = session.qcCriteria?.versions.find((item) => item.version === session.qcCriteria?.currentVersion);
+        const currentIntent = session.designIntent?.versions.find((item) => item.version === session.designIntent?.currentVersion);
+        // テイクを指定したときは、そのテイクを生成した時点の設計意図が現行版と違えば、送ったプロンプトと照らし合わせられるよう当時の版も返す
+        const takeIntentVersion = takeID !== undefined ? takes[0]?.designIntentVersion : undefined;
+        const takeIntent = takeIntentVersion !== undefined && takeIntentVersion !== currentIntent?.version ? session.designIntent?.versions.find((item) => item.version === takeIntentVersion) : undefined;
         const takeOptions = { includeReviewDetails: includeReviewDetails ?? takeID !== undefined, includeGenerationDetails: takeID !== undefined };
         return textResult({
             id: session.id, name: session.name, kind: session.kind, path: session.path, createdAt: session.createdAt,
@@ -161,6 +174,9 @@ export function registerProjectTools({ server, operations }: McpToolContext): vo
             references: numberedReferences(session),
             qcCriteria: currentCriteria ? qcCriteriaView(currentCriteria) : null,
             ...(includeVersionDetails && session.qcCriteria ? { qcCriteriaVersions: session.qcCriteria.versions.map(qcCriteriaView) } : {}),
+            designIntent: currentIntent ? designIntentView(currentIntent) : null,
+            ...(takeIntent ? { takeDesignIntent: designIntentView(takeIntent) } : {}),
+            ...(includeVersionDetails && session.designIntent ? { designIntentVersions: session.designIntent.versions.map(designIntentView) } : {}),
             versionCount: session.versions.length, latestVersion: session.versions.at(-1)?.version ?? null,
             // 版ごとの全文の展開は版が多いと重いため、指定したときだけ行う
             ...(includeVersionDetails ? {

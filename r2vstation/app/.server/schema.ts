@@ -77,6 +77,21 @@ export const sessionQcCriteriaSchema = z.object({
     versions: z.array(sessionQcCriteriaVersionSchema),
 });
 
+/** セッションの設計意図の1版。プロンプト本文に書かない意図 (感情の背景・所作の理由・参照を選んだ理由・あえて省いた要素など) を記録し、版番号でテイクの生成時点の意図を固定する */
+export const sessionDesignIntentVersionSchema = z.object({
+    version: z.number().int().positive(),
+    updatedAt: z.string(),
+    // 凍結した版は以後の編集で書き換えず、変更するときは新しい版を作る
+    isFrozen: z.boolean().default(false),
+    text: z.string(),
+    // 最後に書き込んだのが画面 (人間) か MCP (AI エージェント) か。人間の評価との差分を分析するときに書き手を区別する
+    updatedVia: z.enum(['ui', 'mcp']).optional(),
+});
+export const sessionDesignIntentSchema = z.object({
+    currentVersion: z.number().int().positive(),
+    versions: z.array(sessionDesignIntentVersionSchema),
+});
+
 /** AI レビュアー (Sol・Opus・Neon) ごとの1カットの採点と講評の記録 */
 export const agentCutReviewEntrySchema = z.object({
     reviewer: z.enum(['sol', 'opus', 'neon']),
@@ -184,6 +199,8 @@ export const takeSchema = z.object({
     agentRatings: ratingsSchema.optional(),
     // このテイクに適用する事前検品ルーブリックの版 (sessionQcCriteriaVersionSchema の version)
     qcCriteriaVersion: z.number().int().positive().optional(),
+    // このテイクを生成した時点の設計意図の版 (sessionDesignIntentVersionSchema の version)
+    designIntentVersion: z.number().int().positive().optional(),
 }).refine((take) => take.origin === 'manual' || take.engine !== undefined, '生成テイクのエンジン設定がありません。')
     .transform((take) => {
         // 手動追加には生成元がないため、既存の記録に混入した設定も読み出し時に外す
@@ -265,6 +282,7 @@ export const sessionSchema = z.preprocess((value) => {
     runway: z.object({ sessionUrl: z.string().url(), pendingTakeID: z.string().uuid().optional() }).optional(),
     identityRepair: z.object({ previousID: z.string().uuid(), repairedAt: z.string(), reason: z.string() }).optional(),
     qcCriteria: sessionQcCriteriaSchema.optional(),
+    designIntent: sessionDesignIntentSchema.optional(),
     // 取り消す前の値だけを残し、現在の採否はファイルの置き場所から求める
     undo: z.preprocess((value) => value && !Array.isArray(value) ? [value] : value, z.array(undoSchema).max(10).optional()),
 }));
@@ -294,6 +312,7 @@ export type TakeCut = z.infer<typeof takeCutSchema>;
 export type TakeCutsAnalysis = z.infer<typeof takeCutsAnalysisSchema>;
 export type AgentCutReviewEntry = z.infer<typeof agentCutReviewEntrySchema>;
 export type SessionQcCriteriaVersion = z.infer<typeof sessionQcCriteriaVersionSchema>;
+export type SessionDesignIntentVersion = z.infer<typeof sessionDesignIntentVersionSchema>;
 export type UndoEntry = NonNullable<Session['undo']>[number];
 
 /** 複製・削除をまたいで、同じ生成の課金を識別する。

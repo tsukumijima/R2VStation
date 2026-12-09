@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { numberedReferences, page, pageInput, parseInput, readOnly, sessionInput, strictInput, textResult, uuidString, type McpToolContext } from '~/.server/mcp/shared';
 import { compositionSchema } from '~/.server/schema';
 
-/** 参照の検索・プロンプトと参照の下書き・事前検品ルーブリックのツールを登録する。
+/** 参照の検索・プロンプトと設計意図と参照の下書き・事前検品ルーブリックのツールを登録する。
  * @param context MCP リクエストの文脈
  */
 export function registerReferenceTools({ server, operations }: McpToolContext): void {
@@ -24,19 +24,33 @@ export function registerReferenceTools({ server, operations }: McpToolContext): 
     });
 
     server.registerTool('save_prompt_draft', {
-        description: 'プロンプト全文と生成設定を下書きに保存します。@Image 1 などは参照の番号です。',
+        description: 'プロンプト全文・生成設定・設計意図 (本文に書かない意図の全文) を保存します。@Image 1 などは参照の番号です。',
         // 廃止した references を黙って捨てて参照が変わらないまま生成へ進まないよう、知らない引数は断る
+        // 設計意図は専用のツールにするとツール定義の合計の予算を超えるため、プロンプトと対で書く引数として受け取り、操作層の別の関数で版付きに保存する
         inputSchema: strictInput({
             ...sessionInput, prompt: z.string().optional(),
             engine: z.object({
                 engineId: z.string(), model: z.string(), resolution: z.string(), ratio: z.string(), duration: z.number().optional(),
                 generateAudio: z.boolean().optional(), draft: z.boolean().optional(), imageCount: z.number().optional(), quality: z.string().optional(),
             }).optional().describe('capabilities で選べる組み合わせ'),
+            designIntent: z.string().optional(),
         }, '参照は edit_session_references で編集してください。'),
-    }, async ({ projectID, sessionID, prompt, engine }) => {
+    }, async ({ projectID, sessionID, prompt, engine, designIntent }) => {
         // MCP の入力スキーマは軽くしてあるので、枚数や品質の値は下書きと同じ厳密なスキーマで検証する
-        const session = await operations.savePromptDraft(projectID, sessionID, prompt, undefined, engine === undefined ? undefined : parseInput(compositionSchema.shape.engine, engine, 'engine'));
-        return textResult({ message: 'プロンプトの下書きを保存しました。', sessionID: session.id, engine: session.draft.engine });
+        const parsedEngine = engine === undefined ? undefined : parseInput(compositionSchema.shape.engine, engine, 'engine');
+        if (designIntent === undefined) {
+            const session = await operations.savePromptDraft(projectID, sessionID, prompt, undefined, parsedEngine);
+            return textResult({ message: 'プロンプトの下書きを保存しました。', sessionID: session.id, engine: session.draft.engine });
+        }
+        // 設計意図だけを書き直すときは、下書きには触れずに設計意図だけを保存する
+        if (prompt !== undefined || parsedEngine !== undefined) await operations.savePromptDraft(projectID, sessionID, prompt, undefined, parsedEngine);
+        const session = await operations.saveSessionDesignIntent(projectID, sessionID, { text: designIntent, via: 'mcp' });
+        const intent = session.designIntent?.versions.find((item) => item.version === session.designIntent?.currentVersion);
+        return textResult({
+            message: intent === undefined ? 'プロンプトの下書きを保存しました。設計意図は空のため記録していません。' : 'プロンプトの下書きと設計意図を保存しました。',
+            sessionID: session.id, engine: session.draft.engine,
+            designIntent: intent === undefined ? null : { version: intent.version, isFrozen: intent.isFrozen, versionCount: session.designIntent!.versions.length },
+        });
     });
 
     server.registerTool('edit_session_references', {

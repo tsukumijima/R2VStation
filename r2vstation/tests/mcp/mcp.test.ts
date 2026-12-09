@@ -168,6 +168,43 @@ describe('MCP のツール一覧', () => {
     });
 });
 
+describe('セッションの設計意図', () => {
+    it('save_prompt_draft の designIntent で保存した設計意図を、get_session がプロンプトと検品の期待要件と一緒に返し、テイクを指定すると生成時点の版も返す', async () => {
+        const f = await createFixture();
+        const client = await f.connect('sample-client');
+        // 記録のないセッションへの空の設計意図は版を作らず、プロンプトだけを保存する
+        expect((await call(client, 'save_prompt_draft', { ...f.ids, prompt: 'Character A looks at the sea', designIntent: '' })).json).toMatchObject({ designIntent: null });
+        await call(client, 'save_session_qc_criteria', { ...f.ids, mustHavePositive: ['Character A looks at the sea'] });
+        // 設計意図だけを渡すと、下書きのプロンプトを変えずに設計意図だけを保存する
+        const { json: saved } = await call(client, 'save_prompt_draft', { ...f.ids, designIntent: 'Quiet wonder rather than surprise.' });
+        expect(saved.designIntent).toEqual({ version: 1, isFrozen: false, versionCount: 1 });
+
+        // limit: 0 でもテイクを省いて、プロンプト・設計意図・検品の期待要件を一度に読める
+        const { json: overview } = await call(client, 'get_session', { ...f.ids, limit: 0 });
+        expect(overview).toMatchObject({
+            promptText: 'Character A looks at the sea',
+            designIntent: { version: 1, isFrozen: false, updatedVia: 'mcp', text: 'Quiet wonder rather than surprise.' },
+            qcCriteria: { version: 1, mustHavePositive: ['Character A looks at the sea'] },
+        });
+        expect(overview).not.toHaveProperty('designIntentVersions');
+
+        // 生成で凍結した版をテイクが指したまま、画面から書き直すと新しい版になる
+        await f.operations.changeSession(f.project.id, f.session.id, (session) => {
+            session.designIntent!.versions[0].isFrozen = true;
+            session.takes[0].designIntentVersion = 1;
+        });
+        await f.operations.saveSessionDesignIntent(f.project.id, f.session.id, { text: 'Show the hands this time.', via: 'ui' });
+        const { json: detailed } = await call(client, 'get_session', { ...f.ids, takeID: f.takeID });
+        expect(detailed.designIntent).toMatchObject({ version: 2, updatedVia: 'ui', text: 'Show the hands this time.' });
+        expect(detailed.takeDesignIntent).toMatchObject({ version: 1, isFrozen: true, text: 'Quiet wonder rather than surprise.' });
+        expect(detailed.takes.items[0].designIntentVersion).toBe(1);
+        // テイクを指定しない一覧では当時の版を重ねて返さず、版の一覧は指定したときだけ返す
+        const { json: listed } = await call(client, 'get_session', { ...f.ids, includeVersionDetails: true });
+        expect(listed).not.toHaveProperty('takeDesignIntent');
+        expect(listed.designIntentVersions.map((version: { version: number; isFrozen: boolean }) => [version.version, version.isFrozen])).toEqual([[1, true], [2, false]]);
+    });
+});
+
 describe('カット単位の検品と AI の評価の記録', () => {
     it('inspect_media がカットをその場で解析して原寸の代表フレームと review_take の照合値を返し、review_take は人間の評価に触れずに AI の合議評価を記録する', async () => {
         const f = await createFixture();

@@ -356,6 +356,8 @@ export async function operationsAction({ context, params, request }: ActionFunct
             case 'saveSessionQcCriteria':
                 // 入力の検証は操作層が同じスキーマで行う (操作層のモジュールを値として import すると、画面の依存の走査がサーバー専用の依存まで辿るため)
                 result = await operations.saveSessionQcCriteria(projectID, sessionID, body.criteria as z.input<typeof qcCriteriaInputSchema>); message = '事前検品要件を保存しました。'; break;
+            case 'saveSessionDesignIntent':
+                result = await operations.saveSessionDesignIntent(projectID, sessionID, { text: z.string().parse(body.text), via: 'ui' }); message = '設計意図を保存しました。'; break;
             case 'exportCuts': {
                 const exported = await operations.exportCuts(projectID, sessionID, z.array(cutTargetSchema).min(1).parse(body.targets), { force: z.boolean().default(false).parse(body.force) });
                 result = exported; message = `${exported.exports.length} カットを 05_Export/Cuts に書き出しました。`; break;
