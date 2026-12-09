@@ -115,8 +115,13 @@ export const inspectionViewSchema = z.discriminatedUnion('type', [
     z.object({
         type: z.literal('motionStrip'),
         cutNumbers: cutNumbersSchema,
-        fps: z.number().int().min(4).max(6).default(5).describe('コマを並べる間隔 (1秒あたりのコマ数)'),
-        maxLongSide: z.number().int().min(640).max(4096).default(1920).describe('ストリップ画像の長辺の上限'),
+        fps: z.number().int().min(4).max(12).default(8).describe('候補のコマを選ぶ間隔 (1秒あたりのコマ数)'),
+        dedupe: z.boolean().default(true).describe('ほぼ動きのないコマを間引く (カットの先頭と末尾、動き始めと止まり際のコマは残す)'),
+        minCellShortSide: z.number().int().min(90).max(1080).default(360).describe('1コマの短辺の下限 (動画がこれより小さければ原寸)。1枚に収まらないコマは次の画像へ分けます'),
+        // Antigravity は長辺 2000 ピクセルを超える画像を縮小し、Claude Code は 28 ピクセル角で 4784 パッチを超える画像を縮小する
+        // 1920 ピクセル角は両方の上限に収まる最大の大きさなので、1コマの大きさは長辺を伸ばさず画像を分けて保つ
+        maxLongSide: z.number().int().min(640).max(4096).default(1920).describe('1枚のストリップ画像の長辺の上限'),
+        fromPart: z.number().int().positive().optional().describe('先頭のカットをこのパート番号から返す (remaining の続き用)'),
     }),
     z.object({
         type: z.literal('frameRange'),
@@ -403,7 +408,9 @@ async function planVideo(
      * @returns ユニット
      */
     async function renderStripUnit(frames: number[], maxLongSide: number, text: string, detail: Record<string, unknown>): Promise<RenderedUnit> {
-        const strip = await renderStrip(filePath, info, frames, maxLongSide);
+        const layout = planStripLayout(info, frames.length, maxLongSide);
+        const decoded = await decodeFrames(filePath, frames, layout.cellWidth, layout.frameHeight);
+        const strip = await drawStrip(info, frames, decoded, layout, new Map());
         return { blocks: [textBlock(text), imageBlock(strip.data, 'jpeg', strip.width, strip.height)], detail: { ...detail, width: strip.width, height: strip.height, grid: strip.grid, frames } };
     }
 
@@ -440,15 +447,53 @@ async function planVideo(
                 }
                 case 'motionStrip': {
                     const selected = selectCuts(view.cutNumbers);
+                    // render で返したユニットごとのカットの位置とパート番号。予算で打ち切ったときの続きの見せ方を作るのに使う
+                    const unitParts: { cutIndex: number; part: number }[] = [];
                     return {
-                        view, narrow: (from) => ({ ...view, cutNumbers: selected.slice(from).map((cut) => cut.cutNumber) }),
+                        view,
+                        narrow: (from) => {
+                            const { cutIndex, part } = unitParts[from];
+                            const { fromPart: _fromPart, ...base } = view;
+                            const rest = selected.slice(cutIndex + 1).map((cut) => cut.cutNumber);
+                            if (part === 1) return { ...base, cutNumbers: [selected[cutIndex].cutNumber, ...rest] };
+                            // カットの途中のパートで打ち切ったときは、そのカットの続きのパートと残りのカットを分けて返す
+                            return [{ ...base, cutNumbers: [selected[cutIndex].cutNumber], fromPart: part }, ...(rest.length > 0 ? [{ ...base, cutNumbers: rest }] : [])];
+                        },
                         render: async () => {
+                            const candidatesOfCuts = selected.map(({ startFrame, endFrame }) => selectMotionFrames(info.timestamps, startFrame, endFrame, view.fps));
+                            // 間引きの判定に使う縮小フレームは、全カットの候補を1回のデコードでまとめて取り出す
+                            const analysis = view.dedupe ? await decodeAnalysisLumas(filePath, info, candidatesOfCuts.flat()) : undefined;
+                            const capacity = stripCapacity(info, view.minCellShortSide, view.maxLongSide);
                             const units: RenderedUnit[] = [];
-                            // カットごとに縮小率が変わるため、ストリップは1カットずつデコードする
-                            for (const { cutNumber, startFrame, endFrame } of selected) {
-                                const frames = selectMotionFrames(info.timestamps, startFrame, endFrame, view.fps);
-                                const text = `${label} C${cutNumber} motion strip: frames ${startFrame}-${endFrame - 1} (${secondsOf(startFrame).toFixed(3)}s-${secondsOf(endFrame - 1).toFixed(3)}s), ${frames.length} frames at ${view.fps} fps`;
-                                units.push(await renderStripUnit(frames, view.maxLongSide, text, { cutNumber, startFrame, endFrame }));
+                            for (const [cutIndex, { cutNumber, startFrame, endFrame }] of selected.entries()) {
+                                const candidates = candidatesOfCuts[cutIndex];
+                                const { frames, holds } = analysis ? dedupeMotionFrames(candidates, analysis, info.timestamps) : { frames: candidates, holds: new Map<number, number>() };
+                                // 1コマの短辺の下限を保てる枚数ごとに分け、各パートのコマ数をそろえる
+                                const partCount = Math.ceil(frames.length / capacity);
+                                const perPart = Math.ceil(frames.length / partCount);
+                                const parts = Array.from({ length: partCount }, (_, index) => frames.slice(index * perPart, (index + 1) * perPart));
+                                const firstPart = cutIndex === 0 ? view.fromPart ?? 1 : 1;
+                                if (firstPart > partCount) throw new Error(`C${cutNumber} のモーションストリップは ${partCount} パートなので、パート ${firstPart} はありません。`);
+                                // パートごとにコマ数がほぼ同じなので、最も多いパートの並べ方をそのカットの全パートで使い、1回のデコードで済ませる
+                                const layout = planStripLayout(info, perPart, view.maxLongSide);
+                                const decoded = await decodeFrames(filePath, parts.slice(firstPart - 1).flat(), layout.cellWidth, layout.frameHeight);
+                                for (let part = firstPart; part <= partCount; part++) {
+                                    const partFrames = parts[part - 1];
+                                    const strip = await drawStrip(info, partFrames, decoded, layout, holds);
+                                    const skippedCount = candidates.length - frames.length;
+                                    const text = `${label} C${cutNumber} motion strip ${part}/${partCount}: frames ${startFrame}-${endFrame - 1} (${secondsOf(startFrame).toFixed(3)}s-${secondsOf(endFrame - 1).toFixed(3)}s), `
+                                        + `cells f${partFrames[0]}-f${partFrames.at(-1)!}, ${frames.length} of ${candidates.length} frames sampled at ${view.fps} fps`
+                                        + (skippedCount > 0 ? `, ${skippedCount} near-duplicate frames skipped (a cell labeled "hold" stayed still since the previous cell)` : '');
+                                    units.push({
+                                        blocks: [textBlock(text), imageBlock(strip.data, 'jpeg', strip.width, strip.height)],
+                                        detail: {
+                                            cutNumber, startFrame, endFrame, part, partCount, sampledFrameCount: candidates.length, keptFrameCount: frames.length,
+                                            width: strip.width, height: strip.height, grid: strip.grid, frames: partFrames,
+                                            holds: Object.fromEntries(partFrames.filter((frame) => holds.has(frame)).map((frame) => [frame, roundSeconds(holds.get(frame)!)])),
+                                        },
+                                    });
+                                    unitParts.push({ cutIndex, part });
+                                }
                             }
                             return units;
                         },
@@ -564,30 +609,80 @@ function selectMotionFrames(timestamps: number[], startFrame: number, endFrame: 
     return frames;
 }
 
+/** 間引きの判定に使う縮小フレームの短辺 (ピクセル) */
+const DEDUPE_ANALYSIS_SHORT_SIDE = 180;
+/** 間引きの判定で輝度の差を平均するブロックの1辺 (縮小フレーム上のピクセル)。瞬きのような狭い範囲の変化を画面全体の平均で埋もれさせない */
+const DEDUPE_BLOCK_SIZE = 8;
+/**
+ * ブロックごとの平均の輝度差 (0〜255) の最大値がこれ未満のコマどうしを、動きのない重複とみなす。
+ * Seedance の 720p・24fps のテイクを 8fps で比べると、完全に静止した区間は 1〜4、湯気や頭のわずかな揺れは 4〜9 に分布したため、静止だけを外す値にしている。
+ */
+const DEDUPE_THRESHOLD = 5;
+
+/**
+ * ストリップのコマの下に置く、フレーム番号と秒数の帯の高さを求める。
+ * @param cellWidth コマの横幅
+ * @param aspectRatio 動画の表示上の縦横比 (横 / 縦)
+ * @returns 帯の高さ
+ */
+function bandHeightOf(cellWidth: number, aspectRatio: number): number {
+    return Math.max(20, Math.round(cellWidth / aspectRatio * 0.1));
+}
+
+/**
+ * 1コマの短辺の下限を保ったまま、長辺の上限に収まる1枚のストリップに並べられるコマ数を求める。
+ * @param info 動画の表示寸法
+ * @param minCellShortSide 1コマの短辺の下限 (動画がこれより小さければ原寸)
+ * @param maxLongSide 画像の長辺の上限
+ * @returns 1枚に並べられるコマ数 (1以上)
+ */
+function stripCapacity(info: VideoInfo, minCellShortSide: number, maxLongSide: number): number {
+    const aspectRatio = info.width / info.height;
+    const shortSide = Math.min(minCellShortSide, info.width, info.height);
+    const cellWidth = info.width >= info.height ? Math.round(shortSide * aspectRatio) : shortSide;
+    const frameHeight = Math.round(cellWidth / aspectRatio);
+    const columns = Math.max(1, Math.floor(maxLongSide / cellWidth));
+    const rows = Math.max(1, Math.floor(maxLongSide / (frameHeight + bandHeightOf(cellWidth, aspectRatio))));
+    return columns * rows;
+}
+
+type StripLayout = { columns: number; cellWidth: number; frameHeight: number; bandHeight: number };
+
+/**
+ * 縦横とも長辺の上限に収まる並べ方のうち、1コマが最も大きくなる列数とコマの寸法を選ぶ。
+ * @param info 動画の表示寸法
+ * @param count 並べるコマ数
+ * @param maxLongSide 画像の長辺の上限
+ * @returns 列数とコマの寸法
+ */
+function planStripLayout(info: VideoInfo, count: number, maxLongSide: number): StripLayout {
+    const aspectRatio = info.width / info.height;
+    let best = { columns: 1, cellWidth: 0 };
+    for (let columns = 1; columns <= count; columns++) {
+        const rows = Math.ceil(count / columns);
+        let cellWidth = Math.floor(Math.min(maxLongSide / columns, info.width, maxLongSide / rows / (1.1 / aspectRatio)));
+        while (cellWidth > 16 && rows * (Math.round(cellWidth / aspectRatio) + bandHeightOf(cellWidth, aspectRatio)) > maxLongSide) cellWidth--;
+        if (cellWidth > best.cellWidth) best = { columns, cellWidth };
+    }
+    return { ...best, frameHeight: Math.round(best.cellWidth / aspectRatio), bandHeight: bandHeightOf(best.cellWidth, aspectRatio) };
+}
+
 /**
  * 複数のフレームを、原本のフレーム番号と秒数を焼き込んだ1枚の画像に並べる。
- * @param filePath 動画の絶対パス
  * @param info 動画の表示寸法とフレーム時刻
  * @param frames 並べるフレーム番号 (昇順)
- * @param maxLongSide 画像の長辺の上限
+ * @param decoded コマの寸法でデコードしたフレームの画素
+ * @param layout 列数とコマの寸法
+ * @param holds 直前のコマから動きのないフレームを間引いたコマと、直前のコマからの秒数
  * @returns JPEG と画像の寸法、左上から右へ行ごとに並べたコマの列数と行数
  */
-async function renderStrip(
-    filePath: string, info: VideoInfo, frames: number[], maxLongSide: number,
+async function drawStrip(
+    info: VideoInfo, frames: number[], decoded: Map<number, Buffer>, layout: StripLayout, holds: Map<number, number>,
 ): Promise<{ data: Buffer; width: number; height: number; grid: { columns: number; rows: number } }> {
-    const aspectRatio = info.width / info.height;
-    const bandHeightOf = (cellWidth: number) => Math.max(20, Math.round(cellWidth / aspectRatio * 0.1));
-    let layout = { columns: 1, rows: frames.length, cellWidth: 0 };
-    // 縦横とも長辺の上限に収まる並べ方のうち、1コマが最も大きくなる列数を選ぶ
-    for (let columns = 1; columns <= frames.length; columns++) {
-        const rows = Math.ceil(frames.length / columns);
-        let cellWidth = Math.floor(Math.min(maxLongSide / columns, info.width, maxLongSide / rows / (1.1 / aspectRatio)));
-        while (cellWidth > 16 && rows * (Math.round(cellWidth / aspectRatio) + bandHeightOf(cellWidth)) > maxLongSide) cellWidth--;
-        if (cellWidth > layout.cellWidth) layout = { columns, rows, cellWidth };
-    }
-    const { columns, rows, cellWidth } = layout;
-    const frameHeight = Math.round(cellWidth / aspectRatio);
-    const bandHeight = bandHeightOf(cellWidth);
+    const { cellWidth, frameHeight, bandHeight } = layout;
+    // コマ数が並べ方の想定より少ないパートでは、空の列と行を作らない
+    const columns = Math.min(layout.columns, frames.length);
+    const rows = Math.ceil(frames.length / columns);
     // 同梱フォントだけを登録し、本番バンドル (build/server/) からも解決できるようにフォールバック経路を持つ
     const bundledFontPath = fileURLToPath(new URL('./tiles/fonts/OpenSans.ttf', import.meta.url));
     const fallbackFontPath = path.resolve(process.cwd(), 'app/.server/tiles/fonts/OpenSans.ttf');
@@ -599,7 +694,6 @@ async function renderStrip(
     const context = canvas.getContext('2d');
     context.fillStyle = '#000000';
     context.fillRect(0, 0, canvas.width, canvas.height);
-    const decoded = await decodeFrames(filePath, frames, cellWidth, frameHeight);
     context.font = `600 ${Math.round(bandHeight * 0.62)}px "Tile Caption"`;
     context.textAlign = 'left';
     context.textBaseline = 'middle';
@@ -609,12 +703,93 @@ async function renderStrip(
         const top = Math.floor(index / columns) * (frameHeight + bandHeight);
         const pixels = decoded.get(frame)!;
         context.putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength), cellWidth, frameHeight), left, top);
-        // 映像に重ねず、下の帯へ原本のフレーム番号と秒数を書く
-        context.fillText(`f${frame}  ${info.timestamps[frame].toFixed(3)}s`, left + bandHeight * 0.3, top + frameHeight + bandHeight / 2);
+        // 映像に重ねず、下の帯へ原本のフレーム番号と秒数を書く。間引いた直後のコマには、直前のコマから静止していた秒数を添える
+        const hold = holds.get(frame);
+        context.fillText(`f${frame}  ${info.timestamps[frame].toFixed(3)}s${hold !== undefined ? `  hold ${hold.toFixed(3)}s` : ''}`, left + bandHeight * 0.3, top + frameHeight + bandHeight / 2);
     }
     const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
     const data = await encodeImage(Buffer.from(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength), canvas.width, canvas.height, null, 'jpeg');
     return { data, width: canvas.width, height: canvas.height, grid: { columns, rows } };
+}
+
+type AnalysisLumas = { width: number; height: number; lumas: Map<number, Float32Array> };
+
+/**
+ * 間引きの判定に使うため、指定したフレームを短辺 180 ピクセルへ縮小した輝度で取り出す。
+ * @param filePath 動画の絶対パス
+ * @param info 動画の表示寸法
+ * @param frames フレーム番号 (重複・順不同でよい)
+ * @returns 縮小フレームの寸法と、フレーム番号ごとの輝度 (0〜255)
+ */
+async function decodeAnalysisLumas(filePath: string, info: VideoInfo, frames: number[]): Promise<AnalysisLumas> {
+    const scale = Math.min(1, DEDUPE_ANALYSIS_SHORT_SIDE / Math.min(info.width, info.height));
+    const width = Math.max(1, Math.round(info.width * scale));
+    const height = Math.max(1, Math.round(info.height * scale));
+    const lumas = new Map<number, Float32Array>();
+    // readFrames は画素の配列を使い回すので、受け取った時点で輝度へ変換して保持する
+    const indexes = [...new Set(frames)].sort((left, right) => left - right);
+    await readFrames(filePath, indexes, width, height, (pixels, index) => {
+        const luma = new Float32Array(width * height);
+        for (let pixel = 0; pixel < luma.length; pixel++) luma[pixel] = pixels[pixel * 4] * 0.299 + pixels[pixel * 4 + 1] * 0.587 + pixels[pixel * 4 + 2] * 0.114;
+        lumas.set(indexes[index], luma);
+    });
+    return { width, height, lumas };
+}
+
+/**
+ * 2枚の縮小フレームの違いを、8 ピクセル角のブロックごとの平均の輝度差の最大値で求める。
+ * 画面全体の平均では、瞬きや指先のような狭い範囲の動きが静止した背景に埋もれるため、最も変化したブロックで判定する。
+ * @param analysis 縮小フレームの寸法と輝度
+ * @param left 比べるフレーム番号
+ * @param right 比べるフレーム番号
+ * @returns ブロックごとの平均の輝度差 (0〜255) の最大値
+ */
+function frameDifference(analysis: AnalysisLumas, left: number, right: number): number {
+    const a = analysis.lumas.get(left)!;
+    const b = analysis.lumas.get(right)!;
+    let maximum = 0;
+    for (let blockTop = 0; blockTop < analysis.height; blockTop += DEDUPE_BLOCK_SIZE) {
+        for (let blockLeft = 0; blockLeft < analysis.width; blockLeft += DEDUPE_BLOCK_SIZE) {
+            let sum = 0;
+            let count = 0;
+            for (let y = blockTop; y < Math.min(blockTop + DEDUPE_BLOCK_SIZE, analysis.height); y++) {
+                for (let x = blockLeft; x < Math.min(blockLeft + DEDUPE_BLOCK_SIZE, analysis.width); x++) {
+                    sum += Math.abs(a[y * analysis.width + x] - b[y * analysis.width + x]);
+                    count++;
+                }
+            }
+            maximum = Math.max(maximum, sum / count);
+        }
+    }
+    return maximum;
+}
+
+/**
+ * モーションストリップの候補から、ほぼ動きのない重複のコマを間引く。
+ * 前後の候補とも直前に残したコマとも違いがないコマだけを外すので、カットの先頭と末尾、静止の始まり (止まり際) と終わり (動き始め) のコマは残る。
+ * ゆっくりした動きでも、直前に残したコマから違いが積み重なった時点のコマを残す。
+ * @param candidates 候補のフレーム番号 (昇順)
+ * @param analysis 候補の縮小フレームの輝度
+ * @param timestamps 各フレームの表示開始秒
+ * @returns 残すフレーム番号と、間引いた直後に残したコマごとの直前のコマからの秒数
+ */
+function dedupeMotionFrames(candidates: number[], analysis: AnalysisLumas, timestamps: number[]): { frames: number[]; holds: Map<number, number> } {
+    const holds = new Map<number, number>();
+    if (candidates.length <= 2) return { frames: candidates, holds };
+    const isStill = (left: number, right: number) => frameDifference(analysis, left, right) < DEDUPE_THRESHOLD;
+    const kept = [0];
+    for (let index = 1; index < candidates.length - 1; index++) {
+        const lastKept = candidates[kept.at(-1)!];
+        // 前後の候補と直前に残したコマのすべてと違いがなければ、静止の途中のコマとして外す
+        if (isStill(candidates[index - 1], candidates[index]) && isStill(candidates[index], candidates[index + 1]) && isStill(lastKept, candidates[index])) continue;
+        kept.push(index);
+    }
+    kept.push(candidates.length - 1);
+    for (let position = 1; position < kept.length; position++) {
+        // 直前に残したコマとの間に外したコマがあれば、そのコマまで静止していた秒数を記録する
+        if (kept[position] - kept[position - 1] > 1) holds.set(candidates[kept[position]], timestamps[candidates[kept[position]]] - timestamps[candidates[kept[position - 1]]]);
+    }
+    return { frames: kept.map((index) => candidates[index]), holds };
 }
 
 /**

@@ -26,6 +26,11 @@ const indexedCuts = [{ startFrame: 0, endFrame: 13 }, { startFrame: 13, endFrame
 const noiseVideo = path.join(directory, 'noise.mp4');
 /** 音声付きの 1920x1080・2秒の動画 */
 const audioVideo = path.join(directory, 'audio.mp4');
+/**
+ * 静止 (0〜23)・動き (24〜47)・静止 (48〜71) の3区間を持つ 640x360・24fps・72フレームの動画。
+ * 後半の静止の 57〜59 フレームだけ、瞬きに見立てた 12x6 ピクセルの白い四角を描く。
+ */
+const holdVideo = path.join(directory, 'hold.mp4');
 /** 左半分が透明で右半分が不透明な赤の 64x48 の PNG */
 const transparentPng = path.join(directory, 'transparent.png');
 /** 保存上は 200x100 で左半分が赤・右半分が青、EXIF で 90 度回転して 100x200 で表示する JPEG */
@@ -57,6 +62,17 @@ beforeAll(async () => {
             '-vf', 'noise=alls=60:allf=t+u', '-c:v', 'libx264', '-crf', '12', '-threads', '1', '-pix_fmt', 'yuv420p', noiseVideo,
         ),
         createTestVideo(audioVideo, { size: '1920x1080', duration: 2, hasAudio: true }),
+        ffmpeg(
+            '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=24',
+            '-filter_complex', [
+                '[0:v]split=3[s0][s1][s2]',
+                '[s0]trim=end_frame=1,loop=loop=23:size=1:start=0,setpts=N/24/TB[a]',
+                '[s1]trim=start_frame=24:end_frame=48,setpts=PTS-STARTPTS[b]',
+                '[s2]trim=start_frame=47:end_frame=48,loop=loop=23:size=1:start=0,setpts=N/24/TB,drawbox=x=300:y=150:w=12:h=6:color=white:t=fill:enable=\'between(n,9,11)\'[c]',
+                '[a][b][c]concat=n=3:v=1:a=0,format=yuv420p[v]',
+            ].join(';'),
+            '-map', '[v]', '-c:v', 'libx264', '-crf', '10', '-threads', '1', holdVideo,
+        ),
     ]);
     const transparent = Buffer.alloc(64 * 48 * 4);
     for (let y = 0; y < 48; y++) {
@@ -280,7 +296,7 @@ describe('動画テイクの検品', () => {
             expect(new Set(strip.frames).size).toBe(strip.frames.length);
             expect([...strip.frames].sort((left, right) => left - right)).toEqual(strip.frames);
             expect(Math.max(strip.width, strip.height)).toBeLessThanOrEqual(1920);
-            expect(images[index].label).toContain(`C${strip.cutNumber} motion strip: frames ${strip.startFrame}-${strip.endFrame - 1}`);
+            expect(images[index].label).toContain(`C${strip.cutNumber} motion strip 1/1: frames ${strip.startFrame}-${strip.endFrame - 1}`);
             await expectCodexDetail(images[index].image);
             // 先頭と末尾のコマの映像が、それぞれ先頭と末尾のフレームから描かれている
             const pixels = await decode(images[index].image);
@@ -292,8 +308,55 @@ describe('動画テイクの検品', () => {
             const lastCell = { x: Math.floor(last % strip.grid.columns * cellWidth + cellWidth / 2), y: Math.floor(Math.floor(last / strip.grid.columns) * cellHeight + 5) };
             expect(Math.abs(pixelAt(pixels, lastCell.x, lastCell.y)[0] - indexedLuma(strip.endFrame - 1))).toBeLessThanOrEqual(6);
         }
-        // 24fps の動画から 0.2 秒おきの表示時刻でコマを選び、末尾のフレームを必ず最後に置く
-        expect(returned.map((strip) => strip.frames)).toEqual([[0, 4, 9, 12], [13], [14, 18, 23, 28, 33, 38, 42, 47]]);
+        // 24fps の動画から既定の 8fps (3フレームおき) の表示時刻でコマを選び、末尾のフレームを必ず最後に置く
+        // 輝度がフレームごとに変わる動画なので、重複として間引かれるコマはない
+        expect(returned.map((strip) => strip.frames)).toEqual([[0, 3, 6, 9, 12], [13], [14, 17, 20, 23, 26, 29, 32, 35, 38, 41, 44, 47]]);
+    });
+
+    it('モーションストリップは静止の途中のコマだけを間引き、静止の始まりと終わり・瞬きのような一瞬の変化のコマを残して、静止の長さを示す', async () => {
+        const { manifest, blocks } = await inspect({ type: 'video', filePath: holdVideo }, [{ type: 'motionStrip' }, { type: 'motionStrip', dedupe: false }]);
+        // 1枚に収まらないコマは複数のパートに分かれるので、パートを通したコマと静止の秒数にまとめて比べる
+        const [deduped, all] = manifest.items[0].views.map((view) => {
+            const parts = view.returned as { frames: number[]; holds: Record<string, number>; sampledFrameCount: number; keptFrameCount: number }[];
+            return { ...parts[0], frames: parts.flatMap((part) => part.frames), holds: Object.assign({}, ...parts.map((part) => part.holds)) as Record<string, number> };
+        });
+        // 間引かない指定では、8fps の候補をすべて並べる
+        expect(all.frames).toEqual([...Array.from({ length: 24 }, (_, index) => index * 3), 71]);
+        // 前半の静止は先頭と動き始めの直前、後半の静止は止まった直後・四角が光る直前と光ったコマと消えたコマ・末尾だけを残す
+        expect(deduped.frames).toEqual([0, 21, 24, 27, 30, 33, 36, 39, 42, 45, 48, 54, 57, 60, 71]);
+        expect(deduped).toMatchObject({ sampledFrameCount: 25, keptFrameCount: 15 });
+        // 間引いた直後のコマには、直前のコマから静止していた秒数を添える
+        expect(deduped.holds).toEqual({ 21: 0.875, 54: 0.25, 71: 0.458 });
+        const [{ label }] = imagesOf(blocks);
+        expect(label).toContain('15 of 25 frames sampled at 8 fps, 10 near-duplicate frames skipped');
+    });
+
+    it('1コマの短辺の下限を保てないほどコマが多いカットは複数の画像に分け、予算で打ち切ったときは続きのパートから再取得できる', async () => {
+        const source: InspectionSource = { type: 'video', filePath: indexedVideo };
+        const { manifest, blocks } = await inspect(source, [{ type: 'motionStrip' }]);
+        const returned = manifest.items[0].views[0].returned as { part: number; partCount: number; frames: number[]; width: number; height: number; grid: { columns: number; rows: number } }[];
+        // 17コマは 640x360 のコマで1枚に12コマまでしか並ばないので、9コマと8コマの2枚に分ける
+        expect(returned.map((strip) => [strip.part, strip.partCount, strip.frames.length])).toEqual([[1, 2, 9], [2, 2, 8]]);
+        expect(returned.flatMap((strip) => strip.frames)).toEqual([0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45, 47]);
+        const images = imagesOf(blocks);
+        expect(images.map(({ label }) => label.match(/motion strip (\d\/\d)/)![1])).toEqual(['1/2', '2/2']);
+        for (const [index, strip] of returned.entries()) {
+            expect(Math.max(strip.width, strip.height)).toBeLessThanOrEqual(1920);
+            expect(Math.min(strip.width / strip.grid.columns, strip.height / strip.grid.rows)).toBeGreaterThanOrEqual(360);
+            // 各パートの先頭のコマは、そのパートの先頭のフレームから描かれている
+            expect(Math.abs(pixelAt(await decode(images[index].image), 5, 5)[0] - indexedLuma(strip.frames[0]))).toBeLessThanOrEqual(6);
+        }
+
+        // 1パートだけ入る予算で打ち切ると、そのカットの続きのパートを remaining に返し、再実行で残りのパートだけを返す
+        const firstPartBytes = blocks.slice(0, 2).reduce((total, block) => total + Buffer.byteLength(JSON.stringify(block)), 0);
+        const views = [inspectionViewSchema.parse({ type: 'motionStrip' })];
+        const first = await inspectItems([{ reference: { id: 'long-cut' }, label: 'Take01', source, views }], { budgetBytes: 64 * 1024 + firstPartBytes + 1024 });
+        expect(imagesOf(first.blocks)).toHaveLength(1);
+        expect(first.manifest.remaining).toEqual([{ id: 'long-cut', views: [{ ...views[0], cutNumbers: [1], fromPart: 2 }] }]);
+        const second = await inspectItems(first.manifest.remaining!.map(({ views: remainingViews, ...reference }) => ({ reference, label: 'Take01', source, views: remainingViews })));
+        const rest = second.manifest.items[0].views[0].returned as { part: number; frames: number[] }[];
+        expect(rest.map((strip) => [strip.part, strip.frames])).toEqual([[2, [27, 30, 33, 36, 39, 42, 45, 47]]]);
+        expect(second.manifest.remaining).toBeUndefined();
     });
 
     it('frameRange で連続フレームを並べて、または1枚ずつ返し、24フレームを超える範囲は断る', async () => {

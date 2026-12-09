@@ -20,7 +20,7 @@ const inspectTargetSchema = z.array(z.discriminatedUnion('kind', [
 type InspectTarget = z.infer<typeof inspectTargetSchema>[number];
 
 /** inspect_media の見せ方の書式。MCP の入力スキーマを軽くするため、views はこの説明だけで示してツールの中で検証する */
-const viewsNote = 'type: cutFrames{cutNumbers?,position?} motionStrip{cutNumbers?,fps?} frameRange{startFrame,endFrame,step?} frames{frames?|seconds?} crop{crop:{x,y,width,height},frame?|seconds?,background?} image{maxLongSide?,format?} video{scope?,cutNumbers?}';
+const viewsNote = 'type: cutFrames{cutNumbers?,position?} motionStrip{cutNumbers?,fps?,dedupe?,minCellShortSide?} frameRange{startFrame,endFrame,step?} frames{frames?|seconds?} crop{crop:{x,y,width,height},frame?|seconds?,background?} image{maxLongSide?,format?} video{scope?,cutNumbers?}';
 
 /** 検品・評価の記録・採否・取り消し・フレームの切り出し・カットの書き出しのツールを登録する。
  * @param context MCP リクエストの文脈
