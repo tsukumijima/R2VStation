@@ -7,6 +7,7 @@ import type {
     ApprovalItem,
     BlockInline,
     CostEstimate,
+    DesignIntentItem,
     EngineId,
     EngineOption,
     ModelCapability,
@@ -343,6 +344,20 @@ export function toQcCriteriaItem(qcCriteria: SessionDetailView['qcCriteria']): Q
         niceToHaveNegative: current.niceToHaveNegative,
         cutExpectations: current.cutExpectations,
     };
+}
+
+/**
+ * セッションの設計意図の現行版を部品の形にする
+ *
+ * @param designIntent セッションの正本の設計意図 (まだ一度も保存していなければ undefined)
+ * @returns 部品の形 (未保存なら空の本文)
+ */
+export function toDesignIntentItem(designIntent: SessionDetailView['designIntent']): DesignIntentItem {
+    const current = designIntent?.versions.find(version => version.version === designIntent.currentVersion) ?? designIntent?.versions.at(-1);
+    if (current === undefined) {
+        return { version: null, isFrozen: false, updatedAt: null, updatedVia: null, text: '' };
+    }
+    return { version: current.version, isFrozen: current.isFrozen, updatedAt: current.updatedAt, updatedVia: current.updatedVia ?? null, text: current.text };
 }
 
 /**

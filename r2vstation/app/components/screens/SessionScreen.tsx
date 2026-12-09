@@ -6,6 +6,7 @@ import { useLoaderData, useNavigate } from 'react-router';
 
 import { AppModal } from '~/components/AppModal';
 import { AppShell, resolveSessionPaneCollapsed, useWindowWidth } from '~/components/AppShell';
+import { DesignIntentModal } from '~/components/DesignIntentModal';
 import { GenerateBar, findCapability } from '~/components/GenerateBar';
 import { CUT_RATING_LABELS, formatTakeName } from '~/components/GenerateViewModels';
 import { ProjectSwitcherButton } from '~/components/ProjectSwitcherButton';
@@ -19,6 +20,7 @@ import {
     toApprovalItem,
     toCatalogItem,
     toCostEstimate,
+    toDesignIntentItem,
     restoreVersionComposition,
     toEngineOptions,
     toMonthlyBudget,
@@ -372,6 +374,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     const policyOperation = useOperation(editingSessionPath);
     const materialOperation = useOperation(editingSessionPath);
     const qcCriteriaOperation = useOperation(editingSessionPath);
+    const designIntentOperation = useOperation(editingSessionPath);
     const cutExportOperation = useOperation(editingSessionPath);
     const libraryOperation = useOperation('/library');
     const editorHandleRef = useRef<PromptEditorHandle | null>(null);
@@ -394,6 +397,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     const isAutoPolicyOpen = useSignal(false);
     // 結果の流れの上部の帯の直下に、事前検品要件の引き出しを開いているか
     const isQcCriteriaOpen = useSignal(false);
+    const isDesignIntentOpen = useSignal(false);
     const isVersionDiffOpen = useSignal(false);
     const diffTargetVersion = useSignal<number | null>(null);
     const quickMaterialTarget = useSignal<{ takeId: string; filePath: string; initialSec: number } | null>(null);
@@ -1628,6 +1632,44 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
 
     const isCollapsed = resolveSessionPaneCollapsed(isSessionPaneCollapsed.value, windowWidth);
     // const hasLinkedCuts = session.linkedCutIds !== undefined && session.linkedCutIds.length > 0;
+    const designIntent = toDesignIntentItem(session.designIntent);
+    // 設計意図は画像と動画のどちらのセッションでも記録する (参照やレイアウトを選んだ理由は画像の生成にもある)
+    const designIntentButton = (
+        <Tooltip content="このセッションの設計意図 (プロンプトに書かない感情の背景・所作や参照を選んだ理由・あえて省いた要素) を開きます">
+            <Button
+                size="sm"
+                variant={isDesignIntentOpen.value === true ? 'flat' : 'light'}
+                color={isDesignIntentOpen.value === true ? 'primary' : 'default'}
+                className="shrink-0"
+                aria-haspopup="dialog"
+                startContent={<Icon icon="solar:lightbulb-linear" width="16" />}
+                onPress={() => {
+                    isDesignIntentOpen.value = true;
+                }}
+            >
+                設計意図{designIntent.version !== null ? ` v${designIntent.version}` : ''}
+            </Button>
+        </Tooltip>
+    );
+    const designIntentModal = (
+        <DesignIntentModal
+            isOpen={isDesignIntentOpen.value}
+            intent={designIntent}
+            onClose={() => {
+                isDesignIntentOpen.value = false;
+            }}
+            onSave={async (text: string) => {
+                const result = await designIntentOperation.run({ intent: 'saveSessionDesignIntent', text });
+                if (isSucceeded(result) === false) {
+                    return false;
+                }
+                void showSnackbar('success', designIntent.isFrozen === true
+                    ? 'この版で生成したテイクの記録は残したまま、設計意図を新しい版として保存しました。'
+                    : '設計意図を保存しました。AI エージェントも生成と検品の前にこの内容を読みます。');
+                return true;
+            }}
+        />
+    );
     const qcCriteria = toQcCriteriaItem(session.qcCriteria);
     // 事前検品要件はカットを AI が検品する動画のセッションだけで編集する
     const qcCriteriaButton = session.kind === 'video' ? (
@@ -1672,6 +1714,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                     </Tooltip>
                 </>
             )}
+            {designIntentButton}
             {qcCriteriaButton}
             {/* Vコンテは封印しているため、紐づく Vコンテ画面へ戻るボタンを出さない
             hasLinkedCuts === true && (
@@ -2008,6 +2051,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                     <ProjectSwitcherButton projectId={project.id} projectName={project.name} compact />
                     <h1 className="truncate text-xs font-bold leading-snug text-app-light">{session.name}</h1>
                 </div>
+                {designIntentButton}
                 {qcCriteriaButton}
                 {/* Vコンテは封印しているため、Vコンテ画面へ移るボタンを出さない
                 <Button
@@ -2104,6 +2148,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                 {...shellLayout}
             />
             {modals}
+            {designIntentModal}
             {recoveryTarget.value !== null && (
                 <AppModal isOpen onOpenChange={isOpen => { if (isOpen === false) recoveryTarget.value = null; }} size="md">
                     <ModalContent>

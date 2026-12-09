@@ -419,6 +419,18 @@ export interface QcCriteriaItem {
 /** 事前検品要件のうち画面で編集して保存する項目 */
 export type QcCriteriaInput = Omit<QcCriteriaItem, 'version' | 'isFrozen' | 'updatedAt'>;
 
+/** セッションの設計意図の現行版 (プロンプトに書かない感情の背景・所作や参照を選んだ理由・あえて省いた要素) */
+export interface DesignIntentItem {
+    /** 版番号 (まだ一度も保存していなければ null) */
+    version: number | null;
+    /** 生成に使って凍結した版か (凍結した版を編集すると、サーバーが新しい版として保存する) */
+    isFrozen: boolean;
+    updatedAt: string | null;
+    /** 最後に書き込んだのが画面 (人間) か MCP (AI エージェント) か */
+    updatedVia: 'ui' | 'mcp' | null;
+    text: string;
+}
+
 /** 下書きの本生成で選べる解像度と、その見積もり */
 export interface FinalizeOption {
     resolution: string;

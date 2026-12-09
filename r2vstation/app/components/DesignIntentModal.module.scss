@@ -1,0 +1,94 @@
+// 設計意図ダイアログ内のレイアウト
+.design-intent {
+    &__header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 8px;
+        min-width: 0;
+        padding-right: 36px;
+    }
+
+    &__body {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding-top: 4px;
+        padding-bottom: 8px;
+    }
+
+    &__title {
+        font-size: 16px;
+        font-weight: 700;
+    }
+
+    &__version {
+        padding: 0 6px;
+        border-radius: 4px;
+        background: rgb(var(--color-primary) / 0.16);
+        color: rgb(var(--color-primary-light));
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        font-weight: 700;
+    }
+
+    &__frozen {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 0 6px;
+        border-radius: 4px;
+        background: rgb(var(--color-warning) / 0.16);
+        color: rgb(var(--color-warning-light));
+        font-size: 12px;
+        font-weight: 700;
+        outline: none;
+        cursor: help;
+
+        &:focus-visible {
+            box-shadow: 0 0 0 2px rgb(var(--color-primary));
+        }
+    }
+
+    &__updated {
+        color: rgb(var(--text-placeholder));
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    &__lead {
+        color: rgb(var(--text-light));
+        font-size: 12.5px;
+        line-height: 1.6;
+    }
+
+    // 意図は数行から十数行の文章になるので、空でも書き始めやすい高さを確保し、内容に合わせて伸ばす
+    &__input {
+        width: 100%;
+        min-width: 0;
+        min-height: 240px;
+        padding: 8px 10px;
+        border: 1px solid rgb(var(--text-placeholder) / 0.3);
+        border-radius: 6px;
+        background: rgb(0 0 0 / 0.16);
+        color: rgb(var(--text-normal));
+        font-size: 13.5px;
+        line-height: 1.6;
+
+        &::placeholder {
+            color: rgb(var(--text-placeholder));
+        }
+
+        &:focus {
+            border-color: rgb(var(--color-primary));
+            outline: 1px solid rgb(var(--color-primary));
+        }
+
+        // スマホで入力欄を押したときに画面が拡大されないよう、16px 以上にする
+        @media (max-width: 640px) {
+            min-height: 200px;
+            font-size: 16px;
+            line-height: 1.5;
+        }
+    }
+}
