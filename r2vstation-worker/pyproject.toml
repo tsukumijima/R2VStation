@@ -19,7 +19,7 @@ dependencies = [
     "imageio-ffmpeg>=0.6.0",
     "iopath==0.1.10",
     "kornia==0.8.1",
-    "matanyone2 @ git+https://github.com/tsukumijima/MatAnyone2.git@78235bf65ff02f2ba5201cb6bdaab7eafaf48177",
+    "matanyone2 @ git+https://github.com/tsukumijima/MatAnyone2.git@48863094f2108d1fb0c6425cda8ec5df32177dfd",
     "numpy==2.2.6",
     "opencv-python>=4.11",
     "pillow>=11.0",

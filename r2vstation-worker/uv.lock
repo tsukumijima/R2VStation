@@ -561,7 +561,7 @@ wheels = [
 [[package]]
 name = "matanyone2"
 version = "1.0.0"
-source = { git = "https://github.com/tsukumijima/MatAnyone2.git?rev=78235bf65ff02f2ba5201cb6bdaab7eafaf48177#78235bf65ff02f2ba5201cb6bdaab7eafaf48177" }
+source = { git = "https://github.com/tsukumijima/MatAnyone2.git?rev=48863094f2108d1fb0c6425cda8ec5df32177dfd#48863094f2108d1fb0c6425cda8ec5df32177dfd" }
 dependencies = [
     { name = "av" },
     { name = "huggingface-hub" },
@@ -1118,7 +1118,7 @@ requires-dist = [
     { name = "imageio-ffmpeg", specifier = ">=0.6.0" },
     { name = "iopath", specifier = "==0.1.10" },
     { name = "kornia", specifier = "==0.8.1" },
-    { name = "matanyone2", git = "https://github.com/tsukumijima/MatAnyone2.git?rev=78235bf65ff02f2ba5201cb6bdaab7eafaf48177" },
+    { name = "matanyone2", git = "https://github.com/tsukumijima/MatAnyone2.git?rev=48863094f2108d1fb0c6425cda8ec5df32177dfd" },
     { name = "numpy", specifier = "==2.2.6" },
     { name = "opencv-python", specifier = ">=4.11" },
     { name = "pillow", specifier = ">=11.0" },
