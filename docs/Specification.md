@@ -41,7 +41,7 @@ GPU Worker は保存前の入力欄の URL で疎通を確認でき、応答時�
 |---|---|
 | `projectsRoot` | 作品フォルダの置き場 (既定 `~/Documents/R2VStation Projects`) |
 | `modelark.apiKey` / `modelark.baseUrl` | ModelArk の API キーと接続先 |
-| `kling.apiKey` / `kling.baseUrl` | Kling の API キーと接続先 |
+| `alibaba.apiKey` / `alibaba.baseUrl` | Alibaba Cloud Model Studio の API キーとワークスペース専用の接続先 (既定は空欄) |
 | `fal.apiKey` / `fal.baseUrl` | fal.ai の API キーとキュー API の接続先 |
 | `wavespeed.apiKey` / `wavespeed.baseUrl` | WaveSpeedAI の API キーと接続先 |
 | `higgsfield.apiKey` / `higgsfield.baseUrl` | Higgsfield の API キーと接続先 |
@@ -196,7 +196,7 @@ R2VStation Projects/
 - 参照を探す一覧は、共有キャラクター・`02_Reference/`・`03_Previs/Exports/`・`04_Media/` を名前・パス・説明文で検索する。タイル画像と生成テイクの不採用は既定で外し、動画と音声の尺は素材が多いと取得が重いので必要なときだけ取得する
 - プロンプトの中の参照は、参照に結び付いたチップとして持つ。表示上の番号 (`Image 1` など) は参照欄の並び順から毎回計算するので、並べ替えると本文の番号が付き直る
 - 定型文ブロックは、プロンプトの中でブロックとして表示し、元と連動する。段落ごとに「このプロンプトだけ書き換える」ことができ、書き換えた段落だけがそのプロンプト固有になる (色と印で見分けられ、元の定型文を直しても上書きされない。元の段落とは位置で対応させる)。ブロック全体を自由に直したいときはインライン化して普通の文に戻す。版には、そのとき使った定型文の写しを残す
-- ModelArk・Kling・fal.ai・WaveSpeedAI・Higgsfield への参照画像は、各アダプターが適用する解像度・容量の上限を超えるときだけ投入用に縮小する。元ファイルはそのまま保持する
+- ModelArk・Alibaba Cloud・fal.ai・WaveSpeedAI・Higgsfield への参照画像は、各アダプターが適用する解像度・容量の上限を超えるときだけ投入用に縮小する。元ファイルはそのまま保持する
 - 参照動画は素材ごとに音声を渡すか指定できる。映像のみを渡す場合は、投入用の動画から音声を除く
 - 参照の件数・尺・形式の制約はモデルごとの能力表と提供元の変換処理で決まる
 
@@ -226,17 +226,25 @@ R2VStation Projects/
 | エンジン | モデル | 課金 |
 |---|---|---|
 | ModelArk | Seedance 2.6 / 2.6 Flash / 2.5 / 2.5 Flash / 2.0 | あり (Seedance 2.5 は Draft に対応) |
-| Kling | Kling 4.5 Preview | あり (マルチ画像1〜9枚・必ず音声つき・Draft に対応) |
-| fal.ai | MiniMax H3 / H3 Max / H3 Max Turbo | あり (必ず音声つき) |
-| WaveSpeedAI | MAGI-2 | あり |
-| Higgsfield | MAGI-2 | あり |
+| Alibaba Cloud | HappyWan / HappyWan Prime | あり (音声の有無を選択可・Prime は 4K にも対応) |
+| fal.ai | MiniMax H3 / H3 Max / H3 Max Turbo / Kling 4.5 Preview | あり (必ず音声つき・Kling は Draft に対応) |
+| WaveSpeedAI | MAGI-2.5 / MAGI-2 / Kling 4.5 Preview | あり (MAGI 系は順に $0.10/秒・$0.08/秒) |
+| Higgsfield | MAGI-2.5 / MAGI-2 | あり (ともに定価 $0.08/秒。MAGI-2.5 の見積もりにはキャンペーン割引やアカウント別の割引を含めない) |
 
-尺の範囲はモデルの能力表に従う (Seedance 2.6 系は4〜30秒、Kling 4.5 Preview は3〜45秒、それ以外は最大15秒)。  
+MAGI-2.5 は 1080p 固定で、画像50枚・動画10本・音声10本の計70件まで参照できる (動画と音声はそれぞれ合計30秒まで)。
+
+MAGI 系では WaveSpeedAI はプロンプトが必須で、参照を省略できる。Higgsfield は参照が1件以上必要で、プロンプトを省略できる。
+
+Google の画像モデルは Nano Banana 3 / 2.1 / 2 Lite の3種類で、Nano Banana 3 は最大14枚の参照画像と 1K・2K・4K・8K 出力に対応する。
+
+Nano Banana 3 の透過画像は PNG 、不透明画像は JPEG で保存する。
+
+尺の範囲はモデルの能力表に従う (ModelArk の Seedance 2.5 系・2.6 系と MAGI 系は4〜30秒、Kling 4.5 Preview は3〜45秒、HappyWan 系は2〜45秒、それ以外は最大15秒)。
+
 エンジンの選択肢は、サーバーが返す能力表 (モデルごとの解像度・縦横比・尺・音声・参照の上限・課金の有無) から作る。  
 動画のモデルはすべて参照から作る R2V (Reference to Video) なので、生成バーはエンジンとモデルの2つだけを選ぶ。
 
-動画のエンジンは上の表の順 (ModelArk・Kling・fal.ai・WaveSpeedAI・Higgsfield) に並べ、画像のエンジンは OpenAI・Google の順に並べる。  
-設定画面と自律生成ポリシーも同じ順にする。
+生成画面・設定画面・自律生成ポリシーでは、動画は ModelArk・Alibaba Cloud・fal.ai・WaveSpeedAI・Higgsfield の順、画像は OpenAI・Google の順に並べる。
 
 モデルの能力・参照の検証と課金・見積もり・リクエストの組み立ては、提供元の `ModelDefinition` とアダプターにまとめる。  
 モデルは提供元の定義に追加し、提供元の追加時は [提供元の一覧](../r2vstation/app/.server/engines/providers/index.ts) に登録する。
@@ -247,7 +255,7 @@ R2VStation Projects/
 - 月の上限の判定には、実績に加えて承認済みで未完了の分も含める
 - MCP では承認待ちに予約できる。承認時に見積もり直し、金額が変わった場合は新しい額で確認する。セッションに人が設定した自律生成ポリシーが有効なら、許可した提供元・本数・円額の枠と月の予算の範囲で、MCP から直接待ち行列へ追加できる
 - 状態確認の一時的な失敗 (通信・5xx・429) は再試行し、再試行しても直らない恒久的な失敗は理由を残して止める。投入できたか不明なときは、自動で再投入せず確認を促す
-- Draft に対応するモデル (Seedance 2.5・Kling 4.5 Preview) は 480p で下書きを作り、選別で残した下書きを 1080p で本生成する (保持期限は Seedance 2.5 が7日、Kling 4.5 Preview が14日)
+- Draft に対応するモデルは 480p で下書きを作り、選別で残した下書きを別料金で本生成する。Seedance 2.5 は 1080p または 4K 、fal.ai の Kling 4.5 Preview は 1080p に対応する。Kling の下書きは提供元が返す期限まで、期限が省略された場合は完了から14日間使える
 - 生成中のテイクには進み具合のバーを出す。エンジンから進み具合が返る場合はその値を優先し、返らない場合は同じエンジン・モデル・解像度・尺で過去に完了したテイクの所要時間 (投入から完了まで) の中央値を目安に、経過時間から割合を出す。エンジン側で順番待ちのとき (fal は何番目かも) と、目安を過ぎたときと、目安がないときは、割合を出さずに動き続けるバーにする
 
 ### 同時起動と生成結果の復旧
@@ -257,20 +265,58 @@ R2VStation Projects/
 - 予約・生成リクエストと承認にはそれぞれ再送を識別する ID があり、同じ ID の再送で新たな生成を増やさない
 - 受付を記録し、画像 API では取得した画像や生レスポンスを保存して回収に使う。ファイル取り込みは一時ファイルと `pendingImport` の記録を使い、リーダー就任時に途中の取り込みと保存済みジョブの追跡を復旧する。提供元の受付が確認できない場合は提供元の履歴で照合し、保存済みまたは確認したジョブ ID から結果の取得を再開する
 
+### ModelArk の Seedance 2.5 と Seedance 2.5 Flash
+
+[公式ガイド](https://docs.byteplus.com/en/docs/modelark/seedance-2-6)に従い、どちらも4〜30秒の動画を生成できる。  
+参照動画と参照音声は1件2〜30秒で、動画と音声をそれぞれ合計30秒まで指定できる。音声だけの参照にも対応する。
+
+| モデル | 画像 | 動画 | 音声 | 合計 | Draft |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Seedance 2.5 | 30枚 | 10本 | 10件 | 50件 | 対応 |
+| Seedance 2.5 Flash | 10枚 | 5本 | 5件 | 20件 | 非対応 |
+
+[ModelArk の料金表](https://docs.byteplus.com/en/docs/modelark/model-pricing)に基づき、見積もりと実績額に次の単価を使う。  
+下書きには 480p の単価を適用し、本生成でも元の下書きの動画参照の有無を引き継ぐ。
+
+| モデル | 出力解像度 | 動画参照なし (USD / 100万トークン) | 動画参照あり (USD / 100万トークン) |
+| --- | --- | ---: | ---: |
+| Seedance 2.5 | 480p・720p | 10.70 | 6.40 |
+| Seedance 2.5 | 1080p | 11.70 | 7.00 |
+| Seedance 2.5 | 4K | 4.70 | 2.90 |
+| Seedance 2.5 Flash | 480p・720p | 7.00 | 4.30 |
+
+Seedance 2.5 の下書きタスク ID は、2026年10月28日 10:00 (UTC+8) 以降に作成したものは14日間、それより前は7日間有効。  
+ModelArk の `created_at` から期限を計算して保存し、期限の記録がない場合は投入時刻から計算する。
+
+本生成の解像度はテイクのメニューで選ぶ。既定は 1080p 。  
+MCP の `estimate_generation`・`reserve_generation`・`submit_generation` では `draftTakeID` と一緒に `finalResolution` を指定できる。
+
 ### ModelArk への参照の渡し方
 
 参照画像と参照音声は base64 で送る。  
 参照動画は公開 URL が必要なので、`127.0.0.1` だけで待ち受けて、推測できないトークン付きのパスでその投入の参照だけを返す配信用のサーバーを立て、投入の間だけ Cloudflared の quick tunnel で公開する。
 
-### Kling への投入
+### Kling 4.5 Preview のマルチ画像参照
 
-Kling 4.5 Preview は、1〜9枚の参照画像によるマルチ画像リファレンス生成 (R2V) と、480p の下書きからの 1080p 本生成に対応する。  
-参照画像は data URI の接頭辞を含まない生の Base64 で送るため、quick tunnel は使わない。  
-プロンプト本文の参照チップは送信時に `@image_1` からの連番へ展開する。  
-完了後は API の請求情報 (`billing`) に USD の請求額があれば実績額を更新し、省略時は出力秒数からドル相当額を換算する。
+プロンプトと1〜9枚の画像を指定し、音声付きの動画を3〜45秒で生成する。  
+画像の参照表記は並び順に `@Image1` から始まる。  
+縦横比は自動 (`auto`)・16:9・9:16・1:1・4:3・3:4・21:9 から選べる。  
+冒頭に参照画像をまとめたフレームが入る場合、その時間も指定した尺に含まれる。
 
-- 480p の下書きが完了すると、タスク ID とは別に出力動画の ID (`outputs[0].id`) をジョブ記録へ保存し、成功から14日以内の 1080p 本生成時に `draft_id` として引き継ぐ
-- 投入リクエストでの通信断・408・5xx は課金済みの可能性があるため自動再送せず、履歴の確認を促す
+- [fal.ai](https://fal.ai/models/kling/v4.5-preview/reference-to-video) は `image_urls` に画像を渡す。480p の下書きは $0.066/秒、1080p は $0.246/秒
+  - 下書きの結果に含まれる `draft_id` と `draft_expires_at` (Unix ミリ秒) を保存する。[本生成](https://fal.ai/models/kling/v4.5-preview/draft-to-video) は期限内に同じアカウントで `draft_id` だけを送る。下書きとは別に 1080p の料金がかかる
+- [WaveSpeedAI](https://wavespeed.ai/docs/docs-api/kwaivgi/kling-v4.5-preview/reference-to-video) は `reference_images` にアップロード済みの画像 URL を渡す。480p は $0.0627/秒、1080p は $0.2337/秒。どちらも通常生成で、480p の結果から 1080p へ変換する機能はない
+
+### Alibaba Cloud への投入
+
+HappyWan と HappyWan Prime は [Model Studio の非同期 API](https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference) へ投入する。
+
+- 設定画面の Base URL にワークスペース専用の URL (東京の例は `https://<WorkspaceId>.ap-northeast-1.maas.aliyuncs.com`) を指定する
+- プロンプトは必須で、参照なしなら `auto` 、参照ありなら `reference` で投入する。参照は種類ごとに `@Image1`・`@Video1`・`@Audio1` から番号を振る
+- 投入後は `output.task_id` で状態を確認し、成功時に `output.video_url` から動画を取得する
+- 画像は50枚、動画と音声はそれぞれ10本・合計45秒まで。画像と音声は data URI で渡し、動画だけを quick tunnel で一時公開する
+- [東京などの Global リージョンの料金](https://www.alibabacloud.com/help/en/model-studio/model-pricing) で見積もる。シンガポールなどでは単価が異なる。生成動画と参照動画は出力解像度に応じて秒単位で課金され、Prime では入出力の単価が異なる。参照画像・参照音声と音声出力の有無は料金に影響しない
+- 東京・フランクフルト・香港では、完了時に `usage.input_video_duration` と `usage.output_video_duration` が揃えば実際の秒数で料金を再計算する。それ以外は見積もり額を予算に計上する
 
 ### 自動操作の Chrome
 
