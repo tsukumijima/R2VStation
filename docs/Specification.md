@@ -196,7 +196,10 @@ R2VStation Projects/
 - 参照を探す一覧は、共有キャラクター・`02_Reference/`・`03_Previs/Exports/`・`04_Media/` を名前・パス・説明文で検索する。タイル画像と生成テイクの不採用は既定で外し、動画と音声の尺は素材が多いと取得が重いので必要なときだけ取得する
 - プロンプトの中の参照は、参照に結び付いたチップとして持つ。表示上の番号 (`Image 1` など) は参照欄の並び順から毎回計算するので、並べ替えると本文の番号が付き直る
 - 定型文ブロックは、プロンプトの中でブロックとして表示し、元と連動する。段落ごとに「このプロンプトだけ書き換える」ことができ、書き換えた段落だけがそのプロンプト固有になる (色と印で見分けられ、元の定型文を直しても上書きされない。元の段落とは位置で対応させる)。ブロック全体を自由に直したいときはインライン化して普通の文に戻す。版には、そのとき使った定型文の写しを残す
-- ModelArk・Alibaba Cloud・fal.ai・WaveSpeedAI・Higgsfield への参照画像は、各アダプターが適用する解像度・容量の上限を超えるときだけ投入用に縮小する。元ファイルはそのまま保持する
+- 動画・画像生成の参照画像は、元ファイルを保持したまま送信用のキャッシュで余白を切り取り、解像度・容量の上限を超える場合だけ縮小する
+  - 上下または左右の両端から各辺の長さの4%以上が同じ単色か透明で、被写体の周囲に6px残しても面積が15%以上減る場合に切り取る。切り抜き後に送信先の短辺や縦横比の条件を外れる場合は元の構図を使う
+  - 生成バーの「余白カット」は既定でオン。額縁や余白を残す場合はオフにする。既存の下書きで `engine.shouldTrimReferenceMargins` が未指定の場合もオンとして扱う
+  - MCP では `save_prompt_draft` の `engine.shouldTrimReferenceMargins` に `false` を指定して保存できる。`estimate_generation`・`reserve_generation`・`submit_generation` の直下で同じ項目を指定すると、その呼び出しだけ下書きの設定を上書きする。`draftTakeID` を指定した本生成では参照画像を再送しないため変更できない
 - 参照動画は素材ごとに音声を渡すか指定できる。映像のみを渡す場合は、投入用の動画から音声を除く
 - 参照の件数・尺・形式の制約はモデルごとの能力表と提供元の変換処理で決まる
 
@@ -227,9 +230,9 @@ R2VStation Projects/
 |---|---|---|
 | ModelArk | Seedance 2.6 / 2.6 Flash / 2.5 / 2.5 Flash / 2.0 | あり (Seedance 2.5 は Draft に対応) |
 | Alibaba Cloud | HappyWan / HappyWan Prime | あり (音声の有無を選択可・Prime は 4K にも対応) |
-| fal.ai | MiniMax H3 / H3 Max / H3 Max Turbo / Kling 4.5 Preview | あり (必ず音声つき・Kling は Draft に対応) |
-| WaveSpeedAI | MAGI-2.5 / MAGI-2 / Kling 4.5 Preview | あり (MAGI 系は順に $0.10/秒・$0.08/秒) |
-| Higgsfield | MAGI-2.5 / MAGI-2 | あり (ともに定価 $0.08/秒。MAGI-2.5 の見積もりにはキャンペーン割引やアカウント別の割引を含めない) |
+| fal.ai | MiniMax H3 / H3 Max / H3 Max Turbo / Kling 4.5 Preview / HappyWan / HappyWan Prime | あり (H3 系と Kling は必ず音声つき・Kling は Draft に対応) |
+| WaveSpeedAI | MAGI-2.5 / MAGI-2 / Kling 4.5 Preview / HappyWan / HappyWan Prime | あり (MAGI 系は順に $0.10/秒・$0.08/秒) |
+| Higgsfield | MAGI-2.5 / MAGI-2 / Kling 4.5 Preview / HappyWan / HappyWan Prime | あり (Kling は Draft に対応。MAGI 系は割引を含めず定価 $0.08/秒) |
 
 MAGI-2.5 は 1080p 固定で、画像50枚・動画10本・音声10本の計70件まで参照できる (動画と音声はそれぞれ合計30秒まで)。
 
@@ -250,12 +253,15 @@ Nano Banana 3 の透過画像は PNG 、不透明画像は JPEG で保存する�
 モデルは提供元の定義に追加し、提供元の追加時は [提供元の一覧](../r2vstation/app/.server/engines/providers/index.ts) に登録する。
 
 - 生成ボタンの隣にドル建てと日本円換算の見積もりを出す。円相場は公開の為替 API から取得してキャッシュする
-- 提供元・モデルごとに割引期間を定義し、見積もりには見積もり時点、使用量から求める実績額には投入時点の割引を自動適用し、期間終了後は定価に戻す
+- 提供元とモデルは通常価格とは別に、`specialPrices` 配列で期間ごとの特別価格と見積もりの注記 (`note`) を定義できる。見積もりには見積もり時刻、使用量から求める実績額には投入時刻を使う
+  - `startsAt` 以上、`endsAt` 未満を対象とする。日時はタイムゾーン付き ISO 8601 で指定し、省略した境界には制限を設けない。モデル、提供元の順に配列を調べ、期間と解像度が合う最初の1件を適用する。該当しない場合は通常価格に戻る
+  - `kind: 'multiplier'` は通常価格に `multiplier` を掛ける。`kind: 'perSecond'` は解像度別の秒単価 `rates` に出力秒数を掛ける
+  - `kind: 'perSecondWithInputVideo'` は出力秒数と参照動画の合計秒数に、それぞれ解像度別の `outputRates` と `inputVideoRates` を掛けて合算する。`inputVideoRates` を省略すると出力と同じ単価を使う
 - 課金のある投入は2段階で押す。1回目で「約 ¥X で生成」に変わり、もう一度押すと投入する
 - 月の上限の判定には、実績に加えて承認済みで未完了の分も含める
 - MCP では承認待ちに予約できる。承認時に見積もり直し、金額が変わった場合は新しい額で確認する。セッションに人が設定した自律生成ポリシーが有効なら、許可した提供元・本数・円額の枠と月の予算の範囲で、MCP から直接待ち行列へ追加できる
 - 状態確認の一時的な失敗 (通信・5xx・429) は再試行し、再試行しても直らない恒久的な失敗は理由を残して止める。投入できたか不明なときは、自動で再投入せず確認を促す
-- Draft に対応するモデルは 480p で下書きを作り、選別で残した下書きを別料金で本生成する。Seedance 2.5 は 1080p または 4K 、fal.ai の Kling 4.5 Preview は 1080p に対応する。Kling の下書きは提供元が返す期限まで、期限が省略された場合は完了から14日間使える
+- Draft に対応するモデルは 480p で下書きを作り、選別で残した下書きを別料金で本生成する。Seedance 2.5 は 1080p または 4K 、fal.ai と Higgsfield の Kling 4.5 Preview は 1080p に対応する。fal.ai の下書きは提供元が返す期限まで、期限が省略された場合は完了から14日間使える
 - 生成中のテイクには進み具合のバーを出す。エンジンから進み具合が返る場合はその値を優先し、返らない場合は同じエンジン・モデル・解像度・尺で過去に完了したテイクの所要時間 (投入から完了まで) の中央値を目安に、経過時間から割合を出す。エンジン側で順番待ちのとき (fal は何番目かも) と、目安を過ぎたときと、目安がないときは、割合を出さずに動き続けるバーにする
 
 ### 同時起動と生成結果の復旧
@@ -300,12 +306,26 @@ MCP の `estimate_generation`・`reserve_generation`・`submit_generation` で�
 
 プロンプトと1〜9枚の画像を指定し、音声付きの動画を3〜45秒で生成する。  
 画像の参照表記は並び順に `@Image1` から始まる。  
-縦横比は自動 (`auto`)・16:9・9:16・1:1・4:3・3:4・21:9 から選べる。  
+縦横比は 16:9・9:16・1:1・4:3・3:4・21:9 から選べる。fal.ai と WaveSpeedAI では自動 (`auto`) も指定できる。  
 冒頭に参照画像をまとめたフレームが入る場合、その時間も指定した尺に含まれる。
 
 - [fal.ai](https://fal.ai/models/kling/v4.5-preview/reference-to-video) は `image_urls` に画像を渡す。480p の下書きは $0.066/秒、1080p は $0.246/秒
   - 下書きの結果に含まれる `draft_id` と `draft_expires_at` (Unix ミリ秒) を保存する。[本生成](https://fal.ai/models/kling/v4.5-preview/draft-to-video) は期限内に同じアカウントで `draft_id` だけを送る。下書きとは別に 1080p の料金がかかる
 - [WaveSpeedAI](https://wavespeed.ai/docs/docs-api/kwaivgi/kling-v4.5-preview/reference-to-video) は `reference_images` にアップロード済みの画像 URL を渡す。480p は $0.0627/秒、1080p は $0.2337/秒。どちらも通常生成で、480p の結果から 1080p へ変換する機能はない
+
+- [Higgsfield](https://docs.higgsfield.ai/docs/models/kling-4-5-preview/image-to-video) は余白設定を適用した画像を黒地に同じ面積で配置し、指定した縦横比の1枚を `image_url` に渡す。位置は画像に描かず、送信文の `Panel Map` と本文に記す。480p は $0.049/秒、1080p は $0.197/秒
+  - 見積もりでは `Panel Map` と本文中の位置表記を含めて 52,000 文字以内かを確認する。テイクの `sentPrompt` にはバージョン比較に使う展開済みの本文を保存する
+  - [本生成](https://docs.higgsfield.ai/docs/models/kling-4-5-preview/finalize-draft) は同じアカウントで期限内の下書きの `request_id` を `draft_id` として送る。完了レスポンスの `expires_at` を `draftExpiresAt` (Unix ミリ秒) に保存し、期限を過ぎた下書きは見積もりで拒否する。期限が返らない場合は[既定の保持期間](https://docs.higgsfield.ai/docs/enterprise/data-retention)に従い、完了を確認してから7日間とする
+  - 初回投入で HTTP 404 が返った場合は失敗を確定し、予算を解放する。受付不明後の再照合での拒否は初回の未受付を証明できないため、送信記録と予算を保持する
+
+### HappyWan と HappyWan Prime の参照生成
+
+fal.ai・WaveSpeedAI・Higgsfield ではプロンプトと1件以上の参照が必要。画像50枚・動画10本・音声10本まで、動画と音声はそれぞれ合計45秒まで指定できる。  
+出力は2〜45秒、480p・720p・1080p に対応し、Prime は 4K SDR も選べる。生成動画と参照動画の秒数で見積もる。
+
+- [fal.ai](https://fal.ai/models/alibaba/happy-wan/reference-to-video/api) と [Prime](https://fal.ai/models/alibaba/happy-wan/prime/reference-to-video/api) は2027年1月14日 00:00 UTC 未満の見積もりに50%引きを適用する
+- [WaveSpeedAI](https://wavespeed.ai/docs/docs-api/alibaba/happywan/reference-to-video) と [Prime](https://wavespeed.ai/docs/docs-api/alibaba/happywan-prime/reference-to-video) は参照動画の合計秒数を整数秒に切り上げ、出力と参照の合計金額に5%引きを適用する
+- [Higgsfield](https://docs.higgsfield.ai/docs/models/happy-wan/reference-to-video) の通常モデルは入出力が同単価。[Prime](https://docs.higgsfield.ai/docs/models/happy-wan-prime/reference-to-video) の 4K SDR は出力 $0.459/秒、入力 $0.279/秒
 
 ### Alibaba Cloud への投入
 

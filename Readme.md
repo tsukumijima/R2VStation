@@ -33,9 +33,12 @@
 |---|---|---|
 | ModelArk (BytePlus) | Seedance 2.6 / Seedance 2.6 Flash / Seedance 2.5 / Seedance 2.5 Flash / Seedance 2.0 | 画像・動画・音声 |
 | Alibaba Cloud (Model Studio) | HappyWan / HappyWan Prime | 画像・動画・音声 |
-| fal.ai | H3 / H3 Max / H3 Max Turbo (MiniMax) / Kling 4.5 Preview | 画像・動画・音声 (Kling は画像最大9枚) |
-| WaveSpeedAI | MAGI-2.5 / MAGI-2 (Sand AI) / Kling 4.5 Preview | 画像・動画・音声 (Kling は画像最大9枚) |
-| Higgsfield | MAGI-2.5 / MAGI-2 (Sand AI) | 画像・動画・音声 |
+| fal.ai | H3 / H3 Max / H3 Max Turbo (MiniMax) / Kling 4.5 Preview / HappyWan / HappyWan Prime | 画像・動画・音声 (Kling は画像最大9枚) |
+| WaveSpeedAI | MAGI-2.5 / MAGI-2 (Sand AI) / Kling 4.5 Preview / HappyWan / HappyWan Prime | 画像・動画・音声 (Kling は画像最大9枚) |
+| Higgsfield | MAGI-2.5 / MAGI-2 (Sand AI) / Kling 4.5 Preview / HappyWan / HappyWan Prime | 画像・動画・音声 (Kling は画像最大9枚) |
+
+fal.ai と Higgsfield の Kling 4.5 Preview では、480p の下書きを確認してから、気に入ったテイクだけを別料金で 1080p に本生成できます。  
+Higgsfield では参照画像を指定の縦横比で1枚にまとめて先頭フレームに使うため、動画の冒頭に参照画像が映る場合があります。
 
 ### 画像生成
 
