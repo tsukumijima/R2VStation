@@ -12,6 +12,7 @@ import { Operations } from '~/.server/operations';
 import { FileSync } from '~/.server/sync';
 import { toTakeItem } from '~/components/screens/viewModels';
 import { TakeCutsSection } from '~/components/TakeCuts';
+import { formatReviewModelName } from '~/utils/activeCutReviews';
 
 import { createTempDirectory } from '../helpers/temp';
 
@@ -233,6 +234,31 @@ describe('事前検品ルーブリック', () => {
     });
 });
 
+describe('検品モデルの表示名', () => {
+    it.each([
+        ['claude-opus-5.5', 'Claude', 'Claude Opus 5.5'],
+        ['claude-sonnet-5.5', 'Claude', 'Claude Sonnet 5.5'],
+        ['gpt-6.2-sol', 'GPT', 'GPT-6.2 Sol'],
+        ['gpt-6.3-astra', 'GPT', 'GPT-6.3 Astra'],
+        ['gpt-5-mini', 'GPT', 'GPT-5 Mini'],
+        ['gpt-4o-mini', 'GPT', 'GPT-4o Mini'],
+        ['gemini-4-neon', 'Gemini', 'Gemini 4 Neon'],
+        ['gemini-4-carbon', 'Gemini', 'Gemini 4 Carbon'],
+        ['deepseek-r2', 'DeepSeek', 'DeepSeek R2'],
+        ['deepseek-v3.2', 'DeepSeek', 'DeepSeek V3.2'],
+        ['deepseek-test', 'DeepSeek', 'DeepSeek Test'],
+        ['openai-gpt-4o', 'OpenAI', 'OpenAI GPT-4o'],
+        ['minimax-tts', 'MiniMax', 'MiniMax TTS'],
+        ['qwen-vl', 'Qwen', 'Qwen VL'],
+        ['glm-asr', 'Other', 'GLM ASR'],
+        ['example-llm-r2v', 'Other', 'Example LLM R2V'],
+        ['GPT-4o Mini', 'GPT', 'GPT-4o Mini'],
+        ['custom/model-2:beta', 'Other', 'custom/model-2:beta'],
+    ])('%s を %s の表記に合わせる', (model, brand, expected) => {
+        expect(formatReviewModelName(model, brand)).toBe(expected);
+    });
+});
+
 describe('AI の合議レビューの記録', () => {
     it.each([
         { description: '違反を省略', correction: {} },
@@ -298,11 +324,21 @@ describe('AI の合議レビューの記録', () => {
             { brand: 'Claude', model: 'claude-opus-5.5', rating: 4 },
             { brand: 'DeepSeek', model: 'deepseek-test', rating: 2 },
         ]);
+        // 採点を変えずに、講評だけを残したモデルも含めて表示を確認する
+        const cut = card.cuts![0];
+        const agentReviews = [
+            ...cut.agentReviews,
+            { ...cut.agentReviews[0], brand: 'GPT', model: 'gpt-6.2-sol', rating: null, memo: 'Good lighting' },
+            { ...cut.agentReviews[0], brand: 'Gemini', model: 'gemini-4-neon', rating: null, memo: 'Natural pose' },
+        ];
         const markup = renderToStaticMarkup(createElement(TakeCutsSection, {
-            take: card, cuts: card.cuts!, activeCutId: 'cut-1', isExpanded: true,
+            take: card, cuts: [{ ...cut, agentReviews }], activeCutId: 'cut-1', isExpanded: true,
             onSelectCut: () => {}, onRateCut: () => {}, onCutMemoChange: async () => true, onExportCuts: async () => {},
         }));
-        expect(markup.replace(/<[^>]+>/g, '')).toContain('DeepSeekdeepseek-testCamera shake');
+        expect(markup).toContain('data-brand="Claude">Claude Opus 5.5</span>Strong layout');
+        expect(markup).toContain('data-brand="DeepSeek">DeepSeek Test</span>Camera shake');
+        expect(markup).toContain('data-brand="GPT">GPT-6.2 Sol</span>Good lighting');
+        expect(markup).toContain('data-brand="Gemini">Gemini 4 Neon</span>Natural pose');
         expect(take.cuts![0]).toMatchObject({ agentRating: 2, hasAgentSplit: true });
         // 致命的な要件違反があるカットは、審美の採点が高くても星2を上限にする
         expect(take.cuts![1]).toMatchObject({ agentRating: 2, hasAgentSplit: false });

@@ -4,6 +4,7 @@ import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
 import { CUT_RATING_LABELS, formatTakeName } from '~/components/GenerateViewModels';
+import { formatReviewModelName } from '~/utils/activeCutReviews';
 
 import styles from './TakeCuts.module.scss';
 
@@ -102,12 +103,11 @@ export function toVideoSegments(cuts: readonly TakeCutItem[]): VideoSegment[] {
     }));
 }
 
-/** 検品モデルのブランドと、同じブランド内のバージョンを区別できるスラグを表示する */
+/** 検品モデルの表示名をブランドごとに色分けする */
 function ReviewModel({ review }: { review: AgentCutReview }) {
     return (
-        <span className={styles['review-model']}>
-            <span className={styles['review-model__brand']} data-brand={review.brand}>{review.brand}</span>
-            {review.model}
+        <span className={styles['review-model']} data-brand={review.brand}>
+            {formatReviewModelName(review.model, review.brand)}
         </span>
     );
 }
@@ -534,7 +534,7 @@ interface CutListRowProps {
     onClick: (event: ReactMouseEvent) => void;
     /** 行を2回押すと、このカットをクイックルックのプレイヤーで開く */
     onQuickLook: () => void;
-    /** 行の「テイクのプレイヤーで開く」ボタンで、結果の流れの表示でこのカットを開く */
+    /** 行の「テイクのプレイヤーで開く」ボタンで、リスト表示でこのカットを開く */
     onOpenInFlow: () => void;
     onRate: (value: CutRatingValue) => void;
     onExport: () => void;
@@ -611,7 +611,7 @@ export function CutListRow({ take, cut, isSelected, isCurrent, isExporting, onCl
             <p className={styles['cut-list-row__memo']}>{memoLine !== '' ? memoLine : <span className={styles['cut-list-row__memo-empty']}>メモなし</span>}</p>
             <div className={styles['cut-list-row__actions']}>
                 {/* ダブルクリックはクイックルックに使うので、流れの表示のテイクのプレイヤーへ移る操作はボタンに分ける */}
-                <Tooltip content={`流れの表示に切り替えて、${formatCutName(take, cut)} の先頭からテイクのプレイヤーで開きます (Enter)`} delay={300} closeDelay={0}>
+                <Tooltip content={`リスト表示に切り替えて、${formatCutName(take, cut)} の先頭からテイクのプレイヤーで開きます (Enter)`} delay={300} closeDelay={0}>
                     <Button size="sm" variant="light" isIconOnly aria-label={`${formatCutName(take, cut)} をテイクのプレイヤーで開く`} className={`control ${styles['cut-export']}`} onPress={onOpenInFlow}>
                         <Icon icon="solar:square-arrow-right-up-linear" width="16" />
                     </Button>
