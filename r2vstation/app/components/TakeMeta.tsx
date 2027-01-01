@@ -41,7 +41,7 @@ function isGenerating(take: TakeItem): boolean {
  */
 function settingChips(take: TakeItem, kind: SessionKind, groupSize: number): SettingChip[] {
     const isImage = kind === 'image';
-    const model = take.modelLabel !== '' ? [{ key: 'model', label: take.modelLabel, icon: 'solar:stars-linear', isNarrowOnly: true }] : [];
+    const model = take.modelLabel !== '' ? [{ key: 'model', label: take.modelLabel, icon: 'solar:box-minimalistic-linear', isNarrowOnly: true }] : [];
     // 手で置いた動画は生成の設定を持たないので、そのことだけを出す
     if (take.isManual === true) {
         return [{ key: 'engine', label: take.engineLabel, icon: 'solar:upload-minimalistic-linear' }];

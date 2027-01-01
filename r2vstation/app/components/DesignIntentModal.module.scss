@@ -63,10 +63,16 @@
     }
 
     // 意図は数行から十数行の文章になるので、空でも書き始めやすい高さを確保し、内容に合わせて伸ばす
+    // ダイアログの高さに収まらない長文は、入力欄が本文の残りの高さまで縮んで中でスクロールする (flex の縮みで高さが決まるので、overflow を隠すと下部が切れる)
     &__input {
+        display: block;
+        flex: 0 1 auto;
         width: 100%;
         min-width: 0;
         min-height: 240px;
+        overflow-y: auto;
+        resize: none;
+        field-sizing: content;
         padding: 8px 10px;
         border: 1px solid rgb(var(--text-placeholder) / 0.3);
         border-radius: 6px;

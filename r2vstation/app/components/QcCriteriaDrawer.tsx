@@ -1,8 +1,9 @@
-import { Button, Tooltip } from '@heroui/react';
+import { Button, ModalBody, ModalContent, ModalFooter, ModalHeader, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
+import { AppModal } from '~/components/AppModal';
 import { AutoGrowTextarea } from '~/components/TakeCuts';
 import { UNDO_SNACKBAR_TIMEOUT_SEC } from '~/constants';
 import { showSnackbar } from '~/contexts/snackbar';
@@ -77,7 +78,7 @@ type CriteriaField = ListField | 'cutExpectations';
 /**
  * セッションの事前検品要件を編集する引き出し
  *
- * 結果の流れの上部の帯の直下で開閉し、開いている間も一覧の選別と再生を続けられる (一覧を塞ぐダイアログにはしない)。
+ * PC はフォームの上端 (セッションバーの直下)、スマホは結果の流れの上部の帯の直下で開閉し、開いている間も一覧の選別と再生を続けられる (一覧を塞ぐダイアログにはしない)。
  * 各欄はフォーカスを外したときに保存し、凍結した版を編集したときはサーバーが新しい版として保存する。
  * 保存は編集した欄だけを最新の要件へ重ねて送り、別の画面や AI が同時に変えたほかの欄を古い値で上書きしない。
  */
@@ -216,31 +217,32 @@ export function QcCriteriaDrawer({ isOpen, criteria, onSave, onClose }: QcCriter
     const nextCutNumber = Math.max(0, ...cutExpectations.value.map(row => row.cutNumber)) + 1;
 
     return (
-        <div className={[styles['qc-drawer'], isOpen === true ? styles['qc-drawer--open'] : ''].join(' ')} aria-hidden={isOpen === false}>
-            <div className={styles['qc-drawer__clip']}>
-                <section
-                    className={`${styles['qc-drawer__panel']} scrollbar-thin`}
-                    aria-label="事前検品要件"
-                    // 閉じている間は中の入力欄へ Tab で移れないようにする
-                    inert={isOpen === false}
-                >
-                    <header className={styles['qc-drawer__header']}>
-                        <Icon icon="solar:clipboard-check-linear" width="18" className="shrink-0 text-app-light" />
-                        <h2 className={styles['qc-drawer__title']}>事前検品要件</h2>
-                        <span className={styles['qc-drawer__version']}>{criteria.version !== null ? `v${criteria.version}` : '未保存'}</span>
-                        {criteria.isFrozen === true && (
-                            <Tooltip content="検品に使った版なので書き換えません。編集すると新しい版として保存します" delay={300} closeDelay={0}>
-                                <span className={styles['qc-drawer__frozen']} tabIndex={0}>
-                                    <Icon icon="solar:lock-keyhole-minimalistic-linear" width="13" />
-                                    凍結済み
-                                </span>
-                            </Tooltip>
-                        )}
-                        {formatJstDateTime(criteria.updatedAt) !== null && <span className={styles['qc-drawer__updated']}>{formatJstDateTime(criteria.updatedAt)} 更新</span>}
-                        <Button size="sm" variant="light" isIconOnly className="ml-auto shrink-0" aria-label="事前検品要件を閉じる" onPress={onClose}>
-                            <Icon icon="solar:close-circle-linear" width="18" />
-                        </Button>
-                    </header>
+        <AppModal
+            isOpen={isOpen}
+            size="4xl"
+            scrollBehavior="inside"
+            onOpenChange={(open) => {
+                if (open === false) {
+                    onClose();
+                }
+            }}
+        >
+            <ModalContent>
+                <ModalHeader className={styles['qc-drawer__header']}>
+                    <Icon icon="solar:clipboard-check-linear" width="20" className="shrink-0 text-app-light" />
+                    <span className={styles['qc-drawer__title']}>事前検品要件</span>
+                    <span className={styles['qc-drawer__version']}>{criteria.version !== null ? `v${criteria.version}` : '未保存'}</span>
+                    {criteria.isFrozen === true && (
+                        <Tooltip content="検品に使った版なので書き換えません。編集すると新しい版として保存します" delay={300} closeDelay={0}>
+                            <span className={styles['qc-drawer__frozen']} tabIndex={0}>
+                                <Icon icon="solar:lock-keyhole-minimalistic-linear" width="13" />
+                                凍結済み
+                            </span>
+                        </Tooltip>
+                    )}
+                    {formatJstDateTime(criteria.updatedAt) !== null && <span className={styles['qc-drawer__updated']}>{formatJstDateTime(criteria.updatedAt)} 更新</span>}
+                </ModalHeader>
+                <ModalBody className={`${styles['qc-drawer__body']} scrollbar-thin`}>
                     <div className={styles['qc-drawer__lists']}>
                         {LIST_FIELDS.map(field => (
                             <label key={field.key} className={styles['qc-field']}>
@@ -333,8 +335,14 @@ export function QcCriteriaDrawer({ isOpen, criteria, onSave, onClose }: QcCriter
                             C{nextCutNumber} の期待内容を追加
                         </Button>
                     </div>
-                </section>
-            </div>
-        </div>
+                </ModalBody>
+                <ModalFooter className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-app-placeholder">入力欄からフォーカスを外すと自動で保存します。</span>
+                    <Button size="sm" variant="flat" startContent={<Icon icon="solar:check-circle-linear" width="16" />} onPress={onClose}>
+                        閉じる
+                    </Button>
+                </ModalFooter>
+            </ModalContent>
+        </AppModal>
     );
 }

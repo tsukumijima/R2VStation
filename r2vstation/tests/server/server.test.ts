@@ -198,14 +198,15 @@ describe('開発サーバーの loader・action と素材ツール', () => {
                     }
                     if (width === 1680) {
                         // 全体評価を★5に固定していても、本命 (★4) のカットがなければ本命カットの絞り込みには出さない
-                        await page.getByRole('radio', { name: /^本命/ }).click();
+                        await page.getByRole('button', { name: /^評価で絞り込む/ }).click();
+                        await page.getByRole('menuitem', { name: /^本命カット/ }).click();
                         await human.waitFor({ state: 'hidden' });
                         await client.action(route, { intent: 'rateCuts', targets: [{ takeId: takeID, cutId: cutID }], rating: 4 });
                         await human.waitFor();
                         // カットを★3 (構成点はクリア) にすると、本命カットではなくなる
                         await card.getByRole('button', { name: 'C1: 構成点はクリア', exact: true }).first().click();
                         await human.waitFor({ state: 'hidden' });
-                        await page.getByRole('radio', { name: /^すべて/ }).click();
+                        await page.getByRole('button', { name: '評価の絞り込みを解除', exact: true }).click();
                         await client.action(route, { intent: 'rateCuts', targets: [{ takeId: takeID, cutId: cutID }], rating: null });
                     }
                 } finally {

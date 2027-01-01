@@ -127,13 +127,16 @@ export function LibraryScreen() {
     }, [storedUploadDestination]);
 
     const references = (data.references as Parameters<typeof toCatalogItem>[0][]).map(toCatalogItem);
-    const characterConfigs: ResolvedCharacterConfig[] = (data.characters ?? []).map(character => ({
-        name: character.name,
-        heightCm: character.heightCm,
-        headRatio: character.headRatio,
-        color: character.color,
-        description: character.description,
-    }));
+    // Character.json が保存されているフォルダだけをキャラクター定義として扱う (リファレンス専用フォルダをキャラ扱いしない)
+    const characterConfigs: ResolvedCharacterConfig[] = (data.characters ?? [])
+        .filter(character => character.isSaved === true)
+        .map(character => ({
+            name: character.name,
+            heightCm: character.heightCm,
+            headRatio: character.headRatio,
+            color: character.color,
+            description: character.description,
+        }));
     const characters = buildCharacterOverviews(references, characterConfigs);
 
     // 選択中のキャラクターを解決する (前回選んでいたキャラが存在すれば維持、なければ先頭)
@@ -394,10 +397,10 @@ export function LibraryScreen() {
                                         <Button
                                             size="sm"
                                             variant="flat"
-                                            startContent={<Icon icon="solar:user-id-linear" width="16" />}
+                                            startContent={<Icon icon={activeCharacter.config !== null ? 'solar:user-id-linear' : 'solar:user-plus-linear'} width="16" />}
                                             onPress={() => openCharacterSettings(activeCharacter.name)}
                                         >
-                                            属性を編集
+                                            {activeCharacter.config !== null ? '属性を編集' : 'キャラとして登録'}
                                         </Button>
                                     )}
                                 </div>

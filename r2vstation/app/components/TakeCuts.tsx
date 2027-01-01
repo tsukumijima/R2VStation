@@ -274,8 +274,9 @@ export function AgentConsensusBadge({ cut }: { cut: TakeCutItem }) {
 export function CutExportButton({ label, isExporting, onPress }: { label: string; isExporting: boolean; onPress: () => void }) {
     return (
         <Tooltip content={`${label} を単体の MP4 として 05_Export/Cuts に書き出します`} delay={300} closeDelay={0}>
-            <Button size="sm" variant="light" isIconOnly isLoading={isExporting} aria-label={`${label} を単体の MP4 として書き出す`} className={styles['cut-export']} onPress={onPress}>
-                <Icon icon="solar:export-linear" width="16" />
+            <Button size="sm" variant="light" isIconOnly isLoading={isExporting} aria-label={`${label} を単体の MP4 として書き出す`} className={`control ${styles['cut-export']}`} onPress={onPress}>
+                {/* solar:export-linear は上向きの矢印でアップロードと見分けにくいので、書類から右へ出る矢印で書き出しを表す */}
+                <Icon icon="solar:file-right-linear" width="16" />
             </Button>
         </Tooltip>
     );
@@ -322,16 +323,17 @@ interface TakeCutsSectionProps {
 /**
  * テイクのカードのカットの欄
  *
- * 展開しているときは、プレイヤーの直下にいまのカットの評価・人間のメモ・AI の講評を出し、その下に全カットの行とメモ欄を並べる。
+ * 展開しているときは、全カットの行 (見出しと人間のメモ欄) を1つのリストに並べ、いまのカットの行だけを開いて AI の講評を添える。
+ * 同じカットの見出しとメモ欄を2か所に出さないので、どこに書けばよいかで迷わない。
  * 畳んでいるときは、カットごとの星を1行のバッジの帯にまとめ、押すとそのカットを選んで再生する。
  */
 export function TakeCutsSection({ take, cuts, activeCutId, isExpanded, onSelectCut, onRateCut, onCutMemoChange, onExportCuts }: TakeCutsSectionProps) {
-    // カットごとの編集中のメモ (いまのカットの欄と行の欄で同じ下書きを共有し、どちらで打っても揃える)
+    // カットごとの編集中のメモ
     // 下書きは保存に成功したときだけ捨て、失敗したら欄に残して次のフォーカスの外れで送り直す
     const drafts = useSignal<ReadonlyMap<string, string>>(new Map());
     const exportingCutIds = useSignal<ReadonlySet<string>>(new Set());
-    // いまのカットの欄に入力している間は、入力を始めたときのカットを保つ (再生が次のカットへ進んでも入力先を変えない)
-    const editingActiveCutId = useSignal<string | null>(null);
+    // メモ欄に入力している間は、そのカットの行を開いたまま保つ (再生が次のカットへ進んでも、入力中の行の上下をずらさない)
+    const focusedCutId = useSignal<string | null>(null);
     const cutsRef = useRef(cuts);
     cutsRef.current = cuts;
     const onCutMemoChangeRef = useRef(onCutMemoChange);
@@ -451,8 +453,8 @@ export function TakeCutsSection({ take, cuts, activeCutId, isExpanded, onSelectC
         );
     }
 
-    // いまのカットの欄に入力している間は、入力を始めたときのカットを出し続ける
-    const activeCut = cuts.find(cut => cut.cutId === (editingActiveCutId.value ?? activeCutId)) ?? cuts[0];
+    // 開く行は、入力中のカットを優先し、なければ再生位置が属するカット (押して選んだカット)
+    const expandedCutId = cuts.find(cut => cut.cutId === (focusedCutId.value ?? activeCutId))?.cutId ?? cuts[0].cutId;
 
     /**
      * カットの見出し (カット番号と区間・人間の星・AI の合議・書き出し)
@@ -481,51 +483,47 @@ export function TakeCutsSection({ take, cuts, activeCutId, isExpanded, onSelectC
      * @param placeholder 空のときに出す文言
      * @returns メモ欄
      */
-    const renderMemo = (cut: TakeCutItem, placeholder: string, isActiveField = false) => (
+    const renderMemo = (cut: TakeCutItem, placeholder: string) => (
         <AutoGrowTextarea
             className={styles['cut-memo']}
             aria-label={`C${cut.number} の人間のメモ`}
             placeholder={placeholder}
             value={drafts.value.get(cut.cutId) ?? cut.memo}
             onFocus={() => {
-                if (isActiveField === true) {
-                    editingActiveCutId.value = cut.cutId;
-                }
+                focusedCutId.value = cut.cutId;
             }}
             onChange={event => setDraft(cut.cutId, event.currentTarget.value)}
             onBlur={() => {
-                // 入力を始めたときのカットへ全文を保存してから、いまのカットの欄を再生位置のカットへ戻す
+                // 入力したカットへ全文を保存してから、開く行を再生位置のカットへ戻す
                 void commitDraft(cut);
-                if (isActiveField === true) {
-                    editingActiveCutId.value = null;
-                }
+                focusedCutId.value = null;
             }}
         />
     );
 
     return (
-        <div className={styles['take-cuts']}>
-            {/* プレイヤーの直下に、再生位置が属するカットの評価と2段のメモを出す */}
-            <section className={styles['cut-active']} aria-label={`いまのカット C${activeCut.number}`}>
-                {renderCutHead(activeCut)}
-                <div className={styles['cut-active__memo']}>
-                    <span className={styles['cut-active__label']}>人間</span>
-                    {renderMemo(activeCut, `C${activeCut.number} で気づいたこと (フォーカスを外すと保存)`, true)}
-                </div>
-                <div className={styles['cut-active__memo']}>
-                    <span className={styles['cut-active__label']}>AI</span>
-                    <AgentMemoLines cut={activeCut} />
-                </div>
-            </section>
-            <ol className={styles['cut-rows']} aria-label={`${formatTakeName(take)} の全カット`}>
-                {cuts.map(cut => (
-                    <li key={cut.cutId} className={[styles['cut-row'], cut.cutId === activeCut.cutId ? styles['cut-row--active'] : ''].join(' ')}>
+        <ol className={styles['cut-rows']} aria-label={`${formatTakeName(take)} の全カット`}>
+            {cuts.map((cut) => {
+                const isExpandedRow = cut.cutId === expandedCutId;
+                return (
+                    <li
+                        key={cut.cutId}
+                        className={[styles['cut-row'], isExpandedRow === true ? styles['cut-row--active'] : ''].join(' ')}
+                        aria-current={cut.cutId === activeCutId ? 'true' : undefined}
+                    >
                         {renderCutHead(cut)}
-                        {renderMemo(cut, 'メモ (フォーカスを外すと保存)')}
+                        {renderMemo(cut, isExpandedRow === true ? `C${cut.number} で気づいたこと (フォーカスを外すと保存)` : 'メモ (フォーカスを外すと保存)')}
+                        {/* 開いている行だけ、AI のレビュアーごとの講評を添える */}
+                        {isExpandedRow === true && (
+                            <div className={styles['cut-row__agent']}>
+                                <span className={styles['cut-row__agent-label']}>AI の講評</span>
+                                <AgentMemoLines cut={cut} />
+                            </div>
+                        )}
                     </li>
-                ))}
-            </ol>
-        </div>
+                );
+            })}
+        </ol>
     );
 }
 
@@ -539,8 +537,10 @@ interface CutListRowProps {
     isCurrent: boolean;
     isExporting: boolean;
     onClick: (event: ReactMouseEvent) => void;
-    /** 2回押すと、結果の流れでこのカットを開く */
-    onOpen: () => void;
+    /** 行を2回押すと、このカットをクイックルックのプレイヤーで開く */
+    onQuickLook: () => void;
+    /** 行の「テイクのプレイヤーで開く」ボタンで、結果の流れの表示でこのカットを開く */
+    onOpenInFlow: () => void;
     onRate: (value: CutRatingValue) => void;
     onExport: () => void;
     onContextMenu: (event: ReactMouseEvent) => void;
@@ -549,9 +549,9 @@ interface CutListRowProps {
 }
 
 /**
- * カット一覧の1行 (代表フレーム・テイクとカットの名前と区間・人間の星・AI の合議・メモの冒頭・書き出し)
+ * カット一覧の1行 (代表フレーム・テイクとカットの名前と区間・人間の星・AI の合議・メモの冒頭・テイクのプレイヤーで開く・書き出し)
  */
-export function CutListRow({ take, cut, isSelected, isCurrent, isExporting, onClick, onOpen, onRate, onExport, onContextMenu, onToggleSelected }: CutListRowProps) {
+export function CutListRow({ take, cut, isSelected, isCurrent, isExporting, onClick, onQuickLook, onOpenInFlow, onRate, onExport, onContextMenu, onToggleSelected }: CutListRowProps) {
     const tileFrame = cutTileFrame(take, cut);
     const memoLine = cut.memo.split('\n').find(line => line.trim() !== '') ?? '';
     return (
@@ -579,7 +579,7 @@ export function CutListRow({ take, cut, isSelected, isCurrent, isExporting, onCl
                 if (event.target instanceof HTMLElement && event.target.closest('button, [data-cut-checkbox]') !== null) {
                     return;
                 }
-                onOpen();
+                onQuickLook();
             }}
             onKeyDown={() => undefined}
             onContextMenu={onContextMenu}
@@ -614,7 +614,15 @@ export function CutListRow({ take, cut, isSelected, isCurrent, isExporting, onCl
                 <AgentConsensusBadge cut={cut} />
             </div>
             <p className={styles['cut-list-row__memo']}>{memoLine !== '' ? memoLine : <span className={styles['cut-list-row__memo-empty']}>メモなし</span>}</p>
-            <CutExportButton label={formatCutName(take, cut)} isExporting={isExporting} onPress={onExport} />
+            <div className={styles['cut-list-row__actions']}>
+                {/* ダブルクリックはクイックルックに使うので、流れの表示のテイクのプレイヤーへ移る操作はボタンに分ける */}
+                <Tooltip content={`流れの表示に切り替えて、${formatCutName(take, cut)} の先頭からテイクのプレイヤーで開きます (Enter)`} delay={300} closeDelay={0}>
+                    <Button size="sm" variant="light" isIconOnly aria-label={`${formatCutName(take, cut)} をテイクのプレイヤーで開く`} className={`control ${styles['cut-export']}`} onPress={onOpenInFlow}>
+                        <Icon icon="solar:square-arrow-right-up-linear" width="16" />
+                    </Button>
+                </Tooltip>
+                <CutExportButton label={formatCutName(take, cut)} isExporting={isExporting} onPress={onExport} />
+            </div>
         </div>
     );
 }

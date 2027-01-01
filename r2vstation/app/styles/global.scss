@@ -90,6 +90,10 @@
     --background-normal: 33 29 27;
     --background-light: 46 40 37;
     --background-light-hover: 60 52 48;
+    // 操作コントロール (ツールバー・セグメント・ドロップダウンのボタン) の面と枠。枠は地色に対して 3:1 以上のコントラストを持たせる
+    --background-control: 49 43 40;
+    --background-control-hover: 66 57 53;
+    --color-border-control: 116 102 95;
     --background-white: 255 255 255;
     --background-white-blue: 252 245 242;
     --text-normal: 248 240 235;
@@ -136,7 +140,8 @@ html {
 body {
     color: rgb(var(--text-normal));
     background:
-        radial-gradient(circle at top right, rgb(var(--color-primary) / 0.18), transparent 36%),
+        // 右上の色づきは、上に重なるボタンの面と同化しない強さに抑える
+        radial-gradient(circle at top right, rgb(var(--color-primary) / 0.1), transparent 36%),
         linear-gradient(180deg, rgb(var(--background-dark)) 0%, rgb(var(--background-normal)) 24%, rgb(var(--background-normal)) 100%);
     font-family: 'LINE Seed JP Tabular Digits', 'LINE Seed JP', 'Twemoji', sans-serif;
     font-size: 16px;
@@ -212,6 +217,90 @@ input {
 // HeroUI のメニューと選択肢の一覧は影だけでは暗い背景に溶けるので、枠線で輪郭を出す
 [data-slot='base'][data-placement] > [data-slot='content'] {
     border: 1px solid rgb(var(--color-border-light));
+}
+
+// ツールチップは長い説明でも画面の外へはみ出さないよう、幅に上限を設けて折り返す
+[role='tooltip'] > [data-slot='content'] {
+    max-width: 300px;
+    white-space: normal;
+    overflow-wrap: break-word;
+}
+
+// ***** 操作コントロールの階層 *****
+// HeroUI の flat と light は暗い地色に溶けるため、ツールバー・セグメント・ドロップダウンのボタンはこのクラスで面と枠を与える
+// ボタンには variant="light" を指定する。このファイルの指定は Tailwind のユーティリティより後にあるので、同じ詳細度なら HeroUI の背景より優先される
+
+// 標準コントロール: 枠線と面で押せることを示す
+.control {
+    border: 1px solid rgb(var(--color-border-control));
+    background-color: rgb(var(--background-control));
+    color: rgb(var(--text-normal));
+
+    &[data-hover='true'] {
+        background-color: rgb(var(--background-control-hover));
+    }
+
+    // 絞り込みの適用中・引き出しを開いている間・切り替えが有効な間
+    &--active {
+        border-color: rgb(var(--color-primary-light));
+        background-color: rgb(var(--color-primary) / 0.36);
+    }
+
+    &--active[data-hover='true'] {
+        background-color: rgb(var(--color-primary) / 0.48);
+    }
+
+    // 自律生成のように、動いていることを成功の色で示す状態
+    &--success {
+        border-color: rgb(var(--color-success) / 0.85);
+        background-color: rgb(var(--color-success-tint));
+        color: rgb(var(--color-success-light));
+    }
+
+    &--success[data-hover='true'] {
+        background-color: rgb(var(--color-success) / 0.28);
+    }
+}
+
+// 補助の操作 (三点メニューなど): 薄い枠だけを常に出し、ホバーで面を浮かせる
+.control-ghost {
+    border: 1px solid rgb(var(--color-border));
+    background-color: transparent;
+    color: rgb(var(--text-light));
+
+    &[data-hover='true'] {
+        border-color: rgb(var(--color-border-control));
+        background-color: rgb(var(--background-control-hover));
+        color: rgb(var(--text-normal));
+    }
+}
+
+// セグメント (ButtonGroup): 外枠と項目の間の仕切り線を描き、選んでいる項目を主色で塗る
+// 項目のボタンには variant="light" と aria-pressed を指定する
+.control-segment {
+    overflow: hidden;
+    border: 1px solid rgb(var(--color-border-control));
+    border-radius: 8px;
+    background-color: rgb(var(--background-control));
+
+    > * + * {
+        border-left: 1px solid rgb(var(--color-border-control) / 0.65);
+    }
+
+    button {
+        color: rgb(var(--text-light));
+    }
+
+    button[data-hover='true'] {
+        background-color: rgb(var(--background-control-hover));
+        color: rgb(var(--text-normal));
+    }
+
+    button[aria-pressed='true'],
+    button[aria-pressed='true'][data-hover='true'] {
+        background-color: rgb(var(--color-primary));
+        color: rgb(var(--text-normal));
+    }
 }
 
 .scrollbar-thin {

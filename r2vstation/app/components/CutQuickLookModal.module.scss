@@ -1,0 +1,94 @@
+// カット一覧のクイックルックのダイアログ
+.cut-quick-look {
+    &__header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 10px;
+        min-width: 0;
+        padding-right: 44px;
+    }
+
+    &__title {
+        font-size: 16px;
+        font-weight: 700;
+        white-space: nowrap;
+    }
+
+    &__range {
+        color: rgb(var(--text-light));
+        font-size: 12.5px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+    }
+
+    &__rating {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    &__position {
+        margin-left: auto;
+        color: rgb(var(--text-placeholder));
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+    }
+
+    &__body {
+        container-type: inline-size;
+    }
+
+    // 映像を黒帯なしで動画の縦横比に合わせ、その直下にプレイヤーの操作バー (高さ 47px) を付ける
+    // 縦長の動画でもダイアログからはみ出さないよう、映像の高さは画面の高さからダイアログの上下の余白 (128px)・見出し (60px)・フッター (64px)・本文の余白 (16px)・操作バーを引いた高さまでにする
+    &__player {
+        --cut-quick-look-bar-height: 47px;
+        --cut-quick-look-width: min(100cqw, calc((100dvh - 320px) * var(--cut-quick-look-aspect)));
+
+        width: var(--cut-quick-look-width);
+        height: calc(var(--cut-quick-look-width) / var(--cut-quick-look-aspect) + var(--cut-quick-look-bar-height));
+        margin-inline: auto;
+        overflow: hidden;
+        border-radius: 6px;
+
+        @media (max-width: 767px) {
+            --cut-quick-look-width: min(100cqw, calc((100dvh - 340px) * var(--cut-quick-look-aspect)));
+        }
+    }
+
+    &__empty {
+        padding: 48px 0;
+        color: rgb(var(--text-placeholder));
+        font-size: 13px;
+        text-align: center;
+    }
+
+    &__footer {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    &__hint {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 14px;
+        margin-right: auto;
+        color: rgb(var(--text-placeholder));
+        font-size: 12px;
+
+        // スマホではキーボードを使わないので出さない
+        @media (max-width: 767px) {
+            display: none;
+        }
+    }
+
+    &__hint-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        white-space: nowrap;
+    }
+}

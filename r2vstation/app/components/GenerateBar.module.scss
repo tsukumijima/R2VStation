@@ -19,11 +19,12 @@
     }
 
     // 設定の並び。狭い画面では折り返して、すべての項目を見せる
+    // 枠線のある項目どうしが接して見えないよう、間を 4px 空ける
     &__settings {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 2px;
+        gap: 4px;
     }
 
     &__draft-resolution {
@@ -44,7 +45,7 @@
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 2px;
+        gap: 4px;
         min-width: 0;
     }
 
@@ -89,15 +90,11 @@
         padding: 0 10px;
         color: rgb(var(--text-light));
 
-        // 選択肢から選ぶボタンは、選べることが一目で分かるよう、枠線と薄い背景で輪郭を出す
-        // 音や Draft の切り替えは有効のときの色で状態を示すので、ここには含めない
-        &--select {
-            border: 1px solid rgb(var(--color-border-light));
-            background-color: rgb(255 255 255 / 0.04);
-        }
+        // 枠線と面は、ほかの画面の操作コントロールと同じ global.scss の .control で与える
+        // --select は選択肢から選ぶボタンの印で、スマホで末尾の下向き矢印を外すために使う
 
         // エンジンとモデルの名前は、1行に収まらないほど長いときだけ省略する
-        // 固定の幅で切ると「Runway Unlimited」のような普通の長さの名前まで欠ける
+        // 固定の幅で切るとエンジンの名前が途中で欠ける
         &--shrinkable {
             max-width: 100%;
         }

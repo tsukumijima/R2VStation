@@ -51,151 +51,163 @@
     }
 }
 
-// ***** 上部の帯 (常に見える絞り込み) *****
+// ***** 上部の帯 (左に絞り込み、右に表示の切り替え) *****
 
+// PC ではどの幅でも1段 (44px) に収める。幅が足りないときは、ラベルを短い言い方にし、並べ方をドロップダウンに替えて吸収する
 .feed-toolbar {
     display: flex;
     align-items: center;
     flex-shrink: 0;
+    flex-wrap: nowrap;
     gap: 8px;
     min-width: 0;
-    padding: 6px 8px;
+    height: 44px;
+    padding: 0 8px;
     border-bottom: 1px solid rgb(var(--color-border));
+    // 背景の右上の色づきがボタンの面と混ざらないよう、帯には不透明な面を敷く
+    background: rgb(var(--background-surface));
 
-    // 1200px 付近で右パネル幅が狭いときは2段折り返しを許可し、リスト/グリッド両方で見出しや絞り込みチップが潰れるのを防ぐ
-    @container take-panel (max-width: 920px) {
-        flex-wrap: wrap;
-        row-gap: 6px;
-    }
-
-    &__chips {
+    &__filters {
         display: flex;
         align-items: center;
-        flex: 1 1 320px;
-        flex-wrap: wrap;
-        gap: 4px;
+        flex: 0 1 auto;
+        gap: 6px;
         min-width: 0;
     }
 
-    &__end {
+    &__filter {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    // ツールチップのホバーを受ける、ドロップダウンのボタンの外側の箱
+    &__trigger-box {
+        display: inline-flex;
+        min-width: 0;
+    }
+
+    // 絞り込みのボタンは長いモデル名でも帯を押し広げないよう、上限の幅で省略する
+    & &__trigger {
+        min-width: 0;
+        max-width: 220px;
+        gap: 6px;
+        padding: 0 10px;
+        font-weight: 700;
+    }
+
+    &__count {
+        flex-shrink: 0;
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        opacity: 0.75;
+    }
+
+    &__view {
         display: flex;
         align-items: center;
         flex-shrink: 0;
-        gap: 4px;
+        gap: 6px;
         margin-left: auto;
     }
 
-    &__model {
-        max-width: 180px;
+    // セグメントの項目は HeroUI の既定 (左右 12px・最小幅 64px) より詰め、絞り込みのボタンに幅を回す
+    & &__segment > button {
         min-width: 0;
-        gap: 4px;
-        padding: 0 8px;
+        gap: 5px;
+        padding: 0 10px;
     }
 
+    // 絞り込みの解除ボタンは、隣のボタンに添える小さな四角にする
+    & &__clear {
+        width: 28px;
+        min-width: 28px;
+    }
+
+    &__narrow {
+        display: none;
+    }
+
+    // 並べ方のドロップダウンは、セグメントが入らない幅でだけ出す
+    & &__layout-menu {
+        display: none;
+        gap: 6px;
+        padding: 0 10px;
+        font-weight: 700;
+    }
+
+    &__more {
+        position: relative;
+    }
+
+    &__more-dot {
+        position: absolute;
+        top: 5px;
+        right: 5px;
+        width: 6px;
+        height: 6px;
+        border-radius: 9999px;
+        background: rgb(var(--color-primary-light));
+    }
+
+    // 1200px の画面 (右ペイン 620px) でも1段に収まるよう、短い言い方とドロップダウンに切り替える
+    @container take-panel (max-width: 760px) {
+        gap: 6px;
+        padding: 0 6px;
+
+        &__wide {
+            display: none;
+        }
+
+        & &__trigger,
+        & &__layout-menu {
+            gap: 4px;
+            padding: 0 8px;
+        }
+
+        &__narrow {
+            display: inline;
+        }
+
+        & &__layout-segment {
+            display: none;
+        }
+
+        & &__layout-menu {
+            display: inline-flex;
+        }
+    }
+
+    // スマホは1段目に絞り込み、2段目に表示の切り替えを置き、役割で段を分ける
     .take-panel--mobile & {
         flex-wrap: wrap;
+        height: auto;
         row-gap: 6px;
         padding: 6px;
     }
 
-    .take-panel--mobile &__chips {
-        flex-basis: 100%;
-        flex-wrap: nowrap;
-        overflow-x: auto;
-        scrollbar-width: none;
-        // スマホ幅では横スワイプで送るので、右端を薄くして続きがあることを見せる
-        mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
+    .take-panel--mobile &__filters {
+        flex: 1 1 100%;
     }
 
-    .take-panel--mobile &__end {
+    .take-panel--mobile &__filter {
+        flex: 1 1 0;
+    }
+
+    .take-panel--mobile &__trigger-box {
+        flex: 1 1 auto;
+    }
+
+    .take-panel--mobile & &__trigger {
+        flex: 1 1 auto;
+        max-width: none;
+    }
+
+    .take-panel--mobile &__view {
         width: 100%;
         justify-content: flex-end;
         margin-left: 0;
-    }
-
-    // 狭いときはモデルの名前を隠してアイコンだけにし、絞り込みのチップの場所を残す
-    @container take-panel (max-width: 900px) {
-        &__model {
-            min-width: 36px;
-            max-width: 36px;
-            padding: 0;
-
-            span {
-                display: none;
-            }
-
-            > iconify-icon:last-child {
-                display: none;
-            }
-        }
-    }
-
-    .take-panel--mobile &__model {
-        min-width: 36px;
-        max-width: 36px;
-        padding: 0;
-
-        span {
-            display: none;
-        }
-
-        > iconify-icon:last-child {
-            display: none;
-        }
-    }
-}
-
-// 未評価の範囲 (全カット・一部) の切り替え
-.feed-toolbar__scope {
-    flex-shrink: 0;
-    height: 30px;
-    min-width: 0;
-    gap: 4px;
-    padding: 0 10px;
-    font-weight: 700;
-
-    .take-panel--mobile & {
-        height: 28px;
-    }
-}
-
-.feed-chip {
-    display: inline-flex;
-    align-items: center;
-    flex-shrink: 0;
-    gap: 4px;
-    height: 28px;
-    padding: 0 9px;
-    border-radius: 9999px;
-    background: rgb(255 255 255 / 0.06);
-    color: rgb(var(--text-light));
-    font-size: 12px;
-    font-weight: 700;
-    white-space: nowrap;
-    transition: background-color 0.15s ease, color 0.15s ease;
-
-    &:hover {
-        background: rgb(255 255 255 / 0.1);
-    }
-
-    &--active,
-    &--active:hover {
-        background: rgb(var(--text-normal));
-        color: rgb(var(--background-dark));
-    }
-
-    // スマホでは詰めて、チップを多く見せる
-    .take-panel--mobile & {
-        gap: 3px;
-        height: 28px;
-        padding: 0 9px;
-        font-size: 12px;
-    }
-
-    &__count {
-        font-size: 11px;
-        font-variant-numeric: tabular-nums;
-        opacity: 0.7;
     }
 }
 
@@ -504,24 +516,46 @@
 
 // ***** キーの一覧 *****
 
+.shortcut-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.shortcut-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+
+    &__title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: rgb(var(--text-normal));
+        font-size: 13px;
+        font-weight: 700;
+    }
+}
+
 .shortcut-list {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    font-size: 14px;
+    gap: 4px;
+    font-size: 13px;
 
     &__row {
         display: flex;
-        align-items: baseline;
+        align-items: center;
+        justify-content: space-between;
         gap: 12px;
-
-        dt {
-            min-width: 120px;
-        }
+        padding: 4px 8px;
+        border-radius: 6px;
+        background: rgb(var(--background-dark) / 0.4);
 
         dd {
+            min-width: 0;
             color: rgb(var(--text-light));
-            line-height: 1.6;
+            line-height: 1.45;
         }
     }
 }

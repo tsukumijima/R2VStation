@@ -137,7 +137,7 @@ export function ApprovalList({ items, budget, onApprove, onCancel, onReorderQueu
                     待ち行列
                     <span className={styles['approval-list__count']}>{queue.value.length}</span>
                 </h2>
-                {queue.value.length === 0 && <p className={styles['approval-list__empty']}>待ち行列は空です。Unlimited の枠が埋まっているときに生成したものがここに並びます。</p>}
+                {queue.value.length === 0 && <p className={styles['approval-list__empty']}>待ち行列は空です。</p>}
                 <DndContext
                     sensors={sensors}
                     collisionDetection={closestCenter}
@@ -227,7 +227,7 @@ function ApprovalSummary({ item }: { item: ApprovalItem }) {
             {item.unavailableReason !== null && (
                 <p className={styles['approval-item__unavailable']}>
                     <Icon icon="solar:danger-triangle-linear" width="16" className="shrink-0" />
-                    {item.unavailableReason}取り消して、ModelArk で生成し直してください。
+                    {item.unavailableReason}取り消して、利用できるエンジンを選んでください。
                 </p>
             )}
         </div>

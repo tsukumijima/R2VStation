@@ -5,7 +5,7 @@ import { memo, useEffect, useRef } from 'react';
 
 import { formatTakeName } from '~/components/GenerateViewModels';
 import { AutoGrowTextarea, TakeCutsSection, findCutAt, toVideoSegments } from '~/components/TakeCuts';
-import { TakeSettingChips, TakeSummary, TakeTimeStamp } from '~/components/TakeMeta';
+import { TakeSettingChips, TakeTimeStamp } from '~/components/TakeMeta';
 import { TwoStepButton } from '~/components/TwoStepButton';
 import { VideoPlayer } from '~/components/VideoPlayer';
 import { showSnackbar } from '~/contexts/snackbar';
@@ -17,7 +17,7 @@ import styles from './TakeCard.module.scss';
 
 import type { ReactNode } from 'react';
 import type { ContextMenuPosition } from '~/components/ContextMenu';
-import type { ApprovalItem, CutRatingValue, FinalizeOption, MonthlyBudget, RatingAxis, RatingValue, SessionKind, TakeItem } from '~/components/GenerateViewModels';
+import type { ApprovalItem, CutRatingValue, FinalizeOption, MonthlyBudget, RatingAxis, RatingValue, SessionKind, TakeCutItem, TakeItem } from '~/components/GenerateViewModels';
 
 
 /** 評価の段階の名前 */
@@ -89,6 +89,8 @@ interface TakeCardProps {
     isMatchingDraft?: boolean;
     /** メニューを開く (対象を省くと、カードで選んでいるテイク) */
     onOpenMenu: (position: ContextMenuPosition, takeId?: string) => void;
+    /** 生成設定・時刻・料金などの詳細のダイアログを開く (三点メニューの「情報を表示」と同じ) */
+    onOpenInfo: () => void;
     onOpenInMaterials: () => void;
     /** ページ遷移なしでクイック素材加工モーダル (フレーム切り出し＋背景除去 / SAM 3.1) を開く */
     onQuickMaterial?: (seconds: number) => void;
@@ -134,7 +136,7 @@ function formatSeconds(seconds: number): string {
 /**
  * 生成中のテイクの進み具合を求める
  *
- * エンジンが出している割合 (Runway) を最優先にし、なければ過去の同じ条件の所要時間を目安に経過時間から割合を出す。
+ * エンジンが出している割合を最優先にし、なければ過去の同じ条件の所要時間を目安に経過時間から割合を出す。
  * 順番待ちと、目安を過ぎたときと、目安がないときは割合を出さず (null)、動き続けるバーにする。
  *
  * @param take テイク
@@ -232,6 +234,25 @@ function menuTargetAt(target: EventTarget | null, fallbackId: string): string {
 function TakeCard(props: TakeCardProps) {
     const { takes, kind, focusTake: take, isCurrent, selectedIds, mode, approval, layout, onSelect, onOpenMenu } = props;
     const isPromptOpen = useSignal(false);
+    // カット評価ブロック・総評ブロックの個別アコーディオン開閉状態
+    const isCutsBlockOpen = useSignal(isCurrent === true || props.isCutsExpanded === true);
+    // カット解析が済んだ動画は評価の主役がカットなので、選んでいないカードの総評は、人間の感想と手動の固定がなければ1行の概要に畳んで一覧性を保つ
+    const isOverallBlockOpen = useSignal(
+        kind !== 'video'
+        || take.status !== 'completed'
+        || take.cuts === null
+        || isCurrent === true
+        || take.memo.trim() !== ''
+        || take.isVideoRatingManual === true,
+    );
+    // ツールバーの「全カットのメモを展開」が切り替わったときだけ同期する
+    const prevGlobalCutsExpandedRef = useRef(props.isCutsExpanded);
+    useEffect(() => {
+        if (prevGlobalCutsExpandedRef.current !== props.isCutsExpanded) {
+            prevGlobalCutsExpandedRef.current = props.isCutsExpanded;
+            isCutsBlockOpen.value = props.isCutsExpanded;
+        }
+    }, [props.isCutsExpanded, isCutsBlockOpen]);
     // 長押しは指の位置にある画像 (画像の組では押した1枚) を対象にする
     const longPressHandlers = useLongPress(position => onOpenMenu(position, menuTargetAt(document.elementFromPoint(position.x, position.y), take.takeId)));
     const isImage = kind === 'image';
@@ -275,8 +296,22 @@ function TakeCard(props: TakeCardProps) {
                 onOpenMenu({ x: event.clientX, y: event.clientY }, targetId);
             }}
         >
-            <CardHeader {...props} countSuffix={countSuffix} />
+            {/* プレイヤーより上: 生成時の設定 (見出しと操作ボタン・設定のチップ・プロンプトと復元) */}
+            <CardHeader {...props} countSuffix={countSuffix}>
+                {approval === null && <CardActionBar {...props} isCompleted={isCompleted} layout={layout} />}
+            </CardHeader>
             <CardMetaRow {...props} />
+            <CardPromptRow
+                take={take}
+                isPromptOpen={isPromptOpen.value}
+                onTogglePrompt={() => {
+                    isPromptOpen.value = !isPromptOpen.value;
+                }}
+                onRestorePrompt={props.onRestorePrompt}
+                isMatchingDraft={props.isMatchingDraft === true}
+            />
+
+            {/* 中央: 映像プレイヤー / タイル / 画像 */}
             {/* 長押しのメニューは本体の上だけで受ける (ボタンの長押しと取り合わないため) */}
             <div
                 className={[
@@ -289,31 +324,47 @@ function TakeCard(props: TakeCardProps) {
             >
                 {isImage === true ? <ImageBody {...props} /> : <VideoBody {...props} />}
             </div>
-            {cuts !== null && activeCutId !== null && (
-                <TakeCutsSection
-                    take={take}
-                    cuts={cuts}
-                    activeCutId={activeCutId}
-                    isExpanded={isCurrent === true || props.isCutsExpanded === true}
-                    onSelectCut={props.onSelectCut}
-                    onRateCut={props.onRateCut}
-                    onCutMemoChange={props.onCutMemoChange}
-                    onExportCuts={props.onExportCuts}
-                />
+
+            {approval !== null ? (
+                <ApprovalFooter {...props} approval={approval} />
+            ) : (
+                <>
+                    {/* プレイヤーより下: 区切り線 → カット単位の評価ブロック (アコーディオン) */}
+                    {cuts !== null && activeCutId !== null && (
+                        <>
+                            <hr className={styles['eval-divider']} />
+                            <CutEvaluationBlock
+                                take={take}
+                                cuts={cuts}
+                                activeCutId={activeCutId}
+                                isOpen={isCutsBlockOpen.value}
+                                onToggle={() => {
+                                    isCutsBlockOpen.value = !isCutsBlockOpen.value;
+                                }}
+                                onSelectCut={props.onSelectCut}
+                                onRateCut={props.onRateCut}
+                                onCutMemoChange={props.onCutMemoChange}
+                                onExportCuts={props.onExportCuts}
+                            />
+                        </>
+                    )}
+
+                    {/* 区切り線 → 総評ブロック (アコーディオン: 映像・音声の星 + 人間/エージェントの感想) */}
+                    <hr className={styles['eval-divider']} />
+                    <OverallEvaluationBlock
+                        take={take}
+                        kind={kind}
+                        countSuffix={countSuffix}
+                        isCompleted={isCompleted}
+                        isOpen={isOverallBlockOpen.value}
+                        onToggle={() => {
+                            isOverallBlockOpen.value = !isOverallBlockOpen.value;
+                        }}
+                        onRate={props.onRate}
+                        onMemoChange={props.onMemoChange}
+                    />
+                </>
             )}
-            {/* プロンプトと設定復元ボタンは視線誘導に沿って常にプレイヤー／タイルの直下に配置する */}
-            <CardPromptRow
-                take={take}
-                isPromptOpen={isPromptOpen.value}
-                onTogglePrompt={() => {
-                    isPromptOpen.value = !isPromptOpen.value;
-                }}
-                onRestorePrompt={props.onRestorePrompt}
-                isMatchingDraft={props.isMatchingDraft === true}
-            />
-            {approval !== null
-                ? <ApprovalFooter {...props} approval={approval} />
-                : <CardFooter {...props} isCompleted={isCompleted} layout={layout} />}
         </article>
     );
 }
@@ -418,9 +469,11 @@ function bodyAspect({ takes, kind, focusTake, isSingleImage }: TakeCardProps): n
 // ***** 見出し *****
 
 /**
- * カードの見出し (テイク番号・モデル・設定・評価・不採用・メニュー)
+ * カードの見出し (テイク番号・モデル・操作ボタン・不採用・メニュー)
+ *
+ * 操作ボタン (このフレームを使う・素材加工・本生成) は見出しの空いている右側に置き、プレイヤーより上の段を増やさない。
  */
-function CardHeader({ takes, kind, focusTake: take, countSuffix, onRate, onToggleRejected, onOpenMenu }: TakeCardProps & { countSuffix: string }) {
+function CardHeader({ takes, kind, focusTake: take, countSuffix, onToggleRejected, onOpenMenu, children }: TakeCardProps & { countSuffix: string; children?: ReactNode }) {
     const isImage = kind === 'image';
     const lead = takes[0];
     const isCompleted = take.status === 'completed';
@@ -428,19 +481,19 @@ function CardHeader({ takes, kind, focusTake: take, countSuffix, onRate, onToggl
         <header className={styles['card-header']}>
             <div className={styles['card-header__row']}>
                 <span className={styles['card-header__number']}>{isImage === true ? formatTakeName({ number: lead.number }) : formatTakeName(take)}</span>
-                {/* 画像の組では、見出しの評価がどの1枚にかかるかを添える */}
+                {/* 画像の組では、見出しの対象がどの1枚かを添える */}
                 {isImage === true && takes.length > 1 && <span className={styles['card-header__image']}>{formatTakeName(take).slice(-1)}</span>}
                 <span className={styles['card-header__model']}>{take.modelLabel !== '' ? take.modelLabel : take.engineLabel}</span>
                 <div className={styles['card-header__actions']}>
-                    {/* 音声なしで生成した動画には、評価できない音声の星を出さない */}
-                    {(isImage === true || take.hasAudio === false ? ['video'] as const : ['video', 'audio'] as const).map(axis => (
-                        <RatingStars key={axis} take={take} kind={kind} axis={axis} label={isImage === true ? '評価' : axis === 'video' ? '映像' : '音声'} countSuffix={countSuffix} isDisabled={isCompleted === false} onRate={value => onRate(axis, value)} />
-                    ))}
-                    <Tooltip content={take.isRejected === true ? `不採用から戻す${countSuffix} (X)` : `不採用にする${countSuffix} (X)`}>
+                    {children}
+                    {/* 見出しのボタンのツールチップは下へ開き、上端のカードでも上部の帯を覆わないようにする */}
+                    <Tooltip content={take.isRejected === true ? `不採用から戻す${countSuffix} (X)` : `不採用にする${countSuffix} (X)`} placement="bottom">
                         <Button
                             size="sm"
                             variant={take.isRejected === true ? 'flat' : 'light'}
                             color={take.isRejected === true ? 'danger' : 'default'}
+                            // 不採用中は危険の色、それ以外は補助の操作の薄い枠
+                            className={take.isRejected === true ? 'border border-app-danger/70' : 'control-ghost'}
                             isIconOnly
                             aria-label={take.isRejected === true ? `不採用から戻す${countSuffix}` : `不採用にする${countSuffix}`}
                             aria-pressed={take.isRejected}
@@ -454,6 +507,7 @@ function CardHeader({ takes, kind, focusTake: take, countSuffix, onRate, onToggl
                         size="sm"
                         variant="light"
                         isIconOnly
+                        className="control-ghost"
                         aria-label={`${formatTakeName(take)} の操作`}
                         onPress={(event) => {
                             const rect = (event.target as HTMLElement).getBoundingClientRect();
@@ -471,18 +525,19 @@ function CardHeader({ takes, kind, focusTake: take, countSuffix, onRate, onToggl
 /**
  * 見出しの下の帯 (生成設定のチップと、生成した時刻・かかった時間)
  *
- * 設定はプロンプトと分けてチップで並べ、ホバーで設定・時刻・料金のまとめをツールチップに出す。
+ * 設定はプロンプトと分けてチップで並べ、押すと設定・時刻・料金の詳細のダイアログを開く (三点メニューの「情報を表示」と同じ)。
+ * 大きなまとめをホバーで出すと、上端のカードで上部の帯を覆って操作を妨げるため、ホバーでは短い案内だけを出す。
  * 時刻と所要時間はダイアログを開かずに読めるよう、どの幅でも右端に常に出す。
  * 1行に入りきらない幅では時刻を次の行へ送り、チップもチップ単位で折り返して、どの文字も隠さない。
  */
-function CardMetaRow({ takes, kind, focusTake: take, now }: TakeCardProps) {
+function CardMetaRow({ takes, kind, focusTake: take, now, onOpenInfo }: TakeCardProps) {
     const groupSize = Math.max(takes.length, takes[0].groupSize ?? 1);
     return (
         <div className={styles['card-meta']}>
-            <Tooltip content={<TakeSummary take={take} kind={kind} groupSize={groupSize} now={now} />} placement="bottom-start" delay={300} closeDelay={0}>
-                <span className={styles['card-meta__settings']} tabIndex={0} aria-label={`${formatTakeName(take)} の生成設定`}>
+            <Tooltip content="押すと、生成設定・時刻・料金の詳細を表示します" placement="bottom-start" delay={600} closeDelay={0}>
+                <button type="button" className={styles['card-meta__settings']} aria-label={`${formatTakeName(take)} の生成設定の詳細を表示`} onClick={onOpenInfo}>
                     <TakeSettingChips take={take} kind={kind} groupSize={groupSize} />
-                </span>
+                </button>
             </Tooltip>
             <TakeTimeStamp take={take} now={now} className={styles['card-meta__time']} />
         </div>
@@ -534,11 +589,10 @@ function CardPromptRow({
                     <span className="inline-flex shrink-0">
                         <Button
                             size="sm"
-                            variant="flat"
-                            color={isMatchingDraft === true ? 'default' : 'primary'}
+                            variant="light"
                             isDisabled={isMatchingDraft === true}
-                            className={styles['card-header__restore']}
-                            startContent={<Icon icon="solar:history-linear" width="16" />}
+                            className={`control ${styles['card-header__restore']}`}
+                            startContent={<Icon icon="solar:restart-linear" width="16" />}
                             onPress={onRestorePrompt}
                         >
                             プロンプト・設定を復元
@@ -593,7 +647,7 @@ function RatingStars({ take, kind, axis, label, countSuffix, isDisabled, onRate 
                     : '手動で固定した全体評価です。Alt+同じ数字で固定を外すと、カットの評価から自動で求めます'}
                 >
                     <span className={styles['rating__manual']} tabIndex={0} aria-label={take.isLegacyRating === true ? '以前の全体評価' : '手動で固定した全体評価'}>
-                        <Icon icon={take.isLegacyRating === true ? 'solar:history-linear' : 'solar:pin-bold'} width="13" />
+                        <Icon icon={take.isLegacyRating === true ? 'solar:archive-linear' : 'solar:pin-bold'} width="13" />
                     </span>
                 </Tooltip>
             )}
@@ -900,12 +954,15 @@ export function GenerationProgress({ take, now, isCompact = false }: { take: Tak
 }
 
 
-// ***** 下の操作 *****
+// ***** プレイヤーより上の操作バー *****
 
 /**
- * カードの下の操作 (このフレームを使う・素材ツールで開く・本生成・メモ)
+ * 見出しの右側に置く操作ボタン群 (このフレームを使う・素材加工・本生成)
+ *
+ * ボタンはすべて標準コントロール (global.scss の .control と .control-segment) の面と枠で揃え、操作対象が無いときは何も出さない。
+ * 素材加工の入口はこのボタン1つにまとめ、「このフレームを使う」のメニューには置き場所を選ぶ保存だけを置く。
  */
-function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCompleted, onCaptureFrame, onOpenInMaterials, onQuickMaterial, onMemoChange, onFinalize, onModeChange }: TakeCardProps & { isCompleted: boolean }) {
+function CardActionBar({ kind, focusTake: take, mode, finalizeOptions, layout, isCompleted, onCaptureFrame, onOpenInMaterials, onQuickMaterial, onFinalize, onModeChange }: TakeCardProps & { isCompleted: boolean }) {
     const finalizeResolution = useSignal(finalizeOptions[0]?.resolution ?? '');
     const runningAction = useSignal<'capture' | 'choose' | null>(null);
     const isVideo = kind === 'video' && take.fileUrl !== null && isCompleted === true;
@@ -916,6 +973,13 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
         }
     }, [finalizeOptions, finalizeResolution]);
     const finalizeOption = finalizeOptions.find(option => option.resolution === finalizeResolution.value) ?? finalizeOptions[0] ?? null;
+
+    const showCapture = isVideo === true && mode === 'player';
+    const showMaterial = take.fileUrl !== null;
+    const showFinalize = take.isDraft === true && isCompleted === true && finalizeOption !== null;
+    if (showCapture === false && showMaterial === false && showFinalize === false) {
+        return null;
+    }
 
     /**
      * このカードの動画要素を取得する
@@ -964,12 +1028,11 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
         }
     };
 
-    // 生成中・失敗のテイクには、メモだけを残す
     return (
-        <div className={styles['card-footer']}>
-            {isVideo === true && mode === 'player' && (
-                <ButtonGroup size="sm" variant="flat" className="shrink-0">
-                    <Tooltip content="再生か一時停止しているフレームを、元の解像度の画像として直前の置き場所に保存します">
+        <div className={styles['card-actions']}>
+            {showCapture === true && (
+                <ButtonGroup size="sm" variant="light" className="control-segment shrink-0">
+                    <Tooltip content="再生か一時停止しているフレームを、元の解像度の画像として直前の置き場所に保存します" placement="bottom">
                         <Button
                             isLoading={runningAction.value === 'capture'}
                             isDisabled={runningAction.value === 'choose'}
@@ -998,12 +1061,8 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                         </DropdownTrigger>
                         <DropdownMenu
                             aria-label="このフレームの使い方"
-                            onAction={(key) => {
+                            onAction={() => {
                                 const video = findVideo();
-                                if (key === 'quick-material' && onQuickMaterial !== undefined) {
-                                    onQuickMaterial(video !== null ? video.currentTime : 0);
-                                    return;
-                                }
                                 if (video === null) {
                                     onModeChange('player');
                                     void showSnackbar('info', 'プレイヤーへ切り替えました。使いたいフレームで止めて、もう一度選んでください。');
@@ -1013,22 +1072,18 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                             }}
                         >
                             <DropdownItem key="choose" startContent={<Icon icon="solar:folder-open-linear" width="18" />}>置き場所を選んで保存</DropdownItem>
-                            {onQuickMaterial !== undefined ? (
-                                <DropdownItem key="quick-material" startContent={<Icon icon="solar:scissors-square-linear" width="18" />}>クイック加工 (背景除去・切り抜き)</DropdownItem>
-                            ) : null}
                         </DropdownMenu>
                     </Dropdown>
                 </ButtonGroup>
             )}
-            {take.fileUrl !== null && (
-                <Tooltip content={onQuickMaterial !== undefined ? 'ページ遷移なしで背景除去・切り抜きを行います (モーダル内からフル素材ツールも開けます)' : '素材ツールで開きます (背景の除去・切り抜きなど)'}>
+            {showMaterial === true && (
+                <Tooltip content={onQuickMaterial !== undefined ? 'ページ遷移なしで背景除去・切り抜きを行います (モーダル内からフル素材ツールも開けます)' : '素材ツールで開きます (背景の除去・切り抜きなど)'} placement="bottom">
                     <Button
                         size="sm"
                         variant="light"
-                        className="shrink-0"
-                        isIconOnly={layout === 'mobile'}
+                        className="control shrink-0"
                         aria-label={onQuickMaterial !== undefined ? 'クイック素材加工' : '素材ツールで開く'}
-                        startContent={layout === 'desktop' ? <Icon icon="solar:magic-stick-3-linear" width="18" /> : undefined}
+                        startContent={<Icon icon="solar:magic-stick-3-linear" width="18" />}
                         onPress={(event) => {
                             if (onQuickMaterial !== undefined) {
                                 const seconds = currentSeconds(event.target) ?? 0;
@@ -1038,16 +1093,17 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                             }
                         }}
                     >
-                        {layout === 'desktop' ? (onQuickMaterial !== undefined ? '素材加工' : '素材ツールで開く') : <Icon icon="solar:magic-stick-3-linear" width="18" />}
+                        {/* スマホでもアイコンだけにせず、短いラベルを残す */}
+                        {onQuickMaterial !== undefined ? (layout === 'desktop' ? '素材加工' : '加工') : (layout === 'desktop' ? '素材ツールで開く' : '素材ツール')}
                     </Button>
                 </Tooltip>
             )}
             {/* 下書きのテイクだけ、解像度を選んで本生成できる */}
-            {take.isDraft === true && isCompleted === true && finalizeOption !== null && (
+            {showFinalize === true && (
                 <div className="flex shrink-0 items-center">
                     <Dropdown placement="top">
                         <DropdownTrigger>
-                            <Button size="sm" variant="flat" className="rounded-r-none" aria-label={`本生成の解像度: ${finalizeResolution.value}`} endContent={<Icon icon="solar:alt-arrow-down-linear" width="14" />}>
+                            <Button size="sm" variant="light" className="control rounded-r-none" aria-label={`本生成の解像度: ${finalizeResolution.value}`} endContent={<Icon icon="solar:alt-arrow-down-linear" width="14" />}>
                                 {finalizeResolution.value}
                             </Button>
                         </DropdownTrigger>
@@ -1080,9 +1136,185 @@ function CardFooter({ kind, focusTake: take, mode, finalizeOptions, layout, isCo
                     />
                 </div>
             )}
-            <TakeMemo key={take.takeId} take={take} field="memo" onMemoChange={onMemoChange} />
-            {take.agentMemo !== '' && <TakeMemo key={`${take.takeId}-agent`} take={take} field="agentMemo" onMemoChange={onMemoChange} />}
         </div>
+    );
+}
+
+
+// ***** プレイヤーより下の評価・感想ブロック *****
+
+/**
+ * カット単位の評価ブロック (アコーディオンで折りたたみ可能。折りたたみ時は1行の概要のみ表示)
+ */
+function CutEvaluationBlock({
+    take,
+    cuts,
+    activeCutId,
+    isOpen,
+    onToggle,
+    onSelectCut,
+    onRateCut,
+    onCutMemoChange,
+    onExportCuts,
+}: {
+    take: TakeItem;
+    cuts: TakeCutItem[];
+    activeCutId: string;
+    isOpen: boolean;
+    onToggle: () => void;
+    onSelectCut: TakeCardProps['onSelectCut'];
+    onRateCut: TakeCardProps['onRateCut'];
+    onCutMemoChange: TakeCardProps['onCutMemoChange'];
+    onExportCuts: TakeCardProps['onExportCuts'];
+}) {
+    const ratedCount = cuts.filter(cut => cut.rating !== null).length;
+    return (
+        <section className={styles['eval-block']} aria-label={`${formatTakeName(take)} のカット評価`}>
+            <div
+                className={`${styles['eval-block__header']} ${styles['eval-block__header--clickable']}`}
+                onClick={(event) => {
+                    // 折りたたみ時のカットバッジボタンなど、内側の別操作ボタン以外はどこを押しても開閉する
+                    if (event.target instanceof HTMLElement && event.target.closest('button[data-eval-toggle="false"], .eval-block__summary button') !== null) {
+                        return;
+                    }
+                    if (event.target instanceof HTMLElement && event.target.closest('button') !== null && event.target.closest('[data-eval-toggle="true"]') === null) {
+                        return;
+                    }
+                    onToggle();
+                }}
+            >
+                <button
+                    type="button"
+                    data-eval-toggle="true"
+                    className={styles['eval-block__toggle']}
+                    aria-expanded={isOpen}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        onToggle();
+                    }}
+                >
+                    <Icon icon={isOpen === true ? 'solar:alt-arrow-down-linear' : 'solar:alt-arrow-right-linear'} width="14" className="shrink-0" />
+                    <span className={styles['eval-block__title']}>カット評価</span>
+                    <span className={styles['eval-block__count']}>{ratedCount}/{cuts.length}</span>
+                </button>
+                {isOpen === false && (
+                    <div className={styles['eval-block__summary']}>
+                        <TakeCutsSection
+                            take={take}
+                            cuts={cuts}
+                            activeCutId={activeCutId}
+                            isExpanded={false}
+                            onSelectCut={onSelectCut}
+                            onRateCut={onRateCut}
+                            onCutMemoChange={onCutMemoChange}
+                            onExportCuts={onExportCuts}
+                        />
+                    </div>
+                )}
+            </div>
+            {isOpen === true && (
+                <div className={styles['eval-block__body']}>
+                    <TakeCutsSection
+                        take={take}
+                        cuts={cuts}
+                        activeCutId={activeCutId}
+                        isExpanded={true}
+                        onSelectCut={onSelectCut}
+                        onRateCut={onRateCut}
+                        onCutMemoChange={onCutMemoChange}
+                        onExportCuts={onExportCuts}
+                    />
+                </div>
+            )}
+        </section>
+    );
+}
+
+/**
+ * 総評ブロック (アコーディオンで折りたたみ可能。展開時は映像・音声の星の下に人間とエージェントの感想を表示)
+ */
+function OverallEvaluationBlock({
+    take,
+    kind,
+    countSuffix,
+    isCompleted,
+    isOpen,
+    onToggle,
+    onRate,
+    onMemoChange,
+}: {
+    take: TakeItem;
+    kind: SessionKind;
+    countSuffix: string;
+    isCompleted: boolean;
+    isOpen: boolean;
+    onToggle: () => void;
+    onRate: TakeCardProps['onRate'];
+    onMemoChange: TakeCardProps['onMemoChange'];
+}) {
+    const isImage = kind === 'image';
+    const axes: readonly RatingAxis[] = isImage === true || take.hasAudio === false ? ['video'] : ['video', 'audio'];
+    // 折りたたみ時の1行概要に使うメモの先頭行 (人間の感想を優先し、なければエージェントの感想)
+    const memoPreview = (take.memo.split('\n').find(line => line.trim() !== '')
+        ?? take.agentMemo.split('\n').find(line => line.trim() !== '')
+        ?? '').trim();
+
+    return (
+        <section className={styles['eval-block']} aria-label={`${formatTakeName(take)} の総評`}>
+            <button
+                type="button"
+                className={`${styles['eval-block__header']} ${styles['eval-block__header--clickable']}`}
+                aria-expanded={isOpen}
+                onClick={onToggle}
+            >
+                <span className={styles['eval-block__toggle-inner']}>
+                    <Icon icon={isOpen === true ? 'solar:alt-arrow-down-linear' : 'solar:alt-arrow-right-linear'} width="14" className="shrink-0" />
+                    <span className={styles['eval-block__title']}>総評</span>
+                </span>
+                {isOpen === false && (
+                    <span className={styles['eval-block__summary']}>
+                        <span className={styles['eval-block__summary-stars']}>
+                            {axes.map((axis) => {
+                                const value = take.ratings[axis];
+                                const axisLabel = isImage === true ? '評価' : axis === 'video' ? '映像' : '音声';
+                                return (
+                                    <span key={axis} className={[styles['eval-block__star-chip'], value !== null ? styles['eval-block__star-chip--rated'] : ''].join(' ')}>
+                                        <span>{axisLabel}</span>
+                                        <Icon icon={value !== null ? 'solar:star-bold' : 'solar:star-linear'} width="11" />
+                                        <span>{value ?? '–'}</span>
+                                    </span>
+                                );
+                            })}
+                        </span>
+                        {memoPreview !== '' && (
+                            <span className={styles['eval-block__summary-text']}>{memoPreview}</span>
+                        )}
+                    </span>
+                )}
+            </button>
+            {isOpen === true && (
+                <div className={styles['eval-block__body']}>
+                    <div className={styles['eval-block__ratings']}>
+                        {axes.map(axis => (
+                            <RatingStars
+                                key={axis}
+                                take={take}
+                                kind={kind}
+                                axis={axis}
+                                label={isImage === true ? '評価' : axis === 'video' ? '映像' : '音声'}
+                                countSuffix={countSuffix}
+                                isDisabled={isCompleted === false}
+                                onRate={value => onRate(axis, value)}
+                            />
+                        ))}
+                    </div>
+                    <div className={styles['eval-block__memos']}>
+                        <TakeMemo key={take.takeId} take={take} field="memo" onMemoChange={onMemoChange} />
+                        {take.agentMemo !== '' && <TakeMemo key={`${take.takeId}-agent`} take={take} field="agentMemo" onMemoChange={onMemoChange} />}
+                    </div>
+                </div>
+            )}
+        </section>
     );
 }
 

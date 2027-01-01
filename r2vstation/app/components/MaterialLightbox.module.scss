@@ -1,0 +1,420 @@
+// PC では一覧の上に浮かぶダイアログで素材を拡大表示する
+// 上に開くモーダル (HeroUI の z-50) より後ろ、アプリの画面より前に重ねる
+.material-lightbox {
+    --lightbox-dim: 1;
+
+    position: fixed;
+    inset: 0;
+    z-index: 45;
+    display: flex;
+    overflow: hidden;
+    background: rgb(0 0 0 / calc(var(--lightbox-dim) * 0.92));
+    color: rgb(var(--text-normal));
+    outline: none;
+    opacity: 0;
+    // 画像やボタンを押したときに文字が選択されないようにする (情報欄の読む文だけ選択できるように戻す)
+    user-select: none;
+    transition: opacity 0.18s ease;
+
+    &--visible {
+        opacity: 1;
+    }
+
+    // PC: 全面を黒く塗らずに半透明の暗幕をかけ、その上に角丸の枠を浮かべて、後ろのフォルダと一覧が透けて見えるようにする
+    &--dialog {
+        // アプリの画面がもともと暗いので、暗幕を濃くすると後ろが見えなくなる。一覧のタイルの並びが分かる濃さに留める
+        background: rgb(14 10 11 / 0.5);
+        backdrop-filter: blur(4px);
+
+        .material-lightbox__frame {
+            inset: 20px;
+            border: 1px solid rgb(var(--color-border-light));
+            border-radius: 16px;
+            background: rgb(var(--background-dark));
+            box-shadow: 0 24px 64px rgb(0 0 0 / 0.6);
+        }
+
+        // ダイアログの上端のバーは画像に重ねず、枠の一部として置く
+        .material-lightbox__bar {
+            background: rgb(var(--background-dark));
+            border-bottom: 1px solid rgb(var(--color-border));
+        }
+
+        .material-lightbox__stage {
+            top: 52px;
+        }
+
+        .material-lightbox__slide {
+            padding: 16px;
+        }
+    }
+
+    &__frame {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        overflow: hidden;
+        background: rgb(0 0 0 / var(--lightbox-dim));
+    }
+
+    &__main {
+        position: relative;
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 100%;
+    }
+
+    &__bar {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 3;
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        height: calc(52px + env(safe-area-inset-top));
+        padding: env(safe-area-inset-top) 8px 0;
+        background: linear-gradient(to bottom, rgb(0 0 0 / 0.65), rgb(0 0 0 / 0));
+    }
+
+    &__button {
+        flex-shrink: 0;
+        color: rgb(var(--text-normal));
+    }
+
+    &__title {
+        display: flex;
+        align-items: baseline;
+        flex: 1 1 auto;
+        gap: 10px;
+        min-width: 0;
+        margin: 0 6px;
+    }
+
+    &__name {
+        min-width: 0;
+        overflow: hidden;
+        font-size: 14px;
+        font-weight: 700;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__position {
+        flex-shrink: 0;
+        color: rgb(var(--text-light));
+        font-size: 12.5px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    &__stage {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+        // 横の送りと縦のシートの操作は自前で扱うので、ブラウザのスクロールやズームの身振りを止める
+        touch-action: none;
+    }
+
+    &__track {
+        position: absolute;
+        inset: 0;
+        will-change: transform;
+    }
+
+    &__slide {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 100%;
+        // 画像の大きさを、スライドの大きさに対する割合 (cqw・cqh) で決めるため
+        container-type: size;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    &__image {
+        max-width: 100%;
+        max-height: 100%;
+        background-position: center;
+        background-repeat: no-repeat;
+        background-size: contain;
+        object-fit: contain;
+        user-select: none;
+        -webkit-user-drag: none;
+
+        // 原寸の画像を読み込めたら、透過した部分が分かるよう市松模様を敷く
+        &--loaded {
+            background-color: rgb(var(--background-light));
+            background-image: conic-gradient(rgb(var(--background-light-hover)) 25%, transparent 0 50%, rgb(var(--background-light-hover)) 0 75%, transparent 0);
+            background-size: 20px 20px;
+        }
+    }
+
+    &__video {
+        display: flex;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        border-radius: 8px;
+    }
+
+    // 前後の矢印 (マウスを動かしている間だけ出す。タッチの端末ではスワイプで送るので出さない)
+    &__nav {
+        position: absolute;
+        top: 50%;
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 52px;
+        height: 52px;
+        margin-top: -26px;
+        border-radius: 50%;
+        background: rgb(0 0 0 / 0.45);
+        color: rgb(var(--text-normal));
+        cursor: pointer;
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity 0.3s, visibility 0.3s, background-color 0.14s;
+
+        &:hover {
+            background: rgb(var(--color-primary) / 0.85);
+        }
+
+        &--prev {
+            left: 20px;
+        }
+
+        &--next {
+            right: 20px;
+        }
+
+        &--hidden {
+            display: none;
+        }
+
+        @media (hover: none) {
+            display: none;
+        }
+    }
+
+    // 拡大している間の縮小図と拡大率のスライダー (矢印と同じく、マウスを動かしている間だけ出す)
+    &__zoom {
+        position: absolute;
+        top: 64px;
+        right: 16px;
+        z-index: 3;
+        width: 264px;
+        padding: 10px;
+        border: 1px solid rgb(var(--color-border-light));
+        border-radius: 12px;
+        background: rgb(var(--background-light) / 0.94);
+        box-shadow: 0 6px 20px rgb(0 0 0 / 0.45);
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity 0.3s, visibility 0.3s;
+        user-select: none;
+
+        @media (hover: none) {
+            display: none;
+        }
+    }
+
+    &__zoom-map {
+        position: relative;
+        overflow: hidden;
+        border-radius: 6px;
+        cursor: pointer;
+        touch-action: none;
+    }
+
+    &__zoom-image {
+        display: block;
+        width: 100%;
+        -webkit-user-drag: none;
+    }
+
+    &__zoom-view {
+        position: absolute;
+        border: 2px solid rgb(var(--text-normal));
+        border-radius: 3px;
+        box-shadow: 0 0 0 9999px rgb(0 0 0 / 0.45);
+        pointer-events: none;
+    }
+
+    &__zoom-slider {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        margin-top: 6px;
+    }
+
+    &__zoom-value {
+        flex-shrink: 0;
+        width: 34px;
+        color: rgb(var(--text-light));
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        text-align: right;
+    }
+
+    &--control {
+        .material-lightbox__nav,
+        .material-lightbox__zoom {
+            opacity: 1;
+            visibility: visible;
+        }
+    }
+
+    // 情報パネル (横画面): 右からせり出して画像の幅を押し縮める
+    &__info {
+        display: flex;
+        flex-direction: column;
+        flex-shrink: 0;
+        width: 320px;
+        height: 100%;
+        margin-right: -320px;
+        border-left: 1px solid rgb(var(--color-border));
+        background: rgb(var(--background-normal));
+        color: rgb(var(--text-normal));
+        transition: margin-right 0.36s cubic-bezier(0.26, 0.68, 0.55, 0.99);
+    }
+
+    &__info-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-shrink: 0;
+        height: 52px;
+        padding: 0 8px 0 16px;
+        border-bottom: 1px solid rgb(var(--color-border));
+        font-size: 14px;
+    }
+
+    &__info-scroll {
+        flex: 1 1 auto;
+        min-height: 0;
+        padding: 14px 16px 24px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        // 横の操作は前後の送りに使うので、ブラウザには縦のスクロールだけを任せる
+        touch-action: pan-y;
+        user-select: text;
+    }
+
+    &__info-name {
+        font-size: 15px;
+        font-weight: 700;
+        line-height: 1.6;
+        word-break: break-all;
+    }
+
+    &__info-list {
+        display: grid;
+        grid-template-columns: 56px minmax(0, 1fr);
+        gap: 6px 10px;
+        margin-top: 10px;
+        font-size: 13px;
+        line-height: 1.6;
+
+        dt {
+            color: rgb(var(--text-placeholder));
+        }
+
+        dd {
+            min-width: 0;
+            color: rgb(var(--text-light));
+            word-break: break-all;
+        }
+    }
+
+    &__info-path {
+        font-size: 12px;
+    }
+
+    &__info-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 14px;
+    }
+
+    &__info-heading {
+        margin-top: 18px;
+        margin-bottom: 6px;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        font-weight: 700;
+    }
+
+    &__info-empty {
+        color: rgb(var(--text-placeholder));
+        font-size: 12px;
+        line-height: 1.6;
+    }
+
+    &__job {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        padding: 6px 8px;
+        border-radius: 6px;
+        font-size: 13px;
+        text-align: left;
+
+        &:hover {
+            background: hsl(var(--color-entry-current) / 0.4);
+        }
+    }
+
+    &__job-status {
+        flex-shrink: 0;
+        color: rgb(var(--text-light));
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    &--info:not(&--portrait) &__info {
+        margin-right: 0;
+    }
+
+    // 縦画面: 情報は画像の下に開くシートにする (写真アプリと同じく、16:9 の画像の下の余白に開く)
+    &--portrait {
+        .material-lightbox__main {
+            position: absolute;
+            inset: 0;
+        }
+
+        .material-lightbox__stage {
+            inset: auto 0;
+        }
+
+        .material-lightbox__info {
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            z-index: 4;
+            width: auto;
+            height: auto;
+            margin-right: 0;
+            padding-bottom: env(safe-area-inset-bottom);
+            border-left: none;
+            border-radius: 16px 16px 0 0;
+            box-shadow: 0 -4px 16px rgb(0 0 0 / 0.3);
+        }
+    }
+
+    &__sheet-handle {
+        flex-shrink: 0;
+        width: 40px;
+        height: 4px;
+        margin: 10px auto 6px;
+        border-radius: 2px;
+        background: rgb(var(--text-placeholder));
+        cursor: pointer;
+    }
+}

@@ -1,4 +1,4 @@
-import { Button, Input, ModalBody, ModalContent, ModalFooter, ModalHeader, Tooltip } from '@heroui/react';
+import { Button, Dropdown, DropdownItem, DropdownMenu, DropdownTrigger, Input, ModalBody, ModalContent, ModalFooter, ModalHeader, Tooltip } from '@heroui/react';
 import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import dayjs from 'dayjs';
@@ -102,42 +102,52 @@ export function SessionList({
                 <div className="flex items-center gap-1">
                     <ProjectSwitcherButton projectId={currentProjectId} projectName={currentProjectName} fullWidth />
                 </div>
-                {/* 動画と画像のセッションを、それぞれ1回で作る (狭い左ペインでも文字が切れないコンパクト表記) */}
-                <div className="mt-1 flex gap-1">
-                    <Tooltip content="新しい動画のセッションを作ります" placement="bottom">
-                        <Button
-                            size="sm"
-                            color="primary"
-                            variant="flat"
-                            className="min-w-0 flex-1 px-2"
-                            isLoading={creatingKind.value === 'video'}
-                            isDisabled={creatingKind.value === 'image'}
-                            startContent={creatingKind.value !== 'video' ? <Icon icon="solar:videocamera-add-linear" width="17" /> : undefined}
-                            onPress={() => void handleCreate('video')}
+                {/* 動画・画像のセッション作成を「新しいセッション」ドロップダウン1つにまとめ、誤って即生成する不安をなくす */}
+                <div className="mt-1">
+                    <Dropdown placement="bottom-start">
+                        <DropdownTrigger>
+                            <Button
+                                size="sm"
+                                color="primary"
+                                variant="flat"
+                                fullWidth
+                                isLoading={creatingKind.value !== null}
+                                startContent={creatingKind.value === null ? <Icon icon="solar:add-circle-linear" width="17" /> : undefined}
+                                endContent={<Icon icon="solar:alt-arrow-down-linear" width="14" className="ml-auto shrink-0" />}
+                            >
+                                新しいセッション
+                            </Button>
+                        </DropdownTrigger>
+                        <DropdownMenu
+                            aria-label="新しいセッションを作成"
+                            onAction={(key) => {
+                                if (key === 'video' || key === 'image') {
+                                    void handleCreate(key);
+                                }
+                            }}
                         >
-                            動画を追加
-                        </Button>
-                    </Tooltip>
-                    <Tooltip content="新しい画像のセッションを作ります" placement="bottom">
-                        <Button
-                            size="sm"
-                            color="primary"
-                            variant="flat"
-                            className="min-w-0 flex-1 px-2"
-                            isLoading={creatingKind.value === 'image'}
-                            isDisabled={creatingKind.value === 'video'}
-                            startContent={creatingKind.value !== 'image' ? <Icon icon="solar:gallery-add-linear" width="17" /> : undefined}
-                            onPress={() => void handleCreate('image')}
-                        >
-                            画像を追加
-                        </Button>
-                    </Tooltip>
+                            <DropdownItem
+                                key="video"
+                                description="動画生成 AI でテイクを作るセッション"
+                                startContent={<Icon icon="solar:videocamera-add-linear" width="18" />}
+                            >
+                                動画セッションを作成
+                            </DropdownItem>
+                            <DropdownItem
+                                key="image"
+                                description="画像生成 AI で参照・素材を作るセッション"
+                                startContent={<Icon icon="solar:gallery-add-linear" width="18" />}
+                            >
+                                画像セッションを作成
+                            </DropdownItem>
+                        </DropdownMenu>
+                    </Dropdown>
                 </div>
             </div>
 
             <ul ref={listScrollRef} className={`${styles['session-list__items']} scrollbar-thin`} aria-label="セッション">
                 {sessions.length === 0 && (
-                    <li className={styles['session-list__empty']}>まだセッションはありません。「動画を作る」か「画像を作る」から作れます。</li>
+                    <li className={styles['session-list__empty']}>まだセッションはありません。「新しいセッション」から動画または画像のセッションを作れます。</li>
                 )}
                 {sessions.map(session => (
                     <SessionRow

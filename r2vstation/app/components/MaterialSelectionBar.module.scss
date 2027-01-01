@@ -1,0 +1,53 @@
+// 一覧の下端の中央に浮かぶピル型のバー
+.material-selection-bar {
+    position: absolute;
+    left: 50%;
+    bottom: 20px;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: calc(100% - 24px);
+    height: 52px;
+    padding: 0 8px 0 6px;
+    border: 1px solid rgb(var(--color-border-light));
+    border-radius: 9999px;
+    background: rgb(var(--background-light) / 0.96);
+    box-shadow: 0 10px 32px rgb(0 0 0 / 0.5);
+    opacity: 0;
+    visibility: hidden;
+    transform: translate(-50%, 16px);
+    transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s;
+    backdrop-filter: blur(8px);
+
+    &--visible {
+        opacity: 1;
+        visibility: visible;
+        transform: translate(-50%, 0);
+    }
+
+    // スマホは下端のナビゲーションに重ならないよう、PC と同じく一覧の枠の下端に浮かべ、幅を詰める
+    &--mobile {
+        bottom: 12px;
+        gap: 2px;
+        height: 50px;
+        padding: 0 6px 0 4px;
+    }
+
+    &__count {
+        flex-shrink: 0;
+        margin: 0 6px 0 2px;
+        color: rgb(var(--text-normal));
+        font-size: 14px;
+        font-variant-numeric: tabular-nums;
+        font-weight: 700;
+        white-space: nowrap;
+    }
+
+    &__actions {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        min-width: 0;
+    }
+}

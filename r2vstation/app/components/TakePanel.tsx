@@ -5,11 +5,12 @@ import { useEffect, useRef } from 'react';
 
 import { AppModal } from '~/components/AppModal';
 import { ContextMenu } from '~/components/ContextMenu';
+import { CutQuickLookModal } from '~/components/CutQuickLookModal';
 import { formatTakeName } from '~/components/GenerateViewModels';
 import { GenerationProgress, MemoTakeCard, isRunning, takeStatusBadge } from '~/components/TakeCard';
 import { CutListRow, findCutAt } from '~/components/TakeCuts';
 import { TakeInfoModal } from '~/components/TakeInfoModal';
-import { TakeSummary, TakeTimeStamp } from '~/components/TakeMeta';
+import { TakeTimeStamp } from '~/components/TakeMeta';
 import { VideoPlayer } from '~/components/VideoPlayer';
 import { showSnackbar } from '~/contexts/snackbar';
 import { useLongPress } from '~/hooks/useLongPress';
@@ -27,37 +28,37 @@ import type { FeedView, RatingFilter, TakeDisplayMode, TakeFilter, UnratedScope 
 import type { IEntryListSelectionResult } from '~/utils/EntryListSelection';
 
 
-/** 評価と採否の絞り込みのチップ (評価の高い順に、AI との照らし合わせ・未評価・不採用を後に)。isVideoOnly はカットを持つ動画のセッションだけに出す */
-const RATING_FILTERS: { key: RatingFilter; label: string; imageLabel?: string; description: string; imageDescription?: string; isVideoOnly?: boolean }[] = [
-    { key: 'all', label: 'すべて', description: '不採用を含むすべてのテイク' },
-    { key: 'bestCut', label: '本命カット', imageLabel: '本命', description: '本命 (★4) のカットがあるか、音声が「本命」のテイク', imageDescription: '「本命」の画像' },
-    { key: 'usableCut', label: '使えるカット', imageLabel: '使える', description: '★3 以上のカットがあるテイク', imageDescription: '★3 以上の画像' },
-    { key: 'overall4', label: '総合★4以上', description: '映像の全体評価が★4 以上のテイク', imageDescription: '★4 以上の画像' },
-    { key: 'agentBest', label: 'AI 本命候補', description: '人間がまだ評価していない、AI の合議が★4 のカットがあるテイク', isVideoOnly: true },
-    { key: 'divergent', label: '評価乖離', description: '人間と AI の評価が2段階以上離れているか、AI の採点が割れているカットがあるテイク', isVideoOnly: true },
-    { key: 'unrated', label: '未評価', description: 'まだ評価していないテイク (不採用を除く)' },
-    { key: 'rejected', label: '不採用', description: '不採用にしたテイク' },
+/**
+ * 評価と採否の絞り込みの選択肢 (評価の高い順に、AI との照らし合わせ・未評価・不採用を後に)
+ *
+ * group はメニューの区分で、basic は人間の評価と採否、condition は全体評価と AI との照らし合わせ。isVideoOnly はカットを持つ動画のセッションだけに出す。
+ */
+const RATING_FILTERS: { key: RatingFilter; label: string; imageLabel?: string; description: string; imageDescription?: string; group: 'basic' | 'condition'; isVideoOnly?: boolean }[] = [
+    { key: 'all', label: 'すべて', description: '不採用を含むすべてのテイク', group: 'basic' },
+    { key: 'bestCut', label: '本命カット', imageLabel: '本命', description: '本命 (★4) のカットがあるか、音声が「本命」のテイク', imageDescription: '「本命」の画像', group: 'basic' },
+    { key: 'usableCut', label: '使えるカット', imageLabel: '使える', description: '★3 以上のカットがあるテイク', imageDescription: '★3 以上の画像', group: 'basic' },
+    { key: 'overall4', label: '総合★4以上', description: '映像の全体評価が★4 以上のテイク', imageDescription: '★4 以上の画像', group: 'condition' },
+    { key: 'agentBest', label: 'AI 本命候補', description: '人間がまだ評価していない、AI の合議が★4 のカットがあるテイク', group: 'condition', isVideoOnly: true },
+    { key: 'divergent', label: '評価乖離', description: '人間と AI の評価が2段階以上離れているか、AI の採点が割れているカットがあるテイク', group: 'condition', isVideoOnly: true },
+    { key: 'unrated', label: '未評価', description: 'まだ評価していないテイク (不採用を除く)', group: 'basic' },
+    { key: 'rejected', label: '不採用', description: '不採用にしたテイク', group: 'basic' },
 ];
 
-/** 未評価の絞り込みの範囲の表示名と、チップの説明と、切り替えボタンの説明 */
-const UNRATED_SCOPES: Record<UnratedScope, { label: string; summary: string; toggleDescription: string }> = {
-    all: {
-        label: '全カット',
-        summary: 'すべてのカットが未評価のテイク (不採用を除く)',
-        toggleDescription: 'すべてのカットが未評価のテイクを出しています。押すと、評価済みと未評価のカットが混ざっているテイクに切り替えます',
-    },
-    partial: {
-        label: '一部',
-        summary: '評価済みと未評価のカットが混ざっているテイク (不採用を除く)',
-        toggleDescription: '評価済みと未評価のカットが混ざっているテイクを出しています。押すと、すべてのカットが未評価のテイクに切り替えます',
-    },
+/** 未評価の絞り込みの範囲の表示名と説明 */
+const UNRATED_SCOPES: Record<UnratedScope, { label: string; summary: string }> = {
+    all: { label: '全カット', summary: 'すべてのカットが未評価のテイク (不採用を除く)' },
+    partial: { label: '一部', summary: '評価済みと未評価のカットが混ざっているテイク (不採用を除く)' },
 };
 
-/** 結果の並べ方の切り替え (カット一覧はカットを持つ動画のセッションだけ) */
-const FEED_VIEWS: { key: FeedView; label: string; icon: string; isVideoOnly?: boolean }[] = [
-    { key: 'flow', label: '流れ (生成ごとのカードを縦に並べる)', icon: 'solar:list-linear' },
-    { key: 'grid', label: '格子 (縮小画像を並べる)', icon: 'solar:widget-4-linear' },
-    { key: 'cuts', label: 'カット一覧 (条件に合うカットを並べ、まとめて書き出す)', icon: 'solar:video-frame-cut-linear', isVideoOnly: true },
+/**
+ * 結果の並べ方の切り替え (カット一覧はカットを持つ動画のセッションだけ)
+ *
+ * label はボタンに出す短い名前、name は読み上げに使う正式な名前 (表示の名前で始める)。
+ */
+const FEED_VIEWS: { key: FeedView; label: string; name: string; description: string; icon: string; isVideoOnly?: boolean }[] = [
+    { key: 'flow', label: '流れ', name: '流れ', description: '生成ごとのカードを縦に並べます', icon: 'solar:hamburger-menu-linear' },
+    { key: 'grid', label: '格子', name: '格子', description: '縮小画像を並べます', icon: 'solar:widget-4-linear' },
+    { key: 'cuts', label: 'カット', name: 'カット一覧', description: '条件に合うカットを並べ、まとめて書き出します', icon: 'solar:scissors-linear', isVideoOnly: true },
 ];
 
 /** モデルの絞り込みで、手で追加したテイク (生成の記録がない) をまとめる名前 */
@@ -73,33 +74,64 @@ const SCROLL_SETTLE_MS = 140;
 const IMAGE_VIEWED_DWELL_MS = 800;
 
 /** キー操作の一覧 (? で出す) */
-const KEYBOARD_SHORTCUTS: { keys: string[]; description: string }[] = [
-    { keys: ['↑', '↓'], description: '前後のカードへ移って中央に寄せる (←→ も同じ。Shift で範囲を選ぶ。カット一覧ではカットを移る)' },
-    { keys: ['1', '2', '3', '4'], description: '再生中か選んでいるカットを評価 (★1 不可〜★4 本命)。同じキーで外す。カット一覧では選んだ全カットにかかる' },
-    { keys: ['0'], description: '再生中か選んでいるカットの評価を外す (カット一覧では選んだ全カット)' },
-    { keys: ['[', ']'], description: '前後のカットへ移る。選んだカットはループ再生中にその区間だけを繰り返す (カット一覧では前後の行へ移る)' },
-    { keys: ['Alt', '1〜5'], description: '映像の全体評価を手動で固定する。固定している値と同じキーか Alt+0 で外し、カットの評価から自動で求める (カット一覧では無効)' },
-    { keys: ['Shift', '1', '2', '3'], description: '音声を評価。同じキーか Shift+0 で外す (音声なしで生成したテイクは対象外)' },
-    { keys: ['X'], description: '不採用にする / 不採用から戻す (カット一覧では無効)' },
-    { keys: ['T'], description: 'プレイヤーとタイル画像を切り替える' },
-    { keys: ['Enter'], description: 'カット一覧で、選んだカットを流れの表示で開く' },
-    { keys: ['Ctrl', 'A'], description: '表示しているすべてのテイク (カット一覧ではカット) を選ぶ' },
-    { keys: ['Ctrl', 'Z'], description: '直前の評価・不採用・メモの操作を元に戻す' },
-    { keys: ['?'], description: 'このキーの一覧を出す' },
+const KEYBOARD_SHORTCUT_GROUPS: { title: string; icon: string; items: { keys: string[]; description: string }[] }[] = [
+    {
+        title: '移動と選択',
+        icon: 'solar:arrow-right-linear',
+        items: [
+            { keys: ['↑', '↓'], description: '前後のカードへ移動 (←→ も可・Shift で範囲選択)' },
+            { keys: ['[', ']'], description: '前後のカットへ移動 (ループ時はその区間を再生)' },
+            { keys: ['Enter'], description: 'カット一覧で選んだカットを流れ表示で開く' },
+            { keys: ['Space'], description: 'カット一覧で選んだカットをクイックルックで再生 (開いたまま ↑↓ で切り替え)' },
+            { keys: ['Ctrl', 'A'], description: '表示中のテイク・カットをすべて選択' },
+        ],
+    },
+    {
+        title: '評価と採否',
+        icon: 'solar:star-linear',
+        items: [
+            { keys: ['1', '〜', '4'], description: '選択中のカットを評価 (★1〜★4・同じキーで解除)' },
+            { keys: ['0'], description: '選択中のカットの評価を外す' },
+            { keys: ['Alt', '1〜5'], description: '映像の全体評価を手動固定 (Alt+0 で自動算出へ)' },
+            { keys: ['Shift', '1〜3'], description: '音声を評価 (Shift+0 で解除)' },
+            { keys: ['X'], description: '不採用にする / 不採用から戻す' },
+            { keys: ['Ctrl', 'Z'], description: '直前の評価・不採用・メモ操作を元に戻す' },
+        ],
+    },
+    {
+        title: '表示とその他',
+        icon: 'solar:monitor-linear',
+        items: [
+            { keys: ['T'], description: 'プレイヤーとタイル画像を切り替え' },
+            { keys: ['?'], description: 'このキーボードショートカット一覧を表示' },
+        ],
+    },
 ];
 
 /** 画像のセッションのキー操作の一覧 (? で出す) */
-const IMAGE_KEYBOARD_SHORTCUTS: { keys: string[]; description: string }[] = [
-    { keys: ['←', '→'], description: '前後の画像へ移る (Shift で範囲を選ぶ)' },
-    { keys: ['↑', '↓'], description: '前後の組へ移って中央に寄せる' },
-    { keys: ['1', '2', '3', '4', '5'], description: '画像を評価。同じキーで外す' },
-    { keys: ['0'], description: '画像の評価を外す' },
-    { keys: ['X'], description: '不採用にする / 不採用から戻す' },
-    { keys: ['Enter'], description: '選んだ1枚を大きく見る' },
-    { keys: ['Esc'], description: '組の表示に戻る' },
-    { keys: ['Ctrl', 'A'], description: '表示しているすべての画像を選ぶ' },
-    { keys: ['Ctrl', 'Z'], description: '直前の評価・不採用・メモの操作を元に戻す' },
-    { keys: ['?'], description: 'このキーの一覧を出す' },
+const IMAGE_KEYBOARD_SHORTCUT_GROUPS: { title: string; icon: string; items: { keys: string[]; description: string }[] }[] = [
+    {
+        title: '移動と選択',
+        icon: 'solar:arrow-right-linear',
+        items: [
+            { keys: ['←', '→'], description: '前後の画像へ移動 (Shift で範囲選択)' },
+            { keys: ['↑', '↓'], description: '前後の組へ移動して中央に寄せる' },
+            { keys: ['Enter'], description: '選んだ1枚を大きく見る' },
+            { keys: ['Esc'], description: '組の表示に戻る' },
+            { keys: ['Ctrl', 'A'], description: '表示中の画像をすべて選択' },
+        ],
+    },
+    {
+        title: '評価と採否',
+        icon: 'solar:star-linear',
+        items: [
+            { keys: ['1', '〜', '5'], description: '画像を評価 (同じキーで解除)' },
+            { keys: ['0'], description: '画像の評価を外す' },
+            { keys: ['X'], description: '不採用にする / 不採用から戻す' },
+            { keys: ['Ctrl', 'Z'], description: '直前の評価・不採用・メモ操作を元に戻す' },
+            { keys: ['?'], description: 'このキーボードショートカット一覧を表示' },
+        ],
+    },
 ];
 
 /** 選んでいないカードに渡す本生成の選択肢 (毎回同じ配列を渡し、カードを描き直さないため) */
@@ -125,8 +157,6 @@ interface TakePanelProps {
     onCurrentTakeChange: (takeId: string, isExplicit: boolean) => void;
     /** 'desktop' は右端に地図を置き、'mobile' は結果の流れだけを画面いっぱいに出す */
     layout: 'desktop' | 'mobile';
-    /** 上部の帯の左端に置く部品 (セッションの一覧の開閉と、いまのセッションの名前) */
-    toolbarLeading?: ReactNode;
     /** 承認待ちと待ち行列のテイクの送る内容と見積もり */
     approvals: ApprovalItem[];
     budget: MonthlyBudget | null;
@@ -325,7 +355,7 @@ function toCards(takes: readonly TakeItem[], kind: SessionKind): Card[] {
  * 画面の外のカードは動画を読み込まず、縮小画像だけを出す。
  */
 export function TakePanel(props: TakePanelProps) {
-    const { sessionId, kind, takes, initialTakeId, layout, toolbarLeading, approvals, budget, revealRequest } = props;
+    const { sessionId, kind, takes, initialTakeId, layout, approvals, budget, revealRequest } = props;
     // カードは変わったものだけを描き直すので、カードに渡した操作が古い props を掴まないよう、操作は常に最新の props から呼ぶ
     const propsRef = useRef(props);
     propsRef.current = props;
@@ -359,6 +389,8 @@ export function TakePanel(props: TakePanelProps) {
     const cutAnchorIndex = useSignal<number | null>(null);
     const currentCutKey = useSignal<string | null>(null);
     const exportingCutKeys = useSignal<ReadonlySet<string>>(new Set());
+    // カット一覧のクイックルックを開いているか (見せるカットは currentCutKey に追随する)
+    const isQuickLookOpen = useSignal(false);
     const now = useSignal(Date.now());
     const scrollerRef = useRef<HTMLDivElement | null>(null);
     const mapRef = useRef<HTMLDivElement | null>(null);
@@ -427,6 +459,8 @@ export function TakePanel(props: TakePanelProps) {
         }
         if (currentCutKey.peek() !== null && visible.has(currentCutKey.peek()!) === false) {
             currentCutKey.value = null;
+            // 見せていたカットが隠れたら、クイックルックも閉じる (次にカットを選んだときに勝手に開かないようにする)
+            isQuickLookOpen.value = false;
         }
     });
 
@@ -827,6 +861,7 @@ export function TakePanel(props: TakePanelProps) {
      * @param entry 開くカット
      */
     const openCutInFlow = (entry: CutEntry) => {
+        isQuickLookOpen.value = false;
         updateFilter({ view: 'flow' });
         applySelection(EntryListSelection.selectSingle(visibleIds.value, snapshot(), entry.take.takeId), false);
         selectCut(entry.take.takeId, entry.cut.cutId);
@@ -963,6 +998,10 @@ export function TakePanel(props: TakePanelProps) {
                 event.preventDefault();
                 openCutInFlow(entry);
             }
+        } else if (event.code === 'Space' && key !== null && isOnButton === false) {
+            // macOS の Finder と同じく、Space でフォーカスしているカットをクイックルックで開く
+            event.preventDefault();
+            isQuickLookOpen.value = true;
         } else if (event.key === '?') {
             event.preventDefault();
             isHelpOpen.value = true;
@@ -1321,7 +1360,7 @@ export function TakePanel(props: TakePanelProps) {
             ...(take.recovery ? [{
                 key: 'recover-generation',
                 label: take.recovery === 'attach' ? '提供元のジョブ ID を紐付ける' : '取得を再開する',
-                icon: 'solar:restart-linear',
+                icon: 'solar:refresh-circle-linear',
                 onAction: () => propsRef.current.onRecoverGeneration?.(take.takeId),
             }] : []),
             // 画像は評価、動画は映像の全体評価の手動の固定
@@ -1343,7 +1382,7 @@ export function TakePanel(props: TakePanelProps) {
             {
                 key: 'restore',
                 label: `${takeSubject !== '' ? `${takeSubject}の` : ''}${take.version > 0 ? `プロンプトを v${take.version} に戻す` : 'プロンプト・設定を復元'}`,
-                icon: 'solar:history-linear',
+                icon: 'solar:restart-linear',
                 isDisabled: take.sentPrompt === null || propsRef.current.isTakeMatchingDraft?.(take.takeId) === true,
                 onAction: () => propsRef.current.onRestorePrompt(take.takeId),
             },
@@ -1397,111 +1436,252 @@ export function TakePanel(props: TakePanelProps) {
      */
     const updateFilter = (patch: Partial<TakeFilter>) => setTakeFilter(sessionId, { ...filter.value, ...patch });
 
+    /**
+     * 評価の絞り込みの表示名を求める (画像のセッションは短い名前がある)
+     *
+     * @param key 評価の絞り込み
+     * @returns 表示名
+     */
+    const ratingLabelOf = (key: RatingFilter): string => {
+        const item = RATING_FILTERS.find(filterItem => filterItem.key === key) ?? RATING_FILTERS[0];
+        return kind === 'image' ? item.imageLabel ?? item.label : item.label;
+    };
+
+    /**
+     * 評価の絞り込みの説明を求める (動画の未評価は、いまの範囲に合わせた説明にする)
+     *
+     * @param item 評価の絞り込みの選択肢
+     * @returns 説明
+     */
+    const ratingDescriptionOf = (item: typeof RATING_FILTERS[number]): string => {
+        if (item.key === 'unrated' && kind === 'video') {
+            return UNRATED_SCOPES[filter.value.unratedScope].summary;
+        }
+        return kind === 'image' ? item.imageDescription ?? item.description : item.description;
+    };
+
+    const currentRating = filter.value.rating;
+    const isRatingFiltered = currentRating !== 'all';
+    const isModelFiltered = filter.value.models.size > 0;
+    // 動画の未評価は、全カット未評価と一部未評価のどちらを出しているかをボタンにも出す
+    const ratingTriggerLabel = currentRating === 'unrated' && kind === 'video'
+        ? `未評価・${UNRATED_SCOPES[filter.value.unratedScope].label}`
+        : ratingLabelOf(currentRating);
+    // モデルが1種類だけのセッションでは絞り込んでも結果が変わらないので、絞り込み中でなければ出さない
+    const isModelFilterVisible = modelCounts.value.length >= 2 || isModelFiltered === true;
+    const modelTooltip = isModelFiltered === false
+        ? 'セッションで使ったモデルでテイクを絞り込みます (複数選べます)'
+        : `${[...filter.value.models].join('・')} のテイクだけを出しています`;
+    const visibleFeedViews = FEED_VIEWS.filter(item => item.isVideoOnly !== true || kind === 'video');
+    const currentFeedView = visibleFeedViews.find(item => item.key === view) ?? visibleFeedViews[0];
+    // 補助メニューに入れる操作 (カットのメモの一括展開は動画の流れの表示だけ、キーの一覧はキーボードのある PC だけ)
+    const canExpandAllCutMemos = kind === 'video' && view === 'flow';
+    const canShowShortcuts = layout === 'desktop';
+
+    /**
+     * 結果の並べ方を変える
+     *
+     * @param next 新しい並べ方
+     */
+    const changeView = (next: FeedView) => updateFilter({ view: next });
+
+    // 評価の絞り込みのメニュー (人間の評価と採否 → 全体評価と AI との照らし合わせ → 動画の未評価の範囲)
+    const ratingMenuSections = [
+        { key: 'basic', title: '人間の評価と採否', items: ratingFilters.filter(item => item.group === 'basic') },
+        { key: 'condition', title: kind === 'video' ? 'AI との照合・条件' : '条件', items: ratingFilters.filter(item => item.group === 'condition') },
+    ];
+
     const toolbar = (
         <div className={styles['feed-toolbar']}>
-            {toolbarLeading}
-            <div className={`${styles['feed-toolbar__chips']} scrollbar-none`} role="radiogroup" aria-label="評価で絞り込む">
-                {ratingFilters.map(item => (
-                    <Tooltip
-                        key={item.key}
-                        content={item.key === 'unrated' && kind === 'video' ? UNRATED_SCOPES[filter.value.unratedScope].summary : kind === 'image' ? item.imageDescription ?? item.description : item.description}
-                        delay={500}
-                        closeDelay={0}
-                    >
-                        <button
-                            type="button"
-                            role="radio"
-                            aria-checked={filter.value.rating === item.key}
-                            className={[styles['feed-chip'], filter.value.rating === item.key ? styles['feed-chip--active'] : ''].join(' ')}
-                            onClick={() => updateFilter({ rating: item.key })}
+            {/* 左: テイクの絞り込み (評価とモデル) */}
+            <div className={styles['feed-toolbar__filters']}>
+                <div className={styles['feed-toolbar__filter']}>
+                    <Dropdown placement="bottom-start">
+                        <DropdownTrigger>
+                            <Button
+                                size="sm"
+                                variant="light"
+                                className={['control', isRatingFiltered === true ? 'control--active' : '', styles['feed-toolbar__trigger']].join(' ')}
+                                aria-label={`評価で絞り込む: ${ratingTriggerLabel}`}
+                                startContent={<Icon icon="solar:filter-linear" width="16" className="shrink-0" />}
+                                endContent={<Icon icon="solar:alt-arrow-down-linear" width="14" className="shrink-0 text-app-placeholder" />}
+                            >
+                                <span className="truncate">
+                                    {isRatingFiltered === false && <span className={styles['feed-toolbar__wide']}>評価: </span>}
+                                    {ratingTriggerLabel}
+                                </span>
+                                <span className={styles['feed-toolbar__count']}>{ratingCounts.value.get(currentRating) ?? 0}</span>
+                            </Button>
+                        </DropdownTrigger>
+                        <DropdownMenu
+                            aria-label="評価で絞り込む"
+                            className="max-w-[340px]"
+                            itemClasses={{ description: 'whitespace-normal' }}
+                            onAction={(key) => {
+                                const value = String(key);
+                                // 未評価の範囲の項目は範囲だけを変え、それ以外は評価の絞り込みを変える
+                                if (value.startsWith('scope:') === true) {
+                                    updateFilter({ unratedScope: value.slice('scope:'.length) as UnratedScope });
+                                    return;
+                                }
+                                updateFilter({ rating: value.slice('rating:'.length) as RatingFilter });
+                            }}
                         >
-                            {kind === 'image' ? item.imageLabel ?? item.label : item.label}
-                            <span className={styles['feed-chip__count']}>{ratingCounts.value.get(item.key) ?? 0}</span>
-                        </button>
-                    </Tooltip>
-                ))}
-            </div>
-            {/* 未評価を選んでいる動画のセッションだけ、全カット未評価と一部未評価を切り替えられる */}
-            {filter.value.rating === 'unrated' && kind === 'video' && (
-                <Tooltip content={UNRATED_SCOPES[filter.value.unratedScope].toggleDescription} delay={300} closeDelay={0}>
-                    <Button
-                        size="sm"
-                        variant="flat"
-                        className={styles['feed-toolbar__scope']}
-                        startContent={<Icon icon="solar:square-transfer-vertical-linear" width="15" className="shrink-0" />}
-                        aria-label={`未評価の範囲: ${UNRATED_SCOPES[filter.value.unratedScope].label}`}
-                        onPress={() => updateFilter({ unratedScope: filter.value.unratedScope === 'all' ? 'partial' : 'all' })}
-                    >
-                        {UNRATED_SCOPES[filter.value.unratedScope].label}
-                    </Button>
-                </Tooltip>
-            )}
-            <div className={styles['feed-toolbar__end']}>
-                <Dropdown placement="bottom-end">
-                    <DropdownTrigger>
-                        <Button
-                            size="sm"
-                            variant={filter.value.models.size > 0 ? 'flat' : 'light'}
-                            color={filter.value.models.size > 0 ? 'primary' : 'default'}
-                            className={styles['feed-toolbar__model']}
-                            aria-label="モデルで絞り込む"
-                            startContent={<Icon icon="solar:stars-linear" width="16" className="shrink-0" />}
-                            endContent={<Icon icon="solar:alt-arrow-down-linear" width="14" className="shrink-0" />}
-                        >
-                            <span className="truncate">
-                                {filter.value.models.size === 0 ? 'すべてのモデル' : filter.value.models.size === 1 ? [...filter.value.models][0] : `${filter.value.models.size} モデル`}
-                            </span>
-                        </Button>
-                    </DropdownTrigger>
-                    <DropdownMenu
-                        aria-label="モデルで絞り込む"
-                        closeOnSelect={false}
-                        onAction={(key) => {
-                            const value = String(key);
-                            if (value === 'model-all') {
-                                updateFilter({ models: new Set() });
-                                return;
-                            }
-                            // モデルは複数選べる。選んだものをもう一度押すと外す
-                            const label = value.slice('model:'.length);
-                            const next = new Set(filter.value.models);
-                            if (next.has(label) === true) {
-                                next.delete(label);
-                            } else {
-                                next.add(label);
-                            }
-                            updateFilter({ models: next });
-                        }}
-                    >
-                        <DropdownSection aria-label="モデル">
-                            {[
-                                <DropdownItem key="model-all" endContent={filter.value.models.size === 0 ? <Icon icon="solar:check-read-linear" width="16" /> : undefined}>
-                                    すべてのモデル
-                                </DropdownItem>,
-                                ...modelCounts.value.map(([label, count]) => (
-                                    <DropdownItem
-                                        key={`model:${label}`}
-                                        description={`${count} 件`}
-                                        endContent={filter.value.models.has(label) === true ? <Icon icon="solar:check-read-linear" width="16" /> : undefined}
+                            {(() => {
+                                const visibleSections = ratingMenuSections.filter(section => section.items.length > 0);
+                                const hasScopeSection = currentRating === 'unrated' && kind === 'video';
+                                return [
+                                    ...visibleSections.map((section, index) => {
+                                        const isLast = index === visibleSections.length - 1 && hasScopeSection === false;
+                                        return (
+                                            <DropdownSection
+                                                key={section.key}
+                                                title={section.title}
+                                                showDivider={isLast === false}
+                                                classNames={isLast === true ? { base: 'mb-0' } : undefined}
+                                            >
+                                                {section.items.map((item) => {
+                                                    const count = ratingCounts.value.get(item.key) ?? 0;
+                                                    return (
+                                                        <DropdownItem
+                                                            key={`rating:${item.key}`}
+                                                            description={ratingDescriptionOf(item)}
+                                                            // 該当のない項目は薄くして、件数のある項目を目立たせる
+                                                            className={count === 0 ? 'opacity-60' : ''}
+                                                            startContent={<Icon icon="solar:check-read-linear" width="16" className={currentRating === item.key ? 'text-app-primary-light' : 'invisible'} />}
+                                                            endContent={<span className="tabular-nums text-xs text-app-light">{count}</span>}
+                                                        >
+                                                            {kind === 'image' ? item.imageLabel ?? item.label : item.label}
+                                                        </DropdownItem>
+                                                    );
+                                                })}
+                                            </DropdownSection>
+                                        );
+                                    }),
+                                    // 未評価を選んでいる動画のセッションだけ、全カット未評価と一部未評価を切り替えられる
+                                    ...(hasScopeSection === true ? [
+                                        <DropdownSection key="scope" title="未評価の範囲" classNames={{ base: 'mb-0' }}>
+                                            {(['all', 'partial'] as const).map(scope => (
+                                                <DropdownItem
+                                                    key={`scope:${scope}`}
+                                                    description={UNRATED_SCOPES[scope].summary}
+                                                    startContent={<Icon icon="solar:check-read-linear" width="16" className={filter.value.unratedScope === scope ? 'text-app-primary-light' : 'invisible'} />}
+                                                >
+                                                    {UNRATED_SCOPES[scope].label}
+                                                </DropdownItem>
+                                            ))}
+                                        </DropdownSection>,
+                                    ] : []),
+                                ];
+                            })()}
+                        </DropdownMenu>
+                    </Dropdown>
+                    {isRatingFiltered === true && (
+                        <Tooltip content="評価の絞り込みを解除して、すべてのテイクを出します">
+                            <Button size="sm" variant="light" isIconOnly className={`control control--active shrink-0 ${styles['feed-toolbar__clear']}`} aria-label="評価の絞り込みを解除" onPress={() => updateFilter({ rating: 'all' })}>
+                                <Icon icon="solar:close-circle-linear" width="16" />
+                            </Button>
+                        </Tooltip>
+                    )}
+                </div>
+                {isModelFilterVisible === true && (
+                    <div className={styles['feed-toolbar__filter']}>
+                        {/* ドロップダウンのボタンにツールチップを付けるため、外側の箱でホバーを受ける */}
+                        <Tooltip content={modelTooltip} placement="bottom">
+                            <div className={styles['feed-toolbar__trigger-box']}>
+                                <Dropdown placement="bottom-start">
+                                    <DropdownTrigger>
+                                        <Button
+                                            size="sm"
+                                            variant="light"
+                                            className={['control', isModelFiltered === true ? 'control--active' : '', styles['feed-toolbar__trigger']].join(' ')}
+                                            aria-label="モデルで絞り込む"
+                                            startContent={<Icon icon="solar:box-minimalistic-linear" width="16" className="shrink-0" />}
+                                            endContent={<Icon icon="solar:alt-arrow-down-linear" width="14" className="shrink-0 text-app-placeholder" />}
+                                        >
+                                            <span className="truncate">
+                                                {filter.value.models.size === 0 ? (
+                                                    <>
+                                                        <span className={styles['feed-toolbar__wide']}>モデル: すべて</span>
+                                                        <span className={styles['feed-toolbar__narrow']}>全モデル</span>
+                                                    </>
+                                                ) : filter.value.models.size === 1 ? [...filter.value.models][0] : `モデル ${filter.value.models.size}件`}
+                                            </span>
+                                        </Button>
+                                    </DropdownTrigger>
+                                    <DropdownMenu
+                                        aria-label="モデルで絞り込む"
+                                        closeOnSelect={false}
+                                        onAction={(key) => {
+                                            const value = String(key);
+                                            if (value === 'model-all') {
+                                                updateFilter({ models: new Set() });
+                                                return;
+                                            }
+                                            // モデルは複数選べる。選んだものをもう一度押すと外す
+                                            const label = value.slice('model:'.length);
+                                            const next = new Set(filter.value.models);
+                                            if (next.has(label) === true) {
+                                                next.delete(label);
+                                            } else {
+                                                next.add(label);
+                                            }
+                                            updateFilter({ models: next });
+                                        }}
                                     >
-                                        {label}
-                                    </DropdownItem>
-                                )),
-                            ]}
-                        </DropdownSection>
-                    </DropdownMenu>
-                </Dropdown>
-                {/* カット一覧では、選んだカットをまとめて単体の MP4 に書き出す */}
+                                        <DropdownSection aria-label="モデル" classNames={{ base: 'mb-0' }}>
+                                            {[
+                                                <DropdownItem
+                                                    key="model-all"
+                                                    startContent={<Icon icon="solar:check-read-linear" width="16" className={isModelFiltered === false ? 'text-app-primary-light' : 'invisible'} />}
+                                                    endContent={<span className="tabular-nums text-xs text-app-light">{takesSignal.value.length}</span>}
+                                                >
+                                                    すべてのモデル (絞り込みを解除)
+                                                </DropdownItem>,
+                                                ...modelCounts.value.map(([label, count]) => (
+                                                    <DropdownItem
+                                                        key={`model:${label}`}
+                                                        startContent={(
+                                                            <Icon
+                                                                icon={filter.value.models.has(label) === true ? 'material-symbols:check-box' : 'material-symbols:check-box-outline-blank'}
+                                                                width="16"
+                                                                className={filter.value.models.has(label) === true ? 'text-app-primary-light' : 'text-app-placeholder'}
+                                                            />
+                                                        )}
+                                                        endContent={<span className="tabular-nums text-xs text-app-light">{count}</span>}
+                                                    >
+                                                        {label}
+                                                    </DropdownItem>
+                                                )),
+                                            ]}
+                                        </DropdownSection>
+                                    </DropdownMenu>
+                                </Dropdown>
+                            </div>
+                        </Tooltip>
+                        {isModelFiltered === true && (
+                            <Tooltip content="モデルの絞り込みを解除して、すべてのモデルのテイクを出します">
+                                <Button size="sm" variant="light" isIconOnly className={`control control--active shrink-0 ${styles['feed-toolbar__clear']}`} aria-label="モデルの絞り込みを解除" onPress={() => updateFilter({ models: new Set() })}>
+                                    <Icon icon="solar:close-circle-linear" width="16" />
+                                </Button>
+                            </Tooltip>
+                        )}
+                    </div>
+                )}
+            </div>
+            {/* 右: 表示の切り替え (プレビューの形・並べ方・補助メニュー) */}
+            <div className={styles['feed-toolbar__view']}>
+                {/* カット一覧では、プレビューの形の切り替えの位置に、選んだカットをまとめて書き出すボタンを出す */}
                 {view === 'cuts' && (
                     <Tooltip content="選んだカットを、単体の MP4 として 05_Export/Cuts にまとめて書き出します">
                         <span className="inline-flex shrink-0">
                             <Button
                                 size="sm"
-                                variant="flat"
+                                variant="solid"
                                 color="primary"
                                 isLoading={isBulkExporting}
                                 isDisabled={selectedCutEntries.length === 0}
-                                startContent={isBulkExporting === false ? <Icon icon="solar:export-linear" width="16" /> : undefined}
+                                startContent={isBulkExporting === false ? <Icon icon="solar:file-right-linear" width="16" /> : undefined}
                                 onPress={() => void exportCutEntries(selectedCutEntries)}
                             >
                                 {selectedCutEntries.length > 0 ? `${selectedCutEntries.length} カットを書き出す` : 'カットを選んで書き出す'}
@@ -1509,35 +1689,15 @@ export function TakePanel(props: TakePanelProps) {
                         </span>
                     </Tooltip>
                 )}
-                {/* 流れの表示では、選んでいないカードのカットのメモ欄もまとめて展開できる */}
-                {kind === 'video' && view === 'flow' && (
-                    <Tooltip content={isAllCutMemosExpanded.value === true ? '選んでいるカードだけカットのメモを展開します' : '全カードのカットのメモを展開します'}>
-                        <Button
-                            size="sm"
-                            variant={isAllCutMemosExpanded.value === true ? 'flat' : 'light'}
-                            color={isAllCutMemosExpanded.value === true ? 'primary' : 'default'}
-                            isIconOnly
-                            aria-label="全カードのカットのメモを展開"
-                            aria-pressed={isAllCutMemosExpanded.value}
-                            onPress={() => {
-                                isAllCutMemosExpanded.value = isAllCutMemosExpanded.value === false;
-                            }}
-                        >
-                            <Icon icon="solar:list-arrow-down-linear" width="18" />
-                        </Button>
-                    </Tooltip>
-                )}
                 {kind === 'video' && view !== 'cuts' && (
-                    <ButtonGroup size="sm" variant="flat" className="shrink-0">
+                    <ButtonGroup size="sm" variant="light" className={`control-segment shrink-0 ${styles['feed-toolbar__segment']}`} aria-label="プレビューの形">
                         {([
-                            ['tile', 'タイルビュー (全件をタイル画像で俯瞰。押すと全件タイルに戻ります)', 'solar:gallery-wide-linear', 'タイル'],
-                            ['player', 'プレイヤービュー (動画プレイヤーで表示)', 'solar:play-circle-linear', 'プレイヤー'],
+                            ['tile', 'タイル: 全件をタイル画像で俯瞰します。押すと全カードがタイルに戻ります (T)', 'solar:gallery-wide-linear', 'タイル'],
+                            ['player', 'プレイヤー: 全カードを動画プレイヤーで表示します (T)', 'solar:play-circle-linear', 'プレイヤー'],
                         ] as const).map(([key, tooltip, icon, label]) => (
                             <Tooltip key={key} content={tooltip}>
                                 <Button
-                                    aria-label={label}
                                     aria-pressed={displayMode === key}
-                                    color={displayMode === key ? 'primary' : 'default'}
                                     startContent={<Icon icon={icon} width="16" />}
                                     onPress={() => {
                                         // グローバルモード切替時は個別展開やグリッド再生も一斉にリセットする
@@ -1553,28 +1713,84 @@ export function TakePanel(props: TakePanelProps) {
                         ))}
                     </ButtonGroup>
                 )}
-                <ButtonGroup size="sm" variant="flat" className="shrink-0">
-                    {FEED_VIEWS.filter(item => item.isVideoOnly !== true || kind === 'video').map(item => (
-                        <Tooltip key={item.key} content={item.label}>
-                            <Button
-                                isIconOnly
-                                aria-label={item.label}
-                                aria-pressed={view === item.key}
-                                color={view === item.key ? 'primary' : 'default'}
-                                onPress={() => updateFilter({ view: item.key })}
-                            >
-                                <Icon icon={item.icon} width="18" />
+                {/* 並べ方: 広い幅ではラベル付きのセグメント、狭い幅ではラベル付きのドロップダウン (アイコンだけにはしない) */}
+                <ButtonGroup size="sm" variant="light" className={`control-segment shrink-0 ${styles['feed-toolbar__segment']} ${styles['feed-toolbar__layout-segment']}`} aria-label="並べ方">
+                    {visibleFeedViews.map(item => (
+                        <Tooltip key={item.key} content={`${item.name}: ${item.description}`}>
+                            <Button aria-label={item.name} aria-pressed={view === item.key} startContent={<Icon icon={item.icon} width="16" />} onPress={() => changeView(item.key)}>
+                                {item.label}
                             </Button>
                         </Tooltip>
                     ))}
                 </ButtonGroup>
-                {layout === 'desktop' && (
-                    <Tooltip content="キーの一覧 (?)">
-                        <Button size="sm" variant="light" isIconOnly aria-label="キーの一覧を出す" onPress={() => {
-                            isHelpOpen.value = true;
-                        }}>
-                            <Icon icon="solar:keyboard-linear" width="18" />
+                <Dropdown placement="bottom-end">
+                    <DropdownTrigger>
+                        <Button
+                            size="sm"
+                            variant="light"
+                            className={`control ${styles['feed-toolbar__layout-menu']}`}
+                            aria-label={`並べ方: ${currentFeedView.name}`}
+                            startContent={<Icon icon={currentFeedView.icon} width="16" className="shrink-0" />}
+                            endContent={<Icon icon="solar:alt-arrow-down-linear" width="14" className="shrink-0 text-app-placeholder" />}
+                        >
+                            {currentFeedView.label}
                         </Button>
+                    </DropdownTrigger>
+                    <DropdownMenu aria-label="並べ方" itemClasses={{ description: 'whitespace-normal' }} onAction={key => changeView(String(key) as FeedView)}>
+                        {visibleFeedViews.map(item => (
+                            <DropdownItem
+                                key={item.key}
+                                description={item.description}
+                                startContent={<Icon icon={item.icon} width="16" />}
+                                endContent={view === item.key ? <Icon icon="solar:check-read-linear" width="16" className="text-app-primary-light" /> : undefined}
+                            >
+                                {item.name}
+                            </DropdownItem>
+                        ))}
+                    </DropdownMenu>
+                </Dropdown>
+                {(canExpandAllCutMemos === true || canShowShortcuts === true) && (
+                    <Tooltip content={canShowShortcuts === true ? 'その他の表示の操作 (カットのメモの展開・キーボードショートカット)' : 'その他の表示の操作 (カットのメモの展開)'}>
+                        <div className={styles['feed-toolbar__trigger-box']}>
+                            <Dropdown placement="bottom-end">
+                                <DropdownTrigger>
+                                    <Button size="sm" variant="light" isIconOnly className={`control-ghost ${styles['feed-toolbar__more']}`} aria-label="その他の表示の操作">
+                                        <Icon icon="solar:menu-dots-bold" width="18" />
+                                        {/* 全カードのカットのメモを展開している間は、補助メニューに印を出して状態を見えるようにする */}
+                                        {canExpandAllCutMemos === true && isAllCutMemosExpanded.value === true && <span className={styles['feed-toolbar__more-dot']} />}
+                                    </Button>
+                                </DropdownTrigger>
+                                <DropdownMenu
+                                    aria-label="その他の表示の操作"
+                                    itemClasses={{ description: 'whitespace-normal' }}
+                                    onAction={(key) => {
+                                        if (key === 'expand-cut-memos') {
+                                            isAllCutMemosExpanded.value = isAllCutMemosExpanded.value === false;
+                                            return;
+                                        }
+                                        isHelpOpen.value = true;
+                                    }}
+                                >
+                                    {[
+                                        ...(canExpandAllCutMemos === true ? [
+                                            <DropdownItem
+                                                key="expand-cut-memos"
+                                                description="選んでいないカードのカット評価とメモも開いて並べます"
+                                                startContent={<Icon icon="solar:list-arrow-down-linear" width="16" />}
+                                                endContent={isAllCutMemosExpanded.value === true ? <Icon icon="solar:check-read-linear" width="16" className="text-app-primary-light" /> : undefined}
+                                            >
+                                                全カードのカットメモを展開
+                                            </DropdownItem>,
+                                        ] : []),
+                                        ...(canShowShortcuts === true ? [
+                                            <DropdownItem key="shortcuts" startContent={<Icon icon="solar:keyboard-linear" width="16" />} endContent={<Kbd>?</Kbd>}>
+                                                キーボードショートカット
+                                            </DropdownItem>,
+                                        ] : []),
+                                    ]}
+                                </DropdownMenu>
+                            </Dropdown>
+                        </div>
                     </Tooltip>
                 )}
             </div>
@@ -1631,6 +1847,9 @@ export function TakePanel(props: TakePanelProps) {
                         isMatchingDraft={propsRef.current.isTakeMatchingDraft?.(focusTake.takeId) === true}
                         onOpenMenu={(position, takeId) => {
                             menu.value = { takeId: takeId ?? focusTake.takeId, position };
+                        }}
+                        onOpenInfo={() => {
+                            infoTakeId.value = focusTake.takeId;
                         }}
                         onOpenInMaterials={() => propsRef.current.onOpenInMaterials(focusTake.takeId)}
                         onQuickMaterial={propsRef.current.onQuickMaterial !== undefined
@@ -1727,6 +1946,9 @@ export function TakePanel(props: TakePanelProps) {
         </div>
     );
 
+    // クイックルックで見せるカット (カット一覧でフォーカスしている行) の一覧の中の位置
+    const quickLookIndex = currentCutKey.value !== null ? cutEntryKeys.value.indexOf(currentCutKey.value) : -1;
+
     const cutList = (
         <div
             className={styles['cut-list']}
@@ -1749,7 +1971,14 @@ export function TakePanel(props: TakePanelProps) {
                     isCurrent={currentCutKey.value === entry.key}
                     isExporting={exportingCutKeys.value.has(entry.key)}
                     onClick={event => handleCutSelect(event, entry.key)}
-                    onOpen={() => openCutInFlow(entry)}
+                    onQuickLook={() => {
+                        // Shift や Ctrl を押したままのダブルクリックでも、押した行を見せる
+                        if (currentCutKey.value !== entry.key) {
+                            applyCutSelection(EntryListSelection.selectSingle(cutEntryKeys.value, cutSnapshot(), entry.key), false);
+                        }
+                        isQuickLookOpen.value = true;
+                    }}
+                    onOpenInFlow={() => openCutInFlow(entry)}
                     onRate={value => rateCutTargets(cutTargetsFor(entry.key), value)}
                     // 行の書き出しボタンは表示どおりその行の1カットだけを書き出す (まとめて書き出すのは上部の帯のボタン)
                     onExport={() => void exportCutEntries([entry])}
@@ -1842,6 +2071,26 @@ export function TakePanel(props: TakePanelProps) {
                 }}
             />
 
+            <CutQuickLookModal
+                isOpen={isQuickLookOpen.value === true && view === 'cuts'}
+                entry={quickLookIndex !== -1 ? cutEntries.value[quickLookIndex] : null}
+                position={quickLookIndex !== -1 ? { index: quickLookIndex + 1, total: cutEntries.value.length } : null}
+                onRate={(value) => {
+                    if (currentCutKey.value !== null) {
+                        rateCutTargets(cutTargetsFor(currentCutKey.value), value);
+                    }
+                }}
+                onOpenInFlow={() => {
+                    if (quickLookIndex !== -1) {
+                        openCutInFlow(cutEntries.value[quickLookIndex]);
+                    }
+                }}
+                onListKeyDown={handleCutListKeyDown}
+                onClose={() => {
+                    isQuickLookOpen.value = false;
+                }}
+            />
+
             <TakeInfoModal
                 take={infoTake}
                 kind={kind}
@@ -1850,23 +2099,38 @@ export function TakePanel(props: TakePanelProps) {
                 }}
             />
 
-            <AppModal isOpen={isHelpOpen.value} onOpenChange={(isOpen) => {
-                isHelpOpen.value = isOpen;
-            }}>
+            <AppModal
+                isOpen={isHelpOpen.value}
+                size="2xl"
+                scrollBehavior="inside"
+                onOpenChange={(isOpen) => {
+                    isHelpOpen.value = isOpen;
+                }}
+            >
                 <ModalContent>
                     <ModalHeader className="flex items-center gap-2">
                         <Icon icon="solar:keyboard-linear" width="22" />
-                        テイクの選別のキー
+                        キーボードショートカット
                     </ModalHeader>
                     <ModalBody className="pb-6">
-                        <dl className={styles['shortcut-list']}>
-                            {(kind === 'image' ? IMAGE_KEYBOARD_SHORTCUTS : KEYBOARD_SHORTCUTS).map(shortcut => (
-                                <div key={shortcut.description} className={styles['shortcut-list__row']}>
-                                    <dt className="flex shrink-0 gap-1">{shortcut.keys.map(key => <Kbd key={key}>{key}</Kbd>)}</dt>
-                                    <dd>{shortcut.description}</dd>
-                                </div>
+                        <div className={styles['shortcut-groups']}>
+                            {(kind === 'image' ? IMAGE_KEYBOARD_SHORTCUT_GROUPS : KEYBOARD_SHORTCUT_GROUPS).map(group => (
+                                <section key={group.title} className={styles['shortcut-group']}>
+                                    <h3 className={styles['shortcut-group__title']}>
+                                        <Icon icon={group.icon} width="16" />
+                                        {group.title}
+                                    </h3>
+                                    <dl className={styles['shortcut-list']}>
+                                        {group.items.map(shortcut => (
+                                            <div key={shortcut.description} className={styles['shortcut-list__row']}>
+                                                <dd>{shortcut.description}</dd>
+                                                <dt className="flex shrink-0 items-center gap-1">{shortcut.keys.map(key => <Kbd key={key}>{key}</Kbd>)}</dt>
+                                            </div>
+                                        ))}
+                                    </dl>
+                                </section>
                             ))}
-                        </dl>
+                        </div>
                     </ModalBody>
                 </ModalContent>
             </AppModal>
@@ -1911,116 +2175,115 @@ function GridItem({ take, kind, displayMode, isPlaying, isOnScreen, now, isSelec
     const imageSrc = kind === 'video' && displayMode === 'tile' && isOnScreen === true && take.tile !== null
         ? take.tile.url
         : take.thumbnailUrl;
+    // 生成設定のまとめはホバーで出さない (上端の項目で開くと上部の帯を覆うため)。詳細は三点メニューの「情報を表示」で開く
     return (
-        <Tooltip content={<TakeSummary take={take} kind={kind} groupSize={take.groupSize ?? 1} now={now} />} placement="bottom" delay={600} closeDelay={0}>
-            <div
-                data-grid-take-id={take.takeId}
-                role="option"
-                aria-selected={isSelected}
-                aria-label={formatTakeName(take)}
-                tabIndex={-1}
-                className={[
-                    styles['grid-item'],
-                    isCurrent === true ? styles['grid-item--current'] : '',
-                    isSelected === true ? styles['grid-item--selected'] : '',
-                    take.isRejected === true ? styles['grid-item--rejected'] : '',
-                ].join(' ')}
-                style={{ aspectRatio: kind === 'image' ? undefined : '16 / 9' }}
-                onClick={onClick}
-                onDoubleClick={onOpen}
-                onKeyDown={() => undefined}
-                onContextMenu={(event) => {
-                    event.preventDefault();
-                    onOpenMenu({ x: event.clientX, y: event.clientY });
-                }}
-                {...longPressHandlers}
-            >
-                {isShowingVideo === true ? (
-                    <VideoPlayer
-                        src={take.fileUrl!}
-                        poster={take.thumbnailUrl ?? undefined}
-                        autoPlay
-                        defaultMuted
-                        compact
-                        onTimeChange={onTimeChange}
-                        loopSegment={loopCut !== null ? { id: loopCut.cutId, startSec: loopCut.startSec, endSec: loopCut.endSec } : null}
-                        onLoopSegmentExit={onLoopExit}
-                        onPlay={() => {
-                            if (take.isUnviewed === true) {
-                                onMarkViewed?.([take.takeId]);
-                            }
-                        }}
-                    />
-                ) : imageSrc !== null ? (
-                    <img
-                        src={imageSrc}
-                        alt=""
-                        draggable={false}
-                        loading="lazy"
-                        decoding="async"
-                        className={styles['grid-item__image']}
-                    />
-                ) : null}
-                <span className={styles['grid-item__number']}>{formatTakeName(take).replace('Take', '')}</span>
-                {take.status === 'completed' && (
-                    <div className={styles['grid-item__quick']} onClick={(event) => event.stopPropagation()}>
-                        {kind === 'video' && take.fileUrl !== null && (
-                            <Tooltip content={isShowingVideo === true ? 'サムネイルへ戻す (Space)' : 'この場で消音再生 (Space)'}>
-                                <button
-                                    type="button"
-                                    className={[
-                                        styles['grid-item__quick-btn'],
-                                        isShowingVideo === true ? styles['grid-item__quick-btn--on'] : '',
-                                    ].join(' ')}
-                                    aria-label={isShowingVideo === true ? '再生を止める' : 'この場で再生'}
-                                    onClick={onTogglePlay}
-                                >
-                                    <Icon icon={isShowingVideo === true ? 'solar:stop-bold' : 'solar:play-bold'} width="13" />
-                                </button>
-                            </Tooltip>
-                        )}
-                        {([1, 2, 3, 4, 5] as const).map(value => (
-                            <Tooltip key={value} content={`評価 ★${value}`}>
-                                <button
-                                    type="button"
-                                    className={[
-                                        styles['grid-item__quick-btn'],
-                                        (take.ratings.video ?? 0) >= value ? styles['grid-item__quick-btn--on'] : '',
-                                    ].join(' ')}
-                                    aria-label={`評価 ${value}`}
-                                    onClick={() => onRate(value)}
-                                >
-                                    <Icon icon={(take.ratings.video ?? 0) >= value ? 'solar:star-bold' : 'solar:star-linear'} width="13" />
-                                </button>
-                            </Tooltip>
-                        ))}
-                        <Tooltip content={take.isRejected === true ? '不採用から戻す' : '不採用にする'}>
+        <div
+            data-grid-take-id={take.takeId}
+            role="option"
+            aria-selected={isSelected}
+            aria-label={formatTakeName(take)}
+            tabIndex={-1}
+            className={[
+                styles['grid-item'],
+                isCurrent === true ? styles['grid-item--current'] : '',
+                isSelected === true ? styles['grid-item--selected'] : '',
+                take.isRejected === true ? styles['grid-item--rejected'] : '',
+            ].join(' ')}
+            style={{ aspectRatio: kind === 'image' ? undefined : '16 / 9' }}
+            onClick={onClick}
+            onDoubleClick={onOpen}
+            onKeyDown={() => undefined}
+            onContextMenu={(event) => {
+                event.preventDefault();
+                onOpenMenu({ x: event.clientX, y: event.clientY });
+            }}
+            {...longPressHandlers}
+        >
+            {isShowingVideo === true ? (
+                <VideoPlayer
+                    src={take.fileUrl!}
+                    poster={take.thumbnailUrl ?? undefined}
+                    autoPlay
+                    defaultMuted
+                    compact
+                    onTimeChange={onTimeChange}
+                    loopSegment={loopCut !== null ? { id: loopCut.cutId, startSec: loopCut.startSec, endSec: loopCut.endSec } : null}
+                    onLoopSegmentExit={onLoopExit}
+                    onPlay={() => {
+                        if (take.isUnviewed === true) {
+                            onMarkViewed?.([take.takeId]);
+                        }
+                    }}
+                />
+            ) : imageSrc !== null ? (
+                <img
+                    src={imageSrc}
+                    alt=""
+                    draggable={false}
+                    loading="lazy"
+                    decoding="async"
+                    className={styles['grid-item__image']}
+                />
+            ) : null}
+            <span className={styles['grid-item__number']}>{formatTakeName(take).replace('Take', '')}</span>
+            {take.status === 'completed' && (
+                <div className={styles['grid-item__quick']} onClick={(event) => event.stopPropagation()}>
+                    {kind === 'video' && take.fileUrl !== null && (
+                        <Tooltip content={isShowingVideo === true ? 'サムネイルへ戻す (Space)' : 'この場で消音再生 (Space)'}>
                             <button
                                 type="button"
                                 className={[
                                     styles['grid-item__quick-btn'],
-                                    take.isRejected === true ? styles['grid-item__quick-btn--danger'] : '',
+                                    isShowingVideo === true ? styles['grid-item__quick-btn--on'] : '',
                                 ].join(' ')}
-                                aria-label={take.isRejected === true ? '不採用から戻す' : '不採用にする'}
-                                onClick={onToggleRejected}
+                                aria-label={isShowingVideo === true ? '再生を止める' : 'この場で再生'}
+                                onClick={onTogglePlay}
                             >
-                                <Icon icon="solar:dislike-linear" width="13" />
+                                <Icon icon={isShowingVideo === true ? 'solar:stop-bold' : 'solar:play-bold'} width="13" />
                             </button>
                         </Tooltip>
-                    </div>
-                )}
-                {statusBadge !== null && (
-                    <span className={styles['grid-item__status']}>
-                        <Icon icon={statusBadge.icon} width="18" />
-                        {statusBadge.label}
-                    </span>
-                )}
-                {/* 生成した時刻と所要時間は、評価の印と重ならないよう下端の帯に常に出す */}
-                {isShowingVideo === false && <TakeTimeStamp take={take} now={now} className={styles['grid-item__footer']} />}
-                {isRunning(take) === true && <GenerationProgress take={take} now={now} isCompact />}
-                <RatingBadges take={take} />
-            </div>
-        </Tooltip>
+                    )}
+                    {([1, 2, 3, 4, 5] as const).map(value => (
+                        <Tooltip key={value} content={`評価 ★${value}`}>
+                            <button
+                                type="button"
+                                className={[
+                                    styles['grid-item__quick-btn'],
+                                    (take.ratings.video ?? 0) >= value ? styles['grid-item__quick-btn--on'] : '',
+                                ].join(' ')}
+                                aria-label={`評価 ${value}`}
+                                onClick={() => onRate(value)}
+                            >
+                                <Icon icon={(take.ratings.video ?? 0) >= value ? 'solar:star-bold' : 'solar:star-linear'} width="13" />
+                            </button>
+                        </Tooltip>
+                    ))}
+                    <Tooltip content={take.isRejected === true ? '不採用から戻す' : '不採用にする'}>
+                        <button
+                            type="button"
+                            className={[
+                                styles['grid-item__quick-btn'],
+                                take.isRejected === true ? styles['grid-item__quick-btn--danger'] : '',
+                            ].join(' ')}
+                            aria-label={take.isRejected === true ? '不採用から戻す' : '不採用にする'}
+                            onClick={onToggleRejected}
+                        >
+                            <Icon icon="solar:dislike-linear" width="13" />
+                        </button>
+                    </Tooltip>
+                </div>
+            )}
+            {statusBadge !== null && (
+                <span className={styles['grid-item__status']}>
+                    <Icon icon={statusBadge.icon} width="18" />
+                    {statusBadge.label}
+                </span>
+            )}
+            {/* 生成した時刻と所要時間は、評価の印と重ならないよう下端の帯に常に出す */}
+            {isShowingVideo === false && <TakeTimeStamp take={take} now={now} className={styles['grid-item__footer']} />}
+            {isRunning(take) === true && <GenerationProgress take={take} now={now} isCompact />}
+            <RatingBadges take={take} />
+        </div>
     );
 }
 
@@ -2104,7 +2367,8 @@ function TakeMap({ cards, kind, now, selectedIds, currentId, visibleRatios, mapR
 function MapItem({ take, kind, now, isSelected, isCurrent, onClick, onOpenMenu }: { take: TakeItem; kind: SessionKind; now: number; isSelected: boolean; isCurrent: boolean; onClick: (event: React.MouseEvent) => void; onOpenMenu: (position: ContextMenuPosition) => void }) {
     const statusBadge = takeStatusBadge(take, now);
     return (
-        <Tooltip content={<TakeSummary take={take} kind={kind} groupSize={take.groupSize ?? 1} now={now} />} placement="left" delay={400} closeDelay={0}>
+        // 地図のツールチップはテイクの名前とモデルの1行に留め、隣のカードや上部の帯を覆わないようにする
+        <Tooltip content={`${formatTakeName(take)}${take.modelLabel !== '' ? ` · ${take.modelLabel}` : ''}`} placement="left" delay={400} closeDelay={0}>
             <button
                 type="button"
                 data-map-take-id={take.takeId}

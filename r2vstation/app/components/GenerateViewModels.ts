@@ -158,7 +158,7 @@ export interface ModelCapability {
 /** エンジンの選択肢 */
 export interface EngineOption {
     engineId: EngineId;
-    /** 表示名 (ModelArk・Runway Unlimited・Runway クレジット) */
+    /** 表示名 */
     label: string;
     /** 従量課金か (課金ありは生成ボタンが2段階になる) */
     isBillable: boolean;
@@ -169,8 +169,6 @@ export interface EngineOption {
 
 /** 現在の入力での見積もり */
 export interface CostEstimate {
-    /** クレジットで課金するエンジンの消費クレジット (ModelArk は null) */
-    credits: number | null;
     /** 円換算の額 */
     jpy: number;
     /** ドルの額 (ドルの記録がない古い見積もりは null) */
@@ -316,7 +314,7 @@ export interface TakeItem {
     engineState: 'queued' | 'running' | null;
     /** エンジン側の順番待ちの何番目か (分からなければ null) */
     queuePosition: number | null;
-    /** エンジンが自分の画面に出している進み具合 (0〜1。Runway だけ。分からなければ null) */
+    /** エンジンが自分の画面に出している進み具合 (0〜1。分からなければ null) */
     engineProgress: number | null;
     /** 同じ条件で過去に完了したテイクの所要時間の中央値 (秒。目安がなければ null) */
     expectedSeconds: number | null;

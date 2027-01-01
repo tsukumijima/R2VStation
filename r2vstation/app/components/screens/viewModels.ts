@@ -106,7 +106,6 @@ function engineUnavailableReasons(capabilities: readonly CapabilityEntry[]): Map
  */
 export function toCostEstimate(cost: EstimateCost): CostEstimate {
     return {
-        credits: cost.credits ?? null,
         jpy: cost.estimatedJpy,
         usd: cost.usd ?? null,
         fxRate: cost.fxRate,
@@ -225,11 +224,11 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
     const engine = take.engine;
     const runwaySource = take.runwaySource;
     const isManual = take.origin === 'manual' && runwaySource === undefined;
-    // いまの能力の表にない組み合わせ (以前のモデルなど) は、識別子をそのまま出す
+    // 提供元の廃止後も生成元は当時のまま表示し、モデル名だけを同じ ID の定義から補う
     const entry = engine !== undefined ? findCapabilityEntry(capabilities, engine) : undefined;
-    const runwayEngineLabel = runwaySource?.mode === 'runway-unlimited'
+    const runwayEngineLabel = (runwaySource?.mode ?? engine?.engineId) === 'runway-unlimited'
         ? 'Runway Unlimited'
-        : runwaySource?.mode === 'runway-credits'
+        : (runwaySource?.mode ?? engine?.engineId) === 'runway-credits'
             ? 'Runway クレジット'
             : 'Runway 履歴';
     return {
@@ -237,8 +236,10 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
         number: take.number,
         version: take.version,
         status: take.status === 'deleted' ? 'failed' : take.status,
-        modelLabel: engine !== undefined ? entry?.modelLabel ?? engine.model : runwaySource?.model ?? '',
-        engineLabel: engine !== undefined ? entry?.engineLabel ?? engine.engineId : runwaySource !== undefined ? runwayEngineLabel : '手動で追加',
+        modelLabel: engine !== undefined
+            ? entry?.modelLabel ?? capabilities.find((item) => item.model === engine.model)?.modelLabel ?? engine.model
+            : runwaySource?.model ?? '',
+        engineLabel: engine !== undefined ? entry?.engineLabel ?? (engine.engineId.startsWith('runway-') ? runwayEngineLabel : engine.engineId) : runwaySource !== undefined ? runwayEngineLabel : '手動で追加',
         resolution: engine?.resolution ?? runwaySource?.resolution ?? '',
         ratio: engine?.ratio ?? runwaySource?.ratio ?? '',
         duration: engine?.duration ?? runwaySource?.duration ?? 0,
@@ -247,9 +248,8 @@ export function toTakeItem(take: TakeView, takes: readonly TakeView[], capabilit
         isDraft: engine?.draft ?? false,
         isManual,
         isSubmissionUnknown: isSubmissionUnknown(take),
-        recovery: (isSubmissionUnknown(take) && supportsManualReceipt(engine?.engineId)) ||
-            (isRetrievalFailure(take) && engine?.engineId.startsWith('runway-') && take.job?.engineJobId?.includes(':'))
-            ? 'attach' : isRetrievalFailure(take) ? 'resume' : undefined,
+        recovery: isSubmissionUnknown(take) && supportsManualReceipt(engine?.engineId)
+            ? 'attach' : !engine?.engineId.startsWith('runway-') && isRetrievalFailure(take) ? 'resume' : undefined,
         isRejected: take.isRejected,
         isUnviewed: take.isUnviewed === true,
         fileUrl: take.path !== undefined ? mediaUrl('files', take.path) : null,
@@ -450,7 +450,7 @@ export function toApprovalItem(
     const engine = take.engine;
     const entry = engine !== undefined ? findCapabilityEntry(capabilities, engine) : undefined;
     return {
-        unavailableReason: engine !== undefined ? engineUnavailableReasons(capabilities).get(engine.engineId) ?? null : null,
+        unavailableReason: engine !== undefined ? entry === undefined ? 'このモデルは提供を終了しました。' : engineUnavailableReasons(capabilities).get(engine.engineId) ?? null : null,
         takeId: take.id,
         status: take.status === 'queued' ? 'queued' : 'reserved',
         projectName: names.projectName,
@@ -483,7 +483,7 @@ export function toApprovalItem(
         takePath: names.takePath ?? null,
         estimateJpy: take.cost?.estimatedJpy ?? take.approval?.estimateJpy ?? 0,
         estimateUsd: take.cost?.usd ?? null,
-        // 画面からは予約を作らないので、承認待ちは AI (MCP) からの予約、待ち行列は承認の記録どおり (Unlimited は記録なしで画面から)
+        // 画面からは予約を作らないので、承認待ちは AI (MCP) からの予約、待ち行列は承認の記録どおり
         via: take.status === 'reserved' ? 'mcp' : take.approval?.via ?? 'ui',
         createdAt: take.createdAt,
     };

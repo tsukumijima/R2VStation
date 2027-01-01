@@ -104,7 +104,8 @@ export default {
                             700: '#CEC4BE',
                             800: '#E6DDD7',
                             900: '#F8F0EB',
-                            DEFAULT: '#2E2825',
+                            // flat (bg-default/40) とホバーの背景が暗い地色に溶けないよう、400 の明るさにする
+                            DEFAULT: '#524742',
                             foreground: '#F8F0EB',
                         },
                         background: {

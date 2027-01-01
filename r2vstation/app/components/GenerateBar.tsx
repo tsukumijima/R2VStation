@@ -4,6 +4,7 @@ import dayjs from 'dayjs';
 
 import { IMAGE_QUALITY_LABELS } from '~/components/GenerateViewModels';
 import { TwoStepButton } from '~/components/TwoStepButton';
+import { normalizeDraftSettings } from '~/utils/EngineSettings';
 import { formatEstimate, formatJpy } from '~/utils/PromptDoc';
 
 import styles from './GenerateBar.module.scss';
@@ -44,7 +45,10 @@ interface GenerateBarProps {
  * @returns エンジンとモデルの能力 (見つからなければ先頭)
  */
 export function findCapability(engines: readonly EngineOption[], settings: EngineSettings): { engine: EngineOption; model: ModelCapability } {
-    const engine = engines.find(item => item.engineId === settings.engineId) ?? engines[0];
+    // 廃止した提供元の版を復元するときは、同じモデルを扱う提供元を優先する
+    const engine = engines.find(item => item.engineId === settings.engineId)
+        ?? engines.find(item => item.models.some(model => model.model === settings.model))
+        ?? engines[0];
     const model = engine.models.find(item => item.model === settings.model) ?? engine.models[0];
     return { engine, model };
 }
@@ -58,30 +62,14 @@ export function findCapability(engines: readonly EngineOption[], settings: Engin
  * @param settings 直す前の設定
  * @returns 能力の範囲に収めた設定
  */
-function normalizeEngineSettings(engines: readonly EngineOption[], settings: EngineSettings): EngineSettings {
+export function normalizeEngineSettings(engines: readonly EngineOption[], settings: EngineSettings): EngineSettings {
     const { engine, model } = findCapability(engines, settings);
-    return {
-        engineId: engine.engineId,
-        model: model.model,
-        resolution: model.resolutions.includes(settings.resolution) ? settings.resolution : model.resolutions[0],
-        ratio: model.ratios.includes(settings.ratio) ? settings.ratio : model.ratios[0],
-        duration: Math.min(model.durations.max, Math.max(model.durations.min, settings.duration)),
-        // 音声を切る設定がないモデルは、音声つきに固定する
-        generateAudio: model.isAudioAlwaysOn === true ? true : model.supportsAudio === true ? settings.generateAudio : false,
-        draft: model.supportsDraft === true ? settings.draft : false,
-        // 画像の枚数と品質は、選べるモデルだけが持つ (エンジンを替えて選べなくなった枚数は1枚に戻す)
-        imageCount: model.imageCounts.length === 0
-            ? undefined
-            : (model.imageCounts.includes(settings.imageCount ?? 1) ? settings.imageCount ?? 1 : model.imageCounts[0]) as ImageCount,
-        quality: model.qualities.length === 0
-            ? undefined
-            : (model.qualities.includes(settings.quality ?? 'medium') ? settings.quality ?? 'medium' : model.qualities[0]) as ImageQuality,
-    };
+    return normalizeDraftSettings(settings, { engineId: engine.engineId, model });
 }
 
 
 /**
- * 生成バー: エンジン・モデル・解像度・縦横比・尺・音・Draft の選択、見積もり、生成ボタン
+ * 生成バー: エンジン・モデル・解像度・縦横比・尺・音声・Draft の選択、見積もり、生成ボタン
  *
  * 選べるものはエンジンとモデルの能力から決める。課金のあるエンジンは生成ボタンが2段階になる。
  * 画像のモデルでは、尺・音・Draft の代わりに枚数と品質 (選べるモデルだけ) を選ぶ。
@@ -113,12 +101,12 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
         ? (isEstimatePending === true ? '計算中' : '見積もれません')
         : engine.isBillable === false
             ? '追加の料金なし'
-            : estimate.credits !== null ? `${estimate.credits.toLocaleString('ja-JP')} クレジット / ${formatEstimate(estimate.jpy, estimate.usd)}` : formatEstimate(estimate.jpy, estimate.usd);
+            : formatEstimate(estimate.jpy, estimate.usd);
     const estimateTooltip = [
         estimate === null
             ? (isEstimatePending === true ? '見積もりを計算しています' : '入力を直すと見積もりを出します')
             : engine.isBillable === false
-                ? 'Unlimited の枠で生成するので、追加の料金はかかりません'
+                ? '追加の料金はかかりません'
                 : estimate.fxSource === 'default' || estimate.fxDate === null || estimate.fxDate === ''
                     ? `相場を取得できないため、設定の既定値 1 USD = ${estimate.fxRate?.toFixed(2) ?? '-'} 円で換算しています`
                     : `1 USD = ${estimate.fxRate?.toFixed(2) ?? '-'} 円 (${dayjs(estimate.fxDate).format('YYYY/M/D')} の相場${estimate.fxFetchedOn !== null ? `、${dayjs(estimate.fxFetchedOn).format('YYYY/M/D')} に取得` : ''})`,
@@ -131,7 +119,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
     const modelDropdown = (
         <SettingDropdown
             ariaLabel="モデル"
-            icon="solar:stars-linear"
+            icon="solar:box-minimalistic-linear"
             value={model.model}
             valueLabel={model.label}
             options={engine.models.map(item => ({ key: item.model, label: item.label }))}
@@ -234,7 +222,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                             icon="solar:high-quality-linear"
                             value={value.resolution}
                             options={model.resolutions.map(resolution => ({ key: resolution, label: resolution }))}
-                            onSelect={resolution => update({ resolution })}
+                            onSelect={resolution => update(engine.engineId === 'kling' ? { resolution, draft: resolution === '480p' } : { resolution })}
                         />
                     )}
                     <SettingDropdown
@@ -255,24 +243,24 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                     {/* 音声を切る設定がないモデルは切り替えを出さず、音声つきに固定であることを理由とともに出す */}
                     {model.isAudioAlwaysOn === true ? (
                         <Tooltip content="このモデルは必ず音声つきで生成します。音声を切る設定はありません">
-                            <span className={`${styles['generate-bar__draft-resolution']} text-primary`} tabIndex={0} aria-label="音: 必ず音声つき">
+                            <span className={`${styles['generate-bar__draft-resolution']} text-primary`} tabIndex={0} aria-label="音声: 必ず音声つき">
                                 <Icon icon="solar:volume-loud-linear" width="18" />
-                            音
+                            音声
                                 <Icon icon="solar:lock-keyhole-minimalistic-linear" width="14" className="text-app-placeholder" />
                             </span>
                         </Tooltip>
                     ) : model.supportsAudio === true && (
-                        <Tooltip content={value.generateAudio === true ? '音も生成します。押すと映像だけにします' : '映像だけを生成します。押すと音も生成します'}>
+                        // 切り替えは、切っているときも枠と面のある標準コントロールにして、押せることを示す (入れているときは主色のティント)
+                        <Tooltip content={value.generateAudio === true ? '音声も生成します。押すと映像だけにします' : '映像だけを生成します。押すと音声も生成します'}>
                             <Button
                                 size="md"
-                                variant={value.generateAudio === true ? 'flat' : 'light'}
-                                color={value.generateAudio === true ? 'primary' : 'default'}
-                                className={styles['generate-bar__chip']}
+                                variant="light"
+                                className={[styles['generate-bar__chip'], 'control', value.generateAudio === true ? 'control--active' : ''].join(' ')}
                                 aria-pressed={value.generateAudio}
                                 startContent={<Icon icon={value.generateAudio === true ? 'solar:volume-loud-linear' : 'solar:volume-cross-linear'} width="18" />}
                                 onPress={() => update({ generateAudio: !value.generateAudio })}
                             >
-                            音
+                            音声
                             </Button>
                         </Tooltip>
                     )}
@@ -280,12 +268,13 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                         <Tooltip content={value.draft === true ? '安く速い下書きで生成します。良いテイクだけを後で本生成します' : '最初から本生成します。押すと下書き (Draft) にします'}>
                             <Button
                                 size="md"
-                                variant={value.draft === true ? 'flat' : 'light'}
-                                color={value.draft === true ? 'primary' : 'default'}
-                                className={styles['generate-bar__chip']}
+                                variant="light"
+                                className={[styles['generate-bar__chip'], 'control', value.draft === true ? 'control--active' : ''].join(' ')}
                                 aria-pressed={value.draft}
                                 startContent={<Icon icon="solar:pen-2-linear" width="18" />}
-                                onPress={() => update({ draft: !value.draft })}
+                                onPress={() => update(engine.engineId === 'kling' && value.draft
+                                    ? { draft: false, resolution: '1080p' }
+                                    : { draft: !value.draft })}
                             >
                             Draft
                             </Button>
@@ -345,7 +334,7 @@ function SettingDropdown({ ariaLabel, icon, value, valueLabel, options, onSelect
                 <Button
                     size="md"
                     variant="light"
-                    className={[styles['generate-bar__chip'], styles['generate-bar__chip--select'], isShrinkable === true ? styles['generate-bar__chip--shrinkable'] : ''].join(' ')}
+                    className={[styles['generate-bar__chip'], styles['generate-bar__chip--select'], 'control', isShrinkable === true ? styles['generate-bar__chip--shrinkable'] : ''].join(' ')}
                     aria-label={`${ariaLabel}: ${valueLabel ?? value}`}
                     startContent={<Icon icon={icon} width="18" />}
                     endContent={<Icon icon="solar:alt-arrow-down-linear" width="14" className="text-app-placeholder" />}

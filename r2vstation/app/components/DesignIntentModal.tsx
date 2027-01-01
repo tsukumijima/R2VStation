@@ -4,7 +4,6 @@ import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
 import { AppModal } from '~/components/AppModal';
-import { AutoGrowTextarea } from '~/components/TakeCuts';
 import { formatJstDateTime } from '~/utils/dateTime';
 
 import styles from './DesignIntentModal.module.scss';
@@ -124,8 +123,9 @@ export function DesignIntentModal({ isOpen, intent, onSave, onClose }: DesignInt
                     <p className={styles['design-intent__lead']}>
                         プロンプトには書かない意図を残します。AI エージェントも生成と検品の前にこの内容を読みます。
                     </p>
-                    <AutoGrowTextarea
-                        className={styles['design-intent__input']}
+                    {/* 中でスクロールしない AutoGrowTextarea では長文の下部が切れるので、内容に合わせて伸び、ダイアログに収まらない分は入力欄の中でスクロールする textarea を使う */}
+                    <textarea
+                        className={`${styles['design-intent__input']} scrollbar-thin`}
                         aria-label="設計意図"
                         placeholder={'例: 初めて海を見る場面なので、驚きより静かな感動を優先した\n例: 夕方の逆光を残したいので、この写真を背景の参照に選んだ\n例: 手元は崩れやすいので、あえて画面の外に置いた'}
                         value={text.value}

@@ -8,40 +8,6 @@
 
 // ***** カードのカットの欄 (展開) *****
 
-.take-cuts {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    min-width: 0;
-}
-
-// プレイヤーの直下の、いまのカットの評価と2段のメモ
-.cut-active {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-    padding: 6px 8px 8px;
-    border-radius: 6px;
-    background: rgb(var(--background-dark) / 0.7);
-    box-shadow: inset 0 0 0 1px rgb(var(--color-primary) / 0.45);
-
-    &__memo {
-        display: flex;
-        align-items: flex-start;
-        gap: 8px;
-        min-width: 0;
-    }
-
-    &__label {
-        flex: 0 0 28px;
-        padding-top: 5px;
-        color: rgb(var(--text-placeholder));
-        font-size: 11px;
-        font-weight: 700;
-    }
-}
-
 // カットの見出し (カット番号と区間・人間の星・AI の合議・書き出し)
 .cut-head {
     display: flex;
@@ -176,8 +142,27 @@
     border-radius: 6px;
 
     &--active {
+        padding: 5px 6px 7px;
         background: rgb(var(--color-primary) / 0.12);
         box-shadow: inset 0 0 0 1px rgb(var(--color-primary) / 0.5);
+    }
+
+    // 開いている行の AI の講評 (見出しとメモ欄の下に、行の幅いっぱいで添える)
+    &__agent {
+        display: flex;
+        grid-column: 1 / -1;
+        align-items: flex-start;
+        gap: 8px;
+        min-width: 0;
+    }
+
+    &__agent-label {
+        flex: 0 0 auto;
+        padding-top: 4px;
+        color: rgb(var(--text-placeholder));
+        font-size: 11px;
+        font-weight: 700;
+        white-space: nowrap;
     }
 
     // 狭い幅では見出しの下にメモ欄を置く
@@ -382,7 +367,7 @@
 
 .cut-list-row {
     display: grid;
-    grid-template-areas: 'thumb title rating memo export';
+    grid-template-areas: 'thumb title rating memo actions';
     grid-template-columns: 112px minmax(120px, 150px) max-content minmax(0, 1fr) max-content;
     align-items: center;
     gap: 4px 12px;
@@ -415,7 +400,7 @@
     // 狭い幅では代表フレームの右に、名前・評価・メモを縦に重ねる
     @container (max-width: 640px) {
         grid-template-areas:
-            'thumb title export'
+            'thumb title actions'
             'thumb rating rating'
             'thumb memo memo';
         grid-template-columns: 96px minmax(0, 1fr) max-content;
@@ -425,12 +410,12 @@
 
     // チェックボックスで選ぶ行 (スマホ) は、先頭にチェックボックスの列を足す
     &--checkable {
-        grid-template-areas: 'check thumb title rating memo export';
+        grid-template-areas: 'check thumb title rating memo actions';
         grid-template-columns: max-content 112px minmax(120px, 150px) max-content minmax(0, 1fr) max-content;
 
         @container (max-width: 640px) {
             grid-template-areas:
-                'check thumb title export'
+                'check thumb title actions'
                 'check thumb rating rating'
                 'check thumb memo memo';
             grid-template-columns: max-content 96px minmax(0, 1fr) max-content;
@@ -516,7 +501,11 @@
         color: rgb(var(--text-placeholder));
     }
 
-    > :last-child {
-        grid-area: export;
+    // テイクのプレイヤーで開くボタンと書き出しボタン
+    &__actions {
+        display: flex;
+        grid-area: actions;
+        align-items: center;
+        gap: 4px;
     }
 }

@@ -16,11 +16,12 @@ import type { SettingsLoaderData } from '~/routes/settings';
 
 
 type EditableConfig = SettingsLoaderData['config'];
-type ProviderKey = 'modelark' | 'fal' | 'wavespeed' | 'higgsfield' | 'openai' | 'google';
+type ProviderKey = 'modelark' | 'kling' | 'fal' | 'wavespeed' | 'higgsfield' | 'openai' | 'google';
 type RestartRequiredField = SettingsLoaderData['pendingRestartFields'][number];
 
 interface ConfigPatch {
     projectsRoot?: string;
+    kling?: { apiKey?: string; baseUrl?: string };
     modelark?: { apiKey?: string; baseUrl?: string };
     fal?: { apiKey?: string; baseUrl?: string };
     wavespeed?: { apiKey?: string; baseUrl?: string };
@@ -70,12 +71,22 @@ const PROVIDER_SPECS: ProviderSpec[] = [
     {
         key: 'modelark',
         title: 'ModelArk',
-        subtitle: 'Seedance 2.5 / 2.5 Flash / 2.0 (BytePlus)',
+        subtitle: 'Seedance 2.6 / 2.6 Flash / 2.5 / 2.5 Flash / 2.0 (BytePlus)',
         icon: 'solar:clapperboard-play-linear',
         apiKeyLabel: 'API キー',
         apiKeyPlaceholder: 'API キーを入力',
         apiKeyHint: 'BytePlus ModelArk コンソールで発行した API キーを入力します',
         defaultBaseUrl: 'https://ark.ap-southeast.bytepluses.com/api/v3',
+    },
+    {
+        key: 'kling',
+        title: 'Kling',
+        subtitle: 'Kling 4.5 Preview',
+        icon: 'solar:clapperboard-play-linear',
+        apiKeyLabel: 'API キー',
+        apiKeyPlaceholder: 'API キーを入力',
+        apiKeyHint: 'Kling AI で発行した API キーを入力します',
+        defaultBaseUrl: 'https://api-singapore.klingai.com',
     },
     {
         key: 'fal',
@@ -143,7 +154,7 @@ function mergePatch(base: ConfigPatch, next: ConfigPatch): ConfigPatch {
     if (next.cloudflaredPath !== undefined) merged.cloudflaredPath = next.cloudflaredPath;
     if (next.worker !== undefined) merged.worker = { ...base.worker, ...next.worker };
     if (next.budget !== undefined) merged.budget = { ...base.budget, ...next.budget };
-    for (const key of ['modelark', 'fal', 'wavespeed', 'higgsfield', 'openai', 'google'] as const) {
+    for (const key of ['modelark', 'kling', 'fal', 'wavespeed', 'higgsfield', 'openai', 'google'] as const) {
         if (next[key] !== undefined) {
             merged[key] = { ...base[key], ...next[key] };
         }
@@ -162,6 +173,10 @@ function mergePatch(base: ConfigPatch, next: ConfigPatch): ConfigPatch {
 function mergeIncomingConfig(current: EditableConfig, incoming: EditableConfig, dirtyFields: ReadonlySet<string>): EditableConfig {
     return {
         projectsRoot: dirtyFields.has('projectsRoot') === true ? current.projectsRoot : incoming.projectsRoot,
+        kling: {
+            apiKey: dirtyFields.has('kling.apiKey') ? current.kling.apiKey : incoming.kling.apiKey,
+            baseUrl: dirtyFields.has('kling.baseUrl') ? current.kling.baseUrl : incoming.kling.baseUrl,
+        },
         modelark: {
             apiKey: dirtyFields.has('modelark.apiKey') === true ? current.modelark.apiKey : incoming.modelark.apiKey,
             baseUrl: dirtyFields.has('modelark.baseUrl') === true ? current.modelark.baseUrl : incoming.modelark.baseUrl,

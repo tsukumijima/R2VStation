@@ -62,7 +62,7 @@ export function CharacterSettingsModal({
         if (isOpen === false) return;
         if (initialCharacterName === '') {
             selectedName.value = '';
-            draftName.value = `Character ${characters.length + 1}`;
+            draftName.value = '';
             draftHeight.value = 158;
             draftHeadRatio.value = 6.5;
             draftColor.value = COLOR_PRESETS[characters.length % COLOR_PRESETS.length];
@@ -70,23 +70,55 @@ export function CharacterSettingsModal({
             return;
         }
         const preferredName = initialCharacterName ?? selectedName.peek();
-        const target = characters.find((c) => c.name === preferredName) ?? characters[0];
-        if (target) {
+        const target = characters.find((c) => c.name === preferredName);
+        if (target !== undefined) {
             selectedName.value = target.name;
             draftName.value = target.name;
             draftHeight.value = target.heightCm;
             draftHeadRatio.value = target.headRatio;
             draftColor.value = target.color;
             draftDesc.value = target.description;
+        } else if (initialCharacterName !== undefined && initialCharacterName !== '') {
+            // Character.json 未登録のリファレンスフォルダから「キャラとして登録」で開いたときは、そのフォルダ名で新規登録モードを開く
+            selectedName.value = '';
+            draftName.value = initialCharacterName;
+            draftHeight.value = 158;
+            draftHeadRatio.value = 6.5;
+            draftColor.value = COLOR_PRESETS[characters.length % COLOR_PRESETS.length];
+            draftDesc.value = '';
+        } else if (characters[0] !== undefined) {
+            const first = characters[0];
+            selectedName.value = first.name;
+            draftName.value = first.name;
+            draftHeight.value = first.heightCm;
+            draftHeadRatio.value = first.headRatio;
+            draftColor.value = first.color;
+            draftDesc.value = first.description;
         } else {
             selectedName.value = '';
-            draftName.value = 'Character A';
-            draftHeight.value = 160;
+            draftName.value = '';
+            draftHeight.value = 158;
             draftHeadRatio.value = 6.5;
-            draftColor.value = '#e2b857';
+            draftColor.value = COLOR_PRESETS[0];
             draftDesc.value = '';
         }
     }, [isOpen, initialCharacterName, characters, selectedName, draftName, draftHeight, draftHeadRatio, draftColor, draftDesc]);
+
+    const isCreating = selectedName.value === '';
+    const activeCharacter = isCreating === false ? characters.find((c) => c.name === selectedName.value) ?? null : null;
+    const isDirty = isCreating === true
+        ? draftName.value.trim() !== ''
+        : activeCharacter !== null && (
+            draftHeight.value !== activeCharacter.heightCm
+            || draftHeadRatio.value !== activeCharacter.headRatio
+            || draftColor.value !== activeCharacter.color
+            || draftDesc.value !== activeCharacter.description
+        );
+    const saveButtonLabel = isCreating === true
+        ? 'キャラクターを追加'
+        : allowProjectScope === true && saveScope.value === 'project'
+            ? 'この作品に上書き保存'
+            : '変更を保存';
 
     return (
         <AppModal
@@ -115,10 +147,10 @@ export function CharacterSettingsModal({
                             ))}
                             <button
                                 type="button"
-                                className={styles['char-modal__add']}
+                                className={[styles['char-modal__add'], isCreating === true ? styles['char-modal__item--active'] : ''].join(' ')}
                                 onClick={() => {
                                     selectedName.value = '';
-                                    draftName.value = `Character ${characters.length + 1}`;
+                                    draftName.value = '';
                                     draftHeight.value = 158;
                                     draftHeadRatio.value = 6.5;
                                     draftColor.value = COLOR_PRESETS[characters.length % COLOR_PRESETS.length];
@@ -132,10 +164,13 @@ export function CharacterSettingsModal({
 
                         <div className={styles['char-modal__form']}>
                             <label className={styles['char-modal__field']}>
-                                <span>キャラクター名</span>
+                                <span>{isCreating === true ? 'キャラクター名 (新しいフォルダ名になります)' : 'キャラクター名 (フォルダ名)'}</span>
                                 <input
                                     type="text"
                                     value={draftName.value}
+                                    placeholder="例: Character A"
+                                    readOnly={isCreating === false}
+                                    className={isCreating === false ? 'opacity-70 cursor-not-allowed' : ''}
                                     onChange={(e) => { draftName.value = e.target.value; }}
                                 />
                             </label>
@@ -191,7 +226,7 @@ export function CharacterSettingsModal({
                                     onChange={(e) => { draftDesc.value = e.target.value; }}
                                 />
                             </label>
-                            {allowProjectScope === true && (
+                            {allowProjectScope === true && isCreating === false && (
                                 <div className={styles['char-modal__scope']}>
                                     <button
                                         type="button"
@@ -221,28 +256,30 @@ export function CharacterSettingsModal({
                     <Button
                         color="primary"
                         isLoading={isSaving.value}
-                        startContent={isSaving.value === false ? <Icon icon="material-symbols:check" width={18} /> : undefined}
-                        isDisabled={draftName.value.trim() === ''}
+                        startContent={isSaving.value === false ? <Icon icon={isCreating === true ? 'material-symbols:add' : 'material-symbols:check'} width={18} /> : undefined}
+                        isDisabled={draftName.value.trim() === '' || isDirty === false}
                         onPress={async () => {
-                            if (isSaving.value === true) return;
+                            if (isSaving.value === true || isDirty === false) return;
                             isSaving.value = true;
                             try {
+                                const savedName = draftName.value.trim();
                                 await onSaveCharacter(
                                     {
-                                        name: draftName.value.trim(),
+                                        name: savedName,
                                         heightCm: draftHeight.value,
                                         headRatio: draftHeadRatio.value,
                                         color: draftColor.value,
                                         description: draftDesc.value,
                                     },
-                                    allowProjectScope === true ? saveScope.value : 'library',
+                                    isCreating === true || allowProjectScope === false ? 'library' : saveScope.value,
                                 );
+                                selectedName.value = savedName;
                             } finally {
                                 isSaving.value = false;
                             }
                         }}
                     >
-                        {allowProjectScope === true ? '保存して3Dへ反映' : 'ライブラリに保存'}
+                        {saveButtonLabel}
                     </Button>
                 </ModalFooter>
             </ModalContent>

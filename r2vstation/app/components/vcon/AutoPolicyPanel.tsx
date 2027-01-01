@@ -18,15 +18,14 @@ export interface SessionAutoPolicy {
     providers: Record<string, ProviderAutoPolicy>;
 }
 
-const PROVIDER_META: { key: string; label: string; isCreditBased: boolean; isFree: boolean }[] = [
-    { key: 'runway-unlimited', label: 'Runway Unlimited', isCreditBased: false, isFree: true },
-    { key: 'runway-credits', label: 'Runway クレジット', isCreditBased: true, isFree: false },
-    { key: 'modelark', label: 'ModelArk (Seedance)', isCreditBased: false, isFree: false },
-    { key: 'fal', label: 'fal.ai (H3)', isCreditBased: false, isFree: false },
-    { key: 'wavespeed', label: 'WaveSpeedAI (MAGI-2)', isCreditBased: false, isFree: false },
-    { key: 'higgsfield', label: 'Higgsfield (MAGI-2)', isCreditBased: false, isFree: false },
-    { key: 'openai', label: 'OpenAI (GPT Image)', isCreditBased: false, isFree: false },
-    { key: 'google', label: 'Google (Nano Banana)', isCreditBased: false, isFree: false },
+const PROVIDER_META: { key: string; label: string }[] = [
+    { key: 'modelark', label: 'ModelArk (Seedance)' },
+    { key: 'kling', label: 'Kling' },
+    { key: 'fal', label: 'fal.ai (H3)' },
+    { key: 'wavespeed', label: 'WaveSpeedAI (MAGI-2)' },
+    { key: 'higgsfield', label: 'Higgsfield (MAGI-2)' },
+    { key: 'openai', label: 'OpenAI (GPT Image)' },
+    { key: 'google', label: 'Google (Nano Banana)' },
 ];
 
 /**
@@ -38,8 +37,7 @@ export function defaultSessionAutoPolicy(): SessionAutoPolicy {
     return {
         enabled: true,
         providers: {
-            'runway-unlimited': { enabled: true, maxTakes: null, maxCredits: null, maxJpy: null },
-            'runway-credits': { enabled: false, maxTakes: 3, maxCredits: 500, maxJpy: 1000 },
+            kling: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 1000 },
             modelark: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 1000 },
             fal: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 500 },
             wavespeed: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 500 },
@@ -58,7 +56,7 @@ interface AutoPolicyPanelProps {
 /**
  * セッション単位の宣言的な自律生成ポリシー設定パネル
  *
- * 従来の1本ずつの承認待ちに代わり、プロバイダごとの上限本数・上限クレジット・上限円額を宣言的に設定する。
+ * 従来の1本ずつの承認待ちに代わり、プロバイダごとの上限本数・上限円額を宣言的に設定する。
  * LLM エージェント (MCP) はこの枠内で生成 → タイル視覚検品 → 自動リテイクを完結できる。
  */
 export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
@@ -85,14 +83,14 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
     };
 
     /**
-     * 上限の入力を確定する。本数は整数、クレジットと円額は小数も保存する。
+     * 上限の入力を確定する。本数は整数、円額は小数も保存する。
      *
      * @param providerKey プロバイダキー
      * @param field 対象フィールド
      */
     const commitDraft = (
         providerKey: string,
-        field: 'maxTakes' | 'maxCredits' | 'maxJpy',
+        field: 'maxTakes' | 'maxJpy',
     ) => {
         const draftKey = `${providerKey}:${field}`;
         const raw = editingDrafts.peek()[draftKey];
@@ -123,7 +121,7 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
      */
     const renderLimitControl = (
         providerKey: string,
-        field: 'maxTakes' | 'maxCredits' | 'maxJpy',
+        field: 'maxTakes' | 'maxJpy',
         label: string,
         currentValue: number | null,
         isDisabled: boolean,
@@ -213,8 +211,7 @@ export function AutoPolicyPanel({ policy, onChange }: AutoPolicyPanelProps) {
                                 </label>
                                 <div className={styles['auto-policy__limits']}>
                                     {renderLimitControl(provider.key, 'maxTakes', '最大本数', row.maxTakes, row.enabled === false, 3)}
-                                    {provider.isCreditBased === true && renderLimitControl(provider.key, 'maxCredits', '上限 cr', row.maxCredits, row.enabled === false, 500)}
-                                    {provider.isFree === false && renderLimitControl(provider.key, 'maxJpy', '上限 ¥', row.maxJpy, row.enabled === false, 500)}
+                                    {renderLimitControl(provider.key, 'maxJpy', '上限 ¥', row.maxJpy, row.enabled === false, 500)}
                                 </div>
                             </div>
                         );

@@ -1,0 +1,376 @@
+.material-gallery {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    background: rgb(var(--background-normal));
+
+    // 見出しの1行にパンくず・件数・操作の手がかりをまとめ、縦の場所を一覧に回す
+    &__header {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: 8px;
+        height: 44px;
+        padding: 0 8px 0 14px;
+        border-bottom: 1px solid rgb(var(--color-border));
+        background: rgb(var(--background-dark) / 0.5);
+
+        @media (max-width: 1023px) {
+            gap: 6px;
+            padding: 0 8px;
+        }
+    }
+
+    &__breadcrumbs {
+        display: flex;
+        align-items: center;
+        flex: 0 1 auto;
+        gap: 2px;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+    }
+
+    &__crumb {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 1;
+        min-width: 0;
+        max-width: 220px;
+        padding: 3px 6px;
+        overflow: hidden;
+        border-radius: 6px;
+        color: rgb(var(--text-light));
+        font-size: 13px;
+        text-overflow: ellipsis;
+
+        &:hover {
+            background: rgb(var(--background-light) / 0.7);
+            color: rgb(var(--text-normal));
+        }
+
+        &--current {
+            flex-shrink: 0;
+            max-width: 320px;
+            color: rgb(var(--text-normal));
+            font-weight: 700;
+
+            &:hover {
+                background: transparent;
+            }
+        }
+    }
+
+    &__crumb-separator {
+        flex-shrink: 0;
+        color: rgb(var(--text-placeholder));
+    }
+
+    &__folder-button {
+        flex: 0 1 auto;
+        justify-content: flex-start;
+        min-width: 0;
+        max-width: 100%;
+        font-weight: 700;
+    }
+
+    &__count {
+        flex-shrink: 0;
+        padding: 1px 8px;
+        border-radius: 999px;
+        background: rgb(var(--background-light));
+        color: rgb(var(--text-light));
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+    }
+
+    &__hint {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        color: rgb(var(--text-placeholder));
+        font-size: 11.5px;
+        text-align: right;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__scroll {
+        flex: 1 1 auto;
+        min-height: 0;
+        padding: 14px 14px 96px;
+        overflow-y: auto;
+
+        @media (max-width: 1023px) {
+            padding: 10px 10px 84px;
+        }
+    }
+
+    &__empty {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        min-height: 240px;
+        padding: 24px;
+        color: rgb(var(--text-placeholder));
+        font-size: 13px;
+        line-height: 1.6;
+        text-align: center;
+    }
+
+    &__folders {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+        gap: 8px;
+        margin-bottom: 14px;
+
+        @media (max-width: 1023px) {
+            grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+            gap: 6px;
+            margin-bottom: 10px;
+        }
+    }
+
+    &__grid {
+        position: relative;
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+        align-content: start;
+        gap: 12px;
+        outline: none;
+
+        @media (max-width: 1023px) {
+            grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
+            gap: 6px;
+        }
+    }
+}
+
+.folder-tile {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 44px;
+    padding: 0 10px;
+    border: 1px solid rgb(var(--color-border));
+    border-radius: 10px;
+    background: rgb(var(--background-dark) / 0.65);
+    transition: border-color 0.14s ease, background-color 0.14s ease;
+
+    &:hover,
+    &:focus-visible {
+        border-color: rgb(var(--color-primary) / 0.7);
+        background: rgb(var(--background-light) / 0.45);
+        outline: none;
+    }
+
+    &__name {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        color: rgb(var(--text-normal));
+        font-size: 13px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__count {
+        flex-shrink: 0;
+        color: rgb(var(--text-placeholder));
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+    }
+}
+
+.material-tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px;
+    border: 1px solid rgb(var(--color-border));
+    border-radius: 10px;
+    background: rgb(var(--background-dark) / 0.65);
+    cursor: default;
+    // タイルを押したときは選ぶ操作だけが働くよう、文字の選択とスマホの長押しの画像のメニューを止める
+    user-select: none;
+    -webkit-touch-callout: none;
+    transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+
+    @media (max-width: 1023px) {
+        gap: 4px;
+        padding: 4px;
+        border-radius: 8px;
+    }
+
+    @media (hover: hover) {
+        &:hover {
+            border-color: rgb(var(--color-primary) / 0.6);
+            background: rgb(var(--background-light) / 0.45);
+
+            .material-tile__check,
+            .material-tile__zoom {
+                opacity: 1;
+            }
+        }
+    }
+
+    // Shift を押しながら乗せたタイルまでの、クリックで選ばれる範囲
+    &--previewed {
+        border-color: rgb(var(--color-primary-light) / 0.8);
+        border-style: dashed;
+        background: rgb(var(--color-primary) / 0.08);
+    }
+
+    &--selected {
+        border-color: rgb(var(--color-primary));
+        background: rgb(var(--color-primary) / 0.16);
+        box-shadow: 0 0 0 1px rgb(var(--color-primary) / 0.65);
+
+        @media (hover: hover) {
+            &:hover {
+                border-color: rgb(var(--color-primary-light));
+                background: rgb(var(--color-primary) / 0.22);
+            }
+        }
+
+        .material-tile__check {
+            opacity: 1;
+        }
+    }
+
+    // Ctrl+矢印で、選択とは別に動かしているキーボードのカーソル
+    &--cursor {
+        outline: 2px solid rgb(var(--color-highlight));
+        outline-offset: 2px;
+    }
+
+    &__thumb {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 16 / 10;
+        overflow: hidden;
+        border-radius: 7px;
+        background: rgb(var(--background-dark));
+
+        @media (max-width: 1023px) {
+            aspect-ratio: 1;
+            border-radius: 5px;
+        }
+
+        img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            -webkit-user-drag: none;
+        }
+    }
+
+    // 種別は動画だけに付け、画像はすっきり見せる
+    &__kind {
+        display: inline-flex;
+        position: absolute;
+        bottom: 5px;
+        left: 5px;
+        align-items: center;
+        gap: 3px;
+        padding: 1px 7px 1px 5px;
+        border-radius: 999px;
+        background: rgb(0 0 0 / 0.72);
+        color: rgb(var(--background-white));
+        font-size: 10px;
+        font-weight: 700;
+        pointer-events: none;
+    }
+
+    &__check {
+        position: absolute;
+        top: 6px;
+        left: 6px;
+        z-index: 2;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        border: 1.5px solid rgb(255 255 255 / 0.85);
+        border-radius: 999px;
+        background: rgb(0 0 0 / 0.5);
+        color: transparent;
+        opacity: 0;
+        cursor: pointer;
+        transition: opacity 0.14s ease, background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+
+        &:hover {
+            border-color: rgb(var(--color-primary-light));
+            color: rgb(255 255 255 / 0.7);
+        }
+
+        // タッチ端末ではホバーできないため、チェックを薄く出しておき、押せる場所だと分かるようにする
+        @media (hover: none) {
+            opacity: 0.75;
+        }
+
+        &--checked {
+            border-color: rgb(var(--color-primary-light));
+            background: rgb(var(--color-primary));
+            color: #fff;
+            opacity: 1;
+
+            &:hover {
+                color: #fff;
+            }
+        }
+    }
+
+    // 拡大表示を開くボタン (マウスのときだけ、乗せている間に右上へ出す)
+    &__zoom {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        z-index: 2;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 999px;
+        background: rgb(0 0 0 / 0.58);
+        color: #fff;
+        opacity: 0;
+        cursor: pointer;
+        transition: opacity 0.14s ease, background-color 0.14s ease;
+
+        &:hover {
+            background: rgb(var(--color-primary));
+        }
+
+        @media (hover: none) {
+            display: none;
+        }
+    }
+
+    &__name {
+        overflow: hidden;
+        color: rgb(var(--text-normal));
+        font-size: 12px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+
+        @media (max-width: 1023px) {
+            font-size: 11px;
+        }
+    }
+}
+
+// 2件以上を選んでいる間は、すべてのタイルにチェックを出して選択の途中だと分かるようにする
+.material-gallery__grid--selecting .material-tile__check {
+    opacity: 1;
+}

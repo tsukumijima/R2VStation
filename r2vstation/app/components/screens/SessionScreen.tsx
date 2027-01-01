@@ -7,7 +7,7 @@ import { useLoaderData, useNavigate } from 'react-router';
 import { AppModal } from '~/components/AppModal';
 import { AppShell, resolveSessionPaneCollapsed, useWindowWidth } from '~/components/AppShell';
 import { DesignIntentModal } from '~/components/DesignIntentModal';
-import { GenerateBar, findCapability } from '~/components/GenerateBar';
+import { GenerateBar, findCapability, normalizeEngineSettings } from '~/components/GenerateBar';
 import { CUT_RATING_LABELS, formatTakeName } from '~/components/GenerateViewModels';
 import { ProjectSwitcherButton } from '~/components/ProjectSwitcherButton';
 import { PromptEditor } from '~/components/PromptEditor';
@@ -275,7 +275,7 @@ function ProjectHome({ missingFolders, hasSessions, onCreateSession, onCreateMis
                     startContent={creatingKind.value !== 'video' ? <Icon icon="solar:videocamera-add-linear" width="20" /> : undefined}
                     onPress={() => void create('video')}
                 >
-                    動画を作る
+                    動画セッションを作成
                 </Button>
                 <Button
                     color="primary"
@@ -285,7 +285,7 @@ function ProjectHome({ missingFolders, hasSessions, onCreateSession, onCreateMis
                     startContent={creatingKind.value !== 'image' ? <Icon icon="solar:gallery-add-linear" width="20" /> : undefined}
                     onPress={() => void create('image')}
                 >
-                    画像を作る
+                    画像セッションを作成
                 </Button>
             </div>
             {/* 型に合っていない作品フォルダは、移動や改名をせず、足りないフォルダの作成だけを提案する */}
@@ -549,6 +549,9 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
      * @param delayMs 保存を待つ時間 (ミリ秒)
      */
     const updateDraft = (next: Composition, delayMs = DRAFT_SAVE_DEBOUNCE_MS) => {
+        if (next.engine.engineId.startsWith('runway-')) {
+            next = { ...next, engine: normalizeEngineSettings(engines, next.engine as EngineSettings) };
+        }
         draft.value = next;
         if (saveTimerRef.current !== null) {
             window.clearTimeout(saveTimerRef.current);
@@ -827,7 +830,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
      */
     const queuedMessage = (take: TakeView, estimateJpy: number, estimateUsd: number | undefined): string => {
         const takeEngine = take.engine;
-        // 課金のないエンジン (Runway Unlimited) では金額を出さない
+        // 課金のないエンジン では金額を出さない
         const isBillable = takeEngine !== undefined && findCapabilityEntry(generation?.capabilities ?? [], takeEngine)?.isBillable !== false;
         const price = isBillable === true ? `${formatEstimate(estimateJpy, estimateUsd)} で` : '';
         // 画像の組は、何枚を同時に作るかも添える
@@ -857,7 +860,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     // 完了した下書きのテイクを選んだら、本生成の見積もりを1回だけ問い合わせる
     const currentTake = sessionTakes.find(take => take.id === currentTakeId.value);
     const currentTakeEngine = currentTake?.engine;
-    const canFinalize = currentTake !== undefined && currentTake.status === 'completed' && currentTakeEngine?.draft === true && currentTake.job?.engineJobId !== undefined;
+    const canFinalize = currentTake !== undefined && currentTake.status === 'completed' && currentTakeEngine?.draft === true && findCapabilityEntry(generation?.capabilities ?? [], currentTakeEngine)?.supportsDraft === true && currentTake.job?.engineJobId !== undefined;
     useEffect(() => {
         if (canFinalize === false || currentTake === undefined || finalizeQuotes.peek().has(currentTake.id) === true) {
             return;
@@ -1048,9 +1051,6 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
         const nextEngine = structuredClone(previous.engine);
         if (take.runwaySource !== undefined) {
             const rs = take.runwaySource;
-            if (rs.mode !== undefined && engines.some(engine => engine.engineId === rs.mode) === true) {
-                nextEngine.engineId = rs.mode;
-            }
             if (rs.resolution !== '') {
                 nextEngine.resolution = rs.resolution;
             }
@@ -1247,9 +1247,6 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
         const nextEngine = structuredClone(draft.value.engine);
         if (take.runwaySource !== undefined) {
             const rs = take.runwaySource;
-            if (rs.mode !== undefined && engines.some(engine => engine.engineId === rs.mode) === true) {
-                nextEngine.engineId = rs.mode;
-            }
             if (rs.resolution !== '') {
                 nextEngine.resolution = rs.resolution;
             }
@@ -1278,101 +1275,84 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
         ? matchingVersionNumbers.has(latestVersion.version)
         : latestPromptTake !== null && isTakeMatchingDraft(latestPromptTake.id);
 
+    // 復元と、履歴と差分の比較・別の版の復元は、1つの分割ボタン [設定を復元 (vN) | ▾] にまとめる
     const restoreTrigger = (latestVersion !== null || latestPromptTake !== null) ? (
-        <div className="flex shrink-0 items-center gap-1">
-            <ButtonGroup size="sm" variant="flat" color={isDraftMatchingLatestRestore === true ? 'default' : 'primary'} className="shrink-0">
-                <Tooltip content={isDraftMatchingLatestRestore === true
-                    ? (latestVersion !== null ? `現在のフォームは最新版 (v${latestVersion.version}) と同じ内容です` : '現在のフォームは最新テイクと同じ内容です')
-                    : 'このセッションで最後に使ったプロンプト・参照・生成設定をフォームへ復元します'}
-                >
-                    <span className="inline-flex">
-                        <Button
-                            isDisabled={isDraftMatchingLatestRestore === true}
-                            startContent={<Icon icon="solar:restart-linear" width="15" />}
-                            onPress={() => {
-                                if (latestVersion !== null) {
-                                    restoreVersion(latestVersion.version);
-                                } else if (latestPromptTake !== null) {
-                                    restoreFromTake(latestPromptTake.id);
-                                }
-                            }}
-                        >
-                            {latestVersion !== null ? `設定を復元 (v${latestVersion.version})` : `設定を復元 (${formatTakeName({ number: latestPromptTake!.number })})`}
-                        </Button>
-                    </span>
-                </Tooltip>
-                {restorableVersions.length > 1 && (
-                    <Dropdown placement="top-start">
-                        <DropdownTrigger>
-                            <Button isIconOnly aria-label="別の版を選んで復元" className="border-l border-white/15">
-                                <Icon icon="solar:alt-arrow-down-linear" width="14" />
-                            </Button>
-                        </DropdownTrigger>
-                        <DropdownMenu
-                            aria-label="復元する版を選ぶ"
-                            className="max-h-72 max-w-md overflow-y-auto"
-                            disabledKeys={[...matchingVersionNumbers].map(String)}
-                            onAction={(key) => {
-                                if (key === 'open-diff') {
-                                    diffTargetVersion.value = latestVersion?.version ?? null;
-                                    isVersionDiffOpen.value = true;
-                                    return;
-                                }
-                                restoreVersion(Number(key));
-                            }}
-                        >
-                            {[
-                                <DropdownItem
-                                    key="open-diff"
-                                    description="全版のプロンプト差分 (diff) と設定変更を並べて見比べます"
-                                    startContent={<Icon icon="solar:code-square-linear" width="15" />}
-                                >
-                                    {`履歴と差分を比較 (全 ${restorableVersions.length} 版)`}
-                                </DropdownItem>,
-                                ...restorableVersions.map((ver) => {
-                                    const takeRange = formatVersionTakeRange(ver.version);
-                                    const verRefs = ver.composition.references.map(ref => toReferenceItem(ref, data.references, session.referenceAvailability));
-                                    const expandedText = expandPromptDoc(ver.composition.prompt as PromptDoc, verRefs, []);
-                                    const previewText = summarizePromptBody(expandedText);
-                                    const refCount = ver.composition.references.length;
-                                    const isSameAsDraft = matchingVersionNumbers.has(ver.version);
-                                    return (
-                                        <DropdownItem
-                                            key={String(ver.version)}
-                                            description={isSameAsDraft === true ? `現在のフォームと一致 · ${previewText}` : previewText}
-                                            startContent={<Icon icon={isSameAsDraft === true ? 'solar:check-circle-linear' : 'solar:history-linear'} width="15" />}
-                                        >
-                                            {[
-                                                `v${ver.version}`,
-                                                ...(takeRange !== '' ? [takeRange] : []),
-                                                ver.composition.engine.model,
-                                                ...(refCount > 0 ? [`参照 ${refCount}件`] : []),
-                                            ].join(' · ')}
-                                        </DropdownItem>
-                                    );
-                                }),
-                            ]}
-                        </DropdownMenu>
-                    </Dropdown>
-                )}
-            </ButtonGroup>
-            {restorableVersions.length >= 1 && (
-                <Tooltip content={`プロンプト版の履歴と差分 (diff) を比較 (全 ${restorableVersions.length} 版)`}>
+        <ButtonGroup size="sm" variant="light" className="control-segment shrink-0">
+            <Tooltip content={isDraftMatchingLatestRestore === true
+                ? (latestVersion !== null ? `現在のフォームは最新版 (v${latestVersion.version}) と同じ内容です` : '現在のフォームは最新テイクと同じ内容です')
+                : 'このセッションで最後に使ったプロンプト・参照・生成設定をフォームへ復元します'}
+            >
+                <span className="inline-flex">
                     <Button
-                        size="sm"
-                        variant="flat"
-                        isIconOnly
-                        aria-label="プロンプト版の履歴と差分を比較"
+                        isDisabled={isDraftMatchingLatestRestore === true}
+                        startContent={<Icon icon="solar:restart-linear" width="15" />}
                         onPress={() => {
-                            diffTargetVersion.value = latestVersion?.version ?? null;
-                            isVersionDiffOpen.value = true;
+                            if (latestVersion !== null) {
+                                restoreVersion(latestVersion.version);
+                            } else if (latestPromptTake !== null) {
+                                restoreFromTake(latestPromptTake.id);
+                            }
                         }}
                     >
-                        <Icon icon="solar:history-linear" width="16" />
+                        {latestVersion !== null ? `設定を復元 (v${latestVersion.version})` : `設定を復元 (${formatTakeName({ number: latestPromptTake!.number })})`}
                     </Button>
-                </Tooltip>
+                </span>
+            </Tooltip>
+            {restorableVersions.length >= 1 && (
+                <Dropdown placement="top-start">
+                    <DropdownTrigger>
+                        <Button isIconOnly aria-label="履歴と差分を比較するか、別の版を選んで復元">
+                            <Icon icon="solar:alt-arrow-down-linear" width="14" />
+                        </Button>
+                    </DropdownTrigger>
+                    <DropdownMenu
+                        aria-label="復元する版を選ぶ"
+                        className="max-h-72 max-w-md overflow-y-auto"
+                        disabledKeys={[...matchingVersionNumbers].map(String)}
+                        onAction={(key) => {
+                            if (key === 'open-diff') {
+                                diffTargetVersion.value = latestVersion?.version ?? null;
+                                isVersionDiffOpen.value = true;
+                                return;
+                            }
+                            restoreVersion(Number(key));
+                        }}
+                    >
+                        {[
+                            <DropdownItem
+                                key="open-diff"
+                                description="全版のプロンプト差分 (diff) と設定変更を並べて見比べます"
+                                startContent={<Icon icon="solar:history-linear" width="15" />}
+                            >
+                                {`履歴と差分を比較 (全 ${restorableVersions.length} 版)`}
+                            </DropdownItem>,
+                            ...restorableVersions.map((ver) => {
+                                const takeRange = formatVersionTakeRange(ver.version);
+                                const verRefs = ver.composition.references.map(ref => toReferenceItem(ref, data.references, session.referenceAvailability));
+                                const expandedText = expandPromptDoc(ver.composition.prompt as PromptDoc, verRefs, []);
+                                const previewText = summarizePromptBody(expandedText);
+                                const refCount = ver.composition.references.length;
+                                const isSameAsDraft = matchingVersionNumbers.has(ver.version);
+                                return (
+                                    <DropdownItem
+                                        key={String(ver.version)}
+                                        description={isSameAsDraft === true ? `現在のフォームと一致 · ${previewText}` : previewText}
+                                        startContent={<Icon icon={isSameAsDraft === true ? 'solar:check-circle-linear' : 'solar:restart-linear'} width="15" />}
+                                    >
+                                        {[
+                                            `v${ver.version}`,
+                                            ...(takeRange !== '' ? [takeRange] : []),
+                                            ver.composition.engine.model,
+                                            ...(refCount > 0 ? [`参照 ${refCount}件`] : []),
+                                        ].join(' · ')}
+                                    </DropdownItem>
+                                );
+                            }),
+                        ]}
+                    </DropdownMenu>
+                </Dropdown>
             )}
-        </div>
+        </ButtonGroup>
     ) : undefined;
 
     const formContent = (
@@ -1403,43 +1383,6 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                     previewRefId.value = refId;
                 }}
             />
-            <div className={styles['auto-policy-bar']}>
-                <div className={styles['auto-policy-bar__row']}>
-                    <button
-                        type="button"
-                        className={[
-                            styles['auto-policy-bar__summary'],
-                            autoPolicy.value.enabled === true ? styles['auto-policy-bar__summary--enabled'] : '',
-                        ].join(' ')}
-                        aria-haspopup="dialog"
-                        onClick={() => {
-                            isAutoPolicyOpen.value = true;
-                        }}
-                    >
-                        <Icon icon="solar:cpu-bolt-linear" width="16" />
-                        <span>LLM 自律生成ポリシー</span>
-                        <Icon icon="solar:settings-linear" width="14" />
-                    </button>
-                    <button
-                        type="button"
-                        className={[
-                            styles['auto-policy-bar__badge'],
-                            autoPolicy.value.enabled === true ? styles['auto-policy-bar__badge--enabled'] : '',
-                        ].join(' ')}
-                        aria-pressed={autoPolicy.value.enabled}
-                        onClick={() => {
-                            const nextEnabled = autoPolicy.value.enabled === false;
-                            if (nextEnabled === true) {
-                                isAutoPolicyOpen.value = true;
-                            }
-                            void saveAutoPolicy({ ...autoPolicy.value, enabled: nextEnabled });
-                        }}
-                    >
-                        <Icon icon={autoPolicy.value.enabled === true ? 'material-symbols:check-circle' : 'material-symbols:pause-circle-outline'} width="13" />
-                        <span>{autoPolicy.value.enabled === true ? `有効 (${activeAutoProviderCount}件)` : '停止中'}</span>
-                    </button>
-                </div>
-            </div>
             <GenerateBar {...generateBarProps} />
         </>
     );
@@ -1638,19 +1581,141 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
         <Tooltip content="このセッションの設計意図 (プロンプトに書かない感情の背景・所作や参照を選んだ理由・あえて省いた要素) を開きます">
             <Button
                 size="sm"
-                variant={isDesignIntentOpen.value === true ? 'flat' : 'light'}
-                color={isDesignIntentOpen.value === true ? 'primary' : 'default'}
-                className="shrink-0"
+                variant="light"
+                className={['control shrink-0', isDesignIntentOpen.value === true ? 'control--active' : ''].join(' ')}
                 aria-haspopup="dialog"
                 startContent={<Icon icon="solar:lightbulb-linear" width="16" />}
                 onPress={() => {
                     isDesignIntentOpen.value = true;
                 }}
             >
-                設計意図{designIntent.version !== null ? ` v${designIntent.version}` : ''}
+                {/* 帯に入りきらないとき (一覧を畳んだ 1200px の画面など) は「意図」と短く書き、版はダイアログの見出しで確認する */}
+                <span className={styles['session-bar__full']}>設計意図{designIntent.version !== null ? ` v${designIntent.version}` : ''}</span>
+                <span className={styles['session-bar__short']}>意図</span>
             </Button>
         </Tooltip>
     );
+    const qcCriteria = toQcCriteriaItem(session.qcCriteria);
+    // 事前検品要件はカットを AI が検品する動画のセッションだけで編集する
+    const qcCriteriaButton = session.kind === 'video' ? (
+        <Tooltip content={isQcCriteriaOpen.value === true ? '事前検品要件を閉じます' : 'このセッションの事前検品要件 (必須要素・致命的な NG・カットごとの期待内容) を開きます'}>
+            <Button
+                size="sm"
+                variant="light"
+                className={['control shrink-0', isQcCriteriaOpen.value === true ? 'control--active' : ''].join(' ')}
+                aria-haspopup="dialog"
+                startContent={<Icon icon="solar:clipboard-check-linear" width="16" />}
+                onPress={() => {
+                    isQcCriteriaOpen.value = true;
+                }}
+            >
+                <span className={styles['session-bar__full']}>検品要件{qcCriteria.version !== null ? ` v${qcCriteria.version}` : ''}</span>
+                <span className={styles['session-bar__short']}>検品</span>
+            </Button>
+        </Tooltip>
+    ) : null;
+    // 自律生成のボタンは設定のダイアログを開くだけにする (有効と停止の切り替えはダイアログの中で行い、押したときの動きを1つに揃える)
+    const autoPolicyButton = (
+        <Tooltip content={autoPolicy.value.enabled === true
+            ? `AI エージェントの自律生成が有効です (${activeAutoProviderCount} 件の生成先)。押すと上限回数と金額枠を設定できます`
+            : 'AI エージェントの自律生成は停止中です。押すと有効にする設定と上限を開きます'}
+        >
+            <Button
+                size="sm"
+                variant="light"
+                className={['control shrink-0', autoPolicy.value.enabled === true ? 'control--success' : ''].join(' ')}
+                aria-haspopup="dialog"
+                startContent={<Icon icon="solar:cpu-bolt-linear" width="16" />}
+                onPress={() => {
+                    isAutoPolicyOpen.value = true;
+                }}
+            >
+                <span className={styles['session-bar__wide']}>自律生成ポリシー: </span>
+                <span className={styles['session-bar__narrow']}>自律生成: </span>
+                {autoPolicy.value.enabled === true ? `オン (${activeAutoProviderCount})` : 'オフ'}
+            </Button>
+        </Tooltip>
+    );
+    // 中央のフォームの上端の帯: セッションの一覧の開閉 (一覧の隣)・畳んでいる間の作品とセッションの名前・このセッションの設計意図と検品要件と自律生成
+    // スマホはフォームのシートの上端に置き、見出しにある設計意図と検品要件と一覧の開閉は出さない
+    const sessionBar = (
+        <div className={[styles['session-bar'], isDesktop === false ? styles['session-bar--mobile'] : ''].join(' ')}>
+            {isDesktop === true && (
+                <>
+                    <Tooltip content={isCollapsed === true ? 'セッションの一覧を開く' : 'セッションの一覧を畳む'}>
+                        <Button
+                            size="sm"
+                            variant="light"
+                            isIconOnly
+                            className="control-ghost shrink-0"
+                            aria-label={isCollapsed === true ? 'セッションの一覧を開く' : 'セッションの一覧を畳む'}
+                            aria-expanded={isCollapsed === false}
+                            onPress={() => {
+                                isSessionPaneCollapsed.value = isCollapsed === false;
+                            }}
+                        >
+                            <Icon icon="solar:sidebar-minimalistic-linear" width="18" />
+                        </Button>
+                    </Tooltip>
+                    {/* 一覧を畳んでいる間は、作品切替ボタンと現在のセッション名を出して、いまどこを開いているかを保つ */}
+                    {isCollapsed === true && (
+                        <>
+                            <ProjectSwitcherButton projectId={project.id} projectName={project.name} compact className={styles['session-bar__project']} />
+                            <Tooltip content={`${project.name} / ${session.name}`} placement="bottom">
+                                <span className={styles['session-bar__name']}>{session.name}</span>
+                            </Tooltip>
+                        </>
+                    )}
+                </>
+            )}
+            <div className={styles['session-bar__end']}>
+                {isDesktop === true && designIntentButton}
+                {isDesktop === true && qcCriteriaButton}
+                {autoPolicyButton}
+            </div>
+            {/* Vコンテは封印しているため、紐づく Vコンテ画面へ戻るボタンを出さない
+            hasLinkedCuts === true && (
+                <Tooltip content="このセッションが紐づく Vコンテ画面へ戻ります">
+                    <Button
+                        size="sm"
+                        variant="flat"
+                        color="primary"
+                        className="shrink-0"
+                        startContent={<Icon icon="solar:clapperboard-edit-linear" width="15" />}
+                        onPress={() => navigate(`${projectPath}/vcon?cut=${encodeURIComponent(session.linkedCutIds?.[0] ?? '')}`)}
+                    >
+                        Vコンテ ({session.linkedCutIds!.length}カット)
+                    </Button>
+                </Tooltip>
+            )
+            */}
+        </div>
+    );
+    // 事前検品要件の引き出し: PC はフォームの上端 (セッションバーの直下) に開き、結果の流れとプレイヤーを押し下げずに見比べながら編集できるようにする
+    // スマホは見出しの検品要件ボタンの直下 (結果の流れの上部の帯の下) に開く
+    const qcCriteriaDrawer = session.kind === 'video' ? (
+        <QcCriteriaDrawer
+            isOpen={isQcCriteriaOpen.value}
+            criteria={qcCriteria}
+            onClose={() => {
+                isQcCriteriaOpen.value = false;
+            }}
+            onSave={async (criteria: QcCriteriaInput) => {
+                // カット別の参照は、操作層がパスから身元を調べ直すので、パスだけを送る
+                const result = await qcCriteriaOperation.run({
+                    intent: 'saveSessionQcCriteria',
+                    criteria: { ...criteria, cutExpectations: criteria.cutExpectations.map(row => ({ ...row, references: row.references.map(reference => reference.path) })) },
+                });
+                if (isSucceeded(result) === false) {
+                    return false;
+                }
+                void showSnackbar('success', qcCriteria.isFrozen === true
+                    ? '凍結済みの版は残したまま、事前検品要件を新しい版として保存しました。'
+                    : '事前検品要件を保存しました。AI の検品はこの要件と照らし合わせます。');
+                return true;
+            }}
+        />
+    ) : null;
     const designIntentModal = (
         <DesignIntentModal
             isOpen={isDesignIntentOpen.value}
@@ -1670,70 +1735,6 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
             }}
         />
     );
-    const qcCriteria = toQcCriteriaItem(session.qcCriteria);
-    // 事前検品要件はカットを AI が検品する動画のセッションだけで編集する
-    const qcCriteriaButton = session.kind === 'video' ? (
-        <Tooltip content={isQcCriteriaOpen.value === true ? '事前検品要件を閉じます' : 'このセッションの事前検品要件 (必須要素・致命的な NG・カットごとの期待内容) を開きます'}>
-            <Button
-                size="sm"
-                variant={isQcCriteriaOpen.value === true ? 'flat' : 'light'}
-                color={isQcCriteriaOpen.value === true ? 'primary' : 'default'}
-                className="shrink-0"
-                aria-expanded={isQcCriteriaOpen.value}
-                startContent={<Icon icon="solar:clipboard-check-linear" width="16" />}
-                onPress={() => {
-                    isQcCriteriaOpen.value = isQcCriteriaOpen.value === false;
-                }}
-            >
-                検品要件{qcCriteria.version !== null ? ` v${qcCriteria.version}` : ''}
-            </Button>
-        </Tooltip>
-    ) : null;
-    const toolbarLeading = isDesktop === true ? (
-        <div className={styles['session-heading']}>
-            <Tooltip content={isCollapsed === true ? 'セッションの一覧を開く' : 'セッションの一覧を畳む'}>
-                <Button
-                    size="sm"
-                    variant="light"
-                    isIconOnly
-                    aria-label={isCollapsed === true ? 'セッションの一覧を開く' : 'セッションの一覧を畳む'}
-                    aria-expanded={isCollapsed === false}
-                    onPress={() => {
-                        isSessionPaneCollapsed.value = isCollapsed === false;
-                    }}
-                >
-                    <Icon icon="solar:sidebar-minimalistic-linear" width="20" />
-                </Button>
-            </Tooltip>
-            {/* 一覧を畳んでいる間は、左上に作品切替ボタンと現在のセッション名を出して操作性を保つ */}
-            {isCollapsed === true && (
-                <>
-                    <ProjectSwitcherButton projectId={project.id} projectName={project.name} compact />
-                    <Tooltip content={`${project.name} / ${session.name}`} placement="bottom">
-                        <span className={styles['session-heading__name']}>{session.name}</span>
-                    </Tooltip>
-                </>
-            )}
-            {designIntentButton}
-            {qcCriteriaButton}
-            {/* Vコンテは封印しているため、紐づく Vコンテ画面へ戻るボタンを出さない
-            hasLinkedCuts === true && (
-                <Tooltip content="このセッションが紐づく Vコンテ画面へ戻ります">
-                    <Button
-                        size="sm"
-                        variant="flat"
-                        color="primary"
-                        className="shrink-0"
-                        startContent={<Icon icon="solar:clapperboard-edit-linear" width="15" />}
-                        onPress={() => navigate(`${projectPath}/vcon?cut=${encodeURIComponent(session.linkedCutIds?.[0] ?? '')}`)}
-                    >
-                        Vコンテ ({session.linkedCutIds!.length}カット)
-                    </Button>
-                </Tooltip>
-            )
-            */}
-        </div>
-    ) : undefined;
 
     const takePanel = (
         <TakePanel
@@ -1749,7 +1750,6 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                 }
             }}
             layout={isDesktop === true ? 'desktop' : 'mobile'}
-            toolbarLeading={toolbarLeading}
             approvals={approvals}
             budget={generation !== undefined ? toMonthlyBudget(generation.monthlyUsage) : null}
             revealRequest={revealRequest.value}
@@ -1872,29 +1872,6 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                     takeOverrides.value = new Map();
                 }
             }}
-            toolbarDrawer={session.kind === 'video' ? (
-                <QcCriteriaDrawer
-                    isOpen={isQcCriteriaOpen.value}
-                    criteria={qcCriteria}
-                    onClose={() => {
-                        isQcCriteriaOpen.value = false;
-                    }}
-                    onSave={async (criteria: QcCriteriaInput) => {
-                        // カット別の参照は、操作層がパスから身元を調べ直すので、パスだけを送る
-                        const result = await qcCriteriaOperation.run({
-                            intent: 'saveSessionQcCriteria',
-                            criteria: { ...criteria, cutExpectations: criteria.cutExpectations.map(row => ({ ...row, references: row.references.map(reference => reference.path) })) },
-                        });
-                        if (isSucceeded(result) === false) {
-                            return false;
-                        }
-                        void showSnackbar('success', qcCriteria.isFrozen === true
-                            ? '凍結済みの版は残したまま、事前検品要件を新しい版として保存しました。'
-                            : '事前検品要件を保存しました。AI の検品はこの要件と照らし合わせます。');
-                        return true;
-                    }}
-                />
-            ) : undefined}
             onMemoChange={async (takeId, memo, field) => {
                 if (field === 'memo') {
                     overrideTakes([takeId], () => ({ isUnviewed: false }));
@@ -2131,6 +2108,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                     ].join(' ')}
                     aria-hidden={isSheetOpen.value === false && isSheetDragging === false}
                 >
+                    {sessionBar}
                     {formContent}
                 </div>
             </section>
@@ -2142,13 +2120,19 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
             <AppShell
                 sessionPane={sessionPane}
                 isSessionPaneCollapsed={isSessionPaneCollapsed.value}
-                formPane={isDesktop === true ? <div className="flex h-full min-h-0 flex-col">{formContent}</div> : null}
+                formPane={isDesktop === true ? (
+                    <div className="flex h-full min-h-0 flex-col">
+                        {sessionBar}
+                        {formContent}
+                    </div>
+                ) : null}
                 mainPane={isDesktop === true ? takePanel : null}
                 mobileContent={isDesktop === true ? null : mobileContent}
                 {...shellLayout}
             />
             {modals}
             {designIntentModal}
+            {qcCriteriaDrawer}
             {recoveryTarget.value !== null && (
                 <AppModal isOpen onOpenChange={isOpen => { if (isOpen === false) recoveryTarget.value = null; }} size="md">
                     <ModalContent>
@@ -2156,9 +2140,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                         <ModalBody>
                             <p className="text-sm leading-[1.6]">
                                 {recoveryTarget.value.recovery === 'attach'
-                                    ? (recoveryTarget.value.engineLabel.startsWith('Runway')
-                                        ? 'Runway の履歴から、このテイクの生成 ID またはアセット ID を入力してください。'
-                                        : '提供元の履歴から、このテイクのジョブ ID を入力してください。')
+                                    ? '提供元の履歴から、このテイクのジョブ ID を入力してください。'
                                     : '受付済みのジョブから結果の取得を再開します。'}
                                 新たな生成料金はかかりません。
                             </p>
@@ -2169,7 +2151,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                         <ModalFooter>
                             <Button variant="light" onPress={() => { recoveryTarget.value = null; }} startContent={<Icon icon="solar:close-circle-linear" width="18" />}>閉じる</Button>
                             <Button
-                                color="primary" startContent={<Icon icon="solar:restart-linear" width="18" />}
+                                color="primary" startContent={<Icon icon="solar:refresh-circle-linear" width="18" />}
                                 isLoading={recoveryOperation.isRunning}
                                 isDisabled={recoveryTarget.value.recovery === 'attach' && providerJobId.value.trim() === ''}
                                 onPress={async () => {
