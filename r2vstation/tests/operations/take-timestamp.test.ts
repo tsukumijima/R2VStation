@@ -47,10 +47,10 @@ it('無効な投入時刻の生成中テイクに経過時間を表示しない'
 
 it('失敗した生成の詳細から過去の待ち順と進捗を除き、同じ受付の結果を取得し直せる', () => {
     const engineJobId = randomUUID();
-    const error = { step: 'poll', message: 'Runway の画面から生成結果の状態を確認できませんでした。' };
+    const error = { step: 'poll', message: 'ModelArk から生成結果の状態を確認できませんでした。' };
     const take = takeSchema.parse({
         ...manualTake, origin: 'generated', status: 'failed',
-        engine: { engineId: 'runway-unlimited', model: 'seedance-2.0', resolution: '720p', ratio: '16:9', duration: 15, draft: false },
+        engine: { engineId: 'modelark', model: 'seedance-2.0', resolution: '720p', ratio: '16:9', duration: 15, draft: false },
         job: { engineJobId, engineStatus: 'running', queuePosition: 1, progress: 0.35, error },
     });
     const item = toTakeItem({ ...take, isRejected: false }, [], []);

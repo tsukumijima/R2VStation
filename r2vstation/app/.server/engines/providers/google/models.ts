@@ -23,7 +23,7 @@ const imagePrices: Record<string, number> = { '1K': 0.0336, '2K': 0.0504, '4K': 
 function geminiImage(id: ImageModelID, rates: GoogleImageModel['rates'], estimatedThinkingTokens: number): GoogleImageModel {
     return {
         id, label: imageModelSpecs[id].label, fileLabel: imageModelSpecs[id].label.replaceAll(' ', ''), rates,
-        capabilities: imageCapabilities(id, 'api'),
+        capabilities: imageCapabilities(id),
         /**
          * 出力画像の価格に、本文と参照画像の入力トークンと思考のトークンを足す
          * @param input 出力設定とプロンプトの文字数

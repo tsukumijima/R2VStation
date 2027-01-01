@@ -2,7 +2,7 @@ import path from 'node:path';
 
 import { z } from 'zod';
 
-import { capabilities } from '~/.server/engines/capabilities';
+import { findProvider } from '~/.server/engines/providers';
 import { readJSON, serialize, writeJSON } from '~/.server/fs';
 import { generationBillingID } from '~/.server/schema';
 
@@ -22,7 +22,9 @@ type BudgetEntry = z.infer<typeof budgetLedgerSchema>['entries'][number];
  * @returns 計上する記録。承認待ちと課金のないテイクは undefined
  */
 export function generationBudgetEntry(take: Take): BudgetEntry | undefined {
-    if (!take.cost || !take.engine || !capabilities(take.engine).isBillable || take.status === 'reserved') return undefined;
+    if (!take.cost || !take.engine || take.status === 'reserved') return undefined;
+    // 提供終了後も当時の課金履歴を取り込めるよう、現行モデルの能力表には照会しない
+    if (!(findProvider(take.engine.engineId)?.isBillable ?? (take.engine.engineId === 'runway-credits'))) return undefined;
     // 未承認の予約を取り消した履歴も、課金の台帳から外す
     if (take.status === 'deleted' && !take.approval && !take.job) return undefined;
     const isPending = ['queued', 'preparing', 'submitting', 'generating'].includes(take.status) ||

@@ -9,9 +9,7 @@ import sharp from 'sharp';
 import { SubmissionUnknownError, TransientPollError } from '~/.server/engines/adapter';
 import { capabilities, isImageEngine } from '~/.server/engines/capabilities';
 import { resolveModel } from '~/.server/engines/providers';
-import { selectNextTakes } from '~/.server/engines/providers/runway/queue';
 import { ReferenceDelivery } from '~/.server/engines/references';
-import { RunwayError } from '~/.server/engines/runway';
 import { drainFileOperations, identify, resolveInside } from '~/.server/fs';
 import { generationGroup } from '~/.server/schema';
 
@@ -77,7 +75,6 @@ export class GenerationRunner {
             // 受付結果を保存できなかった投入は自動再送せず、二重課金を避ける
             if (entry.take.status === 'submitting' && !entry.take.job?.engineJobId) {
                 let recoveryError: unknown;
-                // Runway は投入前に記録したセッションだけを照合し、生成ボタンを再度押さない
                 try {
                     const recovered = await adapter?.recoverSubmission?.(entry.take.id, this.abort.signal, entry.take);
                     if (recovered) {
@@ -85,17 +82,6 @@ export class GenerationRunner {
                         continue;
                     }
                 } catch (error) {
-                    // Runway のクリック前の記録が残っている場合は、受付の照合を待たず準備から再開する
-                    if (error instanceof RunwayError && error.step === 'ready' && !error.isSubmissionUnknown) {
-                        await this.operations.changeSession(entry.projectID, entry.sessionID, (session) => {
-                            const take = session.takes.find((item) => item.id === entry.take.id)!;
-                            for (const member of generationGroup(session, take)) {
-                                member.status = 'queued';
-                                if (member.job) delete member.job.error;
-                            }
-                        });
-                        continue;
-                    }
                     console.error('Submission recovery failed', error);
                     recoveryError = error;
                 }
@@ -105,7 +91,6 @@ export class GenerationRunner {
                     take.job = { ...take.job, error: {
                         step: 'submit-unknown',
                         message: recoveryError instanceof Error ? recoveryError.message : '投入の途中でサーバーが終了し、受付結果を確認できません。エンジン側の履歴を確認してください。',
-                        screenshot: recoveryError instanceof RunwayError ? recoveryError.screenshot : undefined,
                     } };
                     for (const member of generationGroup(session, take)) member.job = take.job;
                 });
@@ -134,7 +119,6 @@ export class GenerationRunner {
         const allEntries = await this.operations.listGenerationTakes();
         const entries = allEntries.filter(({ take }) => !take.groupIndex || take.groupIndex === 1);
         const unfinishedGroups = new Set(allEntries.filter(({ take }) => take.groupID && take.status === 'generating').map(({ take }) => take.groupID));
-        // 受付不明の投入も枠を使っている可能性があるため、次の投入の判定には含める
         const active = entries.filter(({ take }) => ['preparing', 'submitting', 'generating'].includes(take.status) ||
             (['completed', 'failed'].includes(take.status) && unfinishedGroups.has(take.groupID)));
         const running = active.filter(({ take }) => {
@@ -144,28 +128,10 @@ export class GenerationRunner {
             return Boolean(adapter?.recoverSubmission);
         });
         const now = Date.now();
-        // 同じ Runway セッションでは入力と新しい結果行の照合を共有するので、前の受付を確定してから次へ進む
-        const submittingSessions = new Set(entries.filter(({ take }) => take.engine?.engineId.startsWith('runway-') &&
-            (take.status === 'preparing' || take.status === 'submitting' ||
-            (take.status === 'queued' && this.running.has(take.id) && now >= (this.pollRetryAt.get(take.id) ?? 0))))
-            .map((entry) => `${entry.projectID}/${entry.sessionID}`));
-        // 再試行時刻まで待つテイクや、同じセッションの受付を待つテイクは、空き枠の選択から外す
-        const available = this.shouldYield ? [] : entries.filter(({ take, projectID, sessionID }) =>
-            take.status === 'queued' && !this.running.has(take.id) && now >= (this.pollRetryAt.get(take.id) ?? 0) &&
-            (!take.engine?.engineId.startsWith('runway-') || !submittingSessions.has(`${projectID}/${sessionID}`)))
+        const available = this.shouldYield ? [] : entries.filter(({ take }) =>
+            take.engine && take.status === 'queued' && !this.running.has(take.id) && now >= (this.pollRetryAt.get(take.id) ?? 0))
             .sort((left, right) => (left.take.queueKey ?? '').localeCompare(right.take.queueKey ?? ''));
-        // 結果を取得できる状態になったテイクは、ダウンロードや取り込み中も生成枠を使わない
-        const occupying = active.filter(({ take }) => !take.job?.resultAvailableAt).map(({ take }) => take);
-        // 走査中に準備を開始したテイクが読み取り結果にまだ反映されていない場合も、その枠を数える
-        occupying.push(...entries.filter(({ take }) => take.status === 'queued' && this.running.has(take.id) && now >= (this.pollRetryAt.get(take.id) ?? 0))
-            .map(({ take }) => ({ ...take, status: 'preparing' as const })));
-        const entriesByTake = new Map(available.map((entry) => [entry.take, entry]));
-        const selected = selectNextTakes([...entriesByTake.keys()], occupying, (take) => {
-            if (!take.engine?.engineId.startsWith('runway-')) return undefined;
-            const { projectID, sessionID } = entriesByTake.get(take)!;
-            return `${projectID}/${sessionID}`;
-        });
-        const candidates = [...selected.map((take) => entriesByTake.get(take)!), ...running];
+        const candidates = [...available, ...running];
         for (const entry of candidates) {
             if (this.isStopping || this.running.has(entry.take.id)) continue;
             if (Date.now() < (this.pollRetryAt.get(entry.take.id) ?? 0)) continue;
@@ -193,8 +159,6 @@ export class GenerationRunner {
         const updated = await this.operations.changeSession(entry.projectID, entry.sessionID, (session) => {
             const take = session.takes.find((item) => item.id === entry.take.id)!;
             if (take.status !== 'submitting' || take.job?.engineJobId) return false;
-            // Runway が受付を先に保存して終了した場合も、このセッションの後続を再開できるようにする
-            if (session.runway?.pendingTakeID === take.id) delete session.runway.pendingTakeID;
             for (const member of generationGroup(session, take)) {
                 member.status = 'generating';
                 member.job = {
@@ -297,14 +261,14 @@ export class GenerationRunner {
                 });
                 take = session.takes.find((item) => item.id === take.id)!;
                 if (!hasClaim) return;
-                const draftTaskID = take.draftOf ? session.takes.find((item) => item.id === take.draftOf)?.job?.engineJobId : undefined;
+                const draft = take.draftOf ? session.takes.find((item) => item.id === take.draftOf) : undefined;
+                // Kling は出力動画、ModelArk はタスクの ID を本生成に使う
+                const draftTaskID = draft?.engine?.engineId === 'kling' ? draft.job?.draftVideoID : draft?.job?.engineJobId;
                 if (take.draftOf && !draftTaskID) throw new Error('本生成の元の下書きタスクが見つかりません。');
                 step = 'references';
-                // API 経由では送信先に合わせて参照を用意し、Runway はブラウザから元ファイルをアップロードする
                 const references = !draftTaskID && adapter.prepareReferences ? await adapter.prepareReferences(take.sentReferences ?? [], { delivery, signal }) : [];
                 signal.throwIfAborted();
-                const project = adapter.id.startsWith('runway-') ? (await this.operations.listProjects()).projects.find((item) => item.id === entry.projectID) : undefined;
-                const result = await adapter.submit(take, references, draftTaskID, signal, project ? { ...project, sessionID: entry.sessionID } : undefined, async () => {
+                const result = await adapter.submit(take, references, draftTaskID, signal, async () => {
                     if (this.isStopping) throw new DOMException('Server is stopping', 'AbortError');
                     const receipt = new Promise<void>((resolve) => { finishReceipt = resolve; });
                     this.awaitingReceipts.add(receipt);
@@ -327,7 +291,6 @@ export class GenerationRunner {
                 take = await this.recordReceipt(entry, adapter, result);
                 finishReceipt?.();
             }
-            // 受付が未確定の Runway は再送せず、同じセッションの入力を照合して完了待ちへ戻す
             if (take.status === 'submitting' && !take.job?.engineJobId && adapter.recoverSubmission) {
                 step = 'reconcile';
                 const recovered = await adapter.recoverSubmission(take.id, signal, take);
@@ -368,7 +331,7 @@ export class GenerationRunner {
                     const resultAvailableAt = target.job?.resultAvailableAt ??
                         (!result.hasPendingImages && (!result.imageUrls || result.imageUrls.some(Boolean)) ? new Date().toISOString() : undefined);
                     for (const member of generationGroup(data, target)) {
-                        member.job = { ...member.job, providerCompletedAt, resultAvailableAt, isChargeUncertain: result.isChargeUncertain };
+                        member.job = { ...member.job, draftVideoID: result.draftVideoID ?? member.job?.draftVideoID, providerCompletedAt, resultAvailableAt, isChargeUncertain: result.isChargeUncertain };
                         // 旧バージョンで画像だけ保存済みのテイクも、取り込み直さずに完了へ進める
                         if (result.imageUrls && member.file && member.status === 'generating') {
                             member.status = 'completed';
@@ -477,25 +440,12 @@ export class GenerationRunner {
                 await this.operations.changeSession(entry.projectID, entry.sessionID, (data) => {
                     const target = data.takes.find((item) => item.id === take.id)!;
                     if (['receipt', 'reconcile'].includes(step) && target.job?.engineJobId) return false;
-                    // 生成ボタンを押す前の枠待ちは元の順番へ戻し、Runway 側の枠が空いてから投入する
-                    if (error instanceof RunwayError && error.step === 'capacity') {
-                        this.preparationFailures.delete(take.id);
-                        for (const member of generationGroup(data, target)) {
-                            member.status = 'queued';
-                            if (member.job) delete member.job.error;
-                        }
-                        this.pollRetryAt.set(take.id, Date.now() + 30000);
-                        return;
-                    }
-                    // プロンプトは同じ全文を再入力しても直らないので、そのテイクに理由を残して後続を進める
-                    // ほかの準備中の失敗と、未受付確定の混雑制限 (429) は元の順番へ戻す
-                    const isTransientSubmit = step === 'submit' && error instanceof TransientPollError;
-                    const isPreparationFailure = isTransientSubmit || (error instanceof RunwayError && !error.isSubmissionUnknown &&
-                        ['browser', 'login', 'session', 'model', 'mode', 'settings', 'references', 'popover', 'ready'].includes(error.step) && ['references', 'submit', 'reconcile'].includes(step));
-                    const isUnknownSubmission = !isPreparationFailure && (['receipt', 'reconcile'].includes(step) || error instanceof SubmissionUnknownError || (error instanceof RunwayError && error.isSubmissionUnknown));
+                    // 未受付が確定した混雑制限だけを元の順番へ戻す
+                    const isPreparationFailure = step === 'submit' && error instanceof TransientPollError;
+                    const isUnknownSubmission = !isPreparationFailure && (['receipt', 'reconcile'].includes(step) || error instanceof SubmissionUnknownError);
                     const preparationAttempts = isPreparationFailure ? (this.preparationFailures.get(take.id) ?? 0) + 1 : 0;
                     const shouldRetryPreparation = preparationAttempts > 0 && preparationAttempts < 10;
-                    // 枠待ちとは区別し、同じテイクの準備や混雑制限が連続10回失敗したら理由を残して止める
+                    // 同じテイクの混雑制限が連続10回失敗したら理由を残して止める
                     if (shouldRetryPreparation) this.preparationFailures.set(take.id, preparationAttempts);
                     else this.preparationFailures.delete(take.id);
                     // URL を取り直せても、ダウンロードが成功するまで取得の失敗回数は維持する
@@ -510,9 +460,8 @@ export class GenerationRunner {
                     if (isTransientPoll || isUnknownSubmission || shouldRetryPreparation) this.pollRetryAt.set(take.id, Date.now() + retryAfterMs);
                     const status = isUnknownSubmission ? 'submitting' : isTransientPoll ? 'generating' : shouldRetryPreparation ? 'queued' : 'failed';
                     const job = { ...target.job, error: {
-                        step: isUnknownSubmission ? 'submit-unknown' : ['poll', 'download', 'import'].includes(step) ? step : error instanceof RunwayError ? error.step : step,
+                        step: isUnknownSubmission ? 'submit-unknown' : step,
                         message: `${preparationAttempts === 10 ? '投入前の準備に連続10回失敗しました。' : ''}${error instanceof Error ? error.message : String(error)}`,
-                        screenshot: error instanceof RunwayError ? error.screenshot : undefined,
                     } };
                     for (const member of generationGroup(data, target)) {
                         // 取得に失敗したメンバーだけ状態を変え、保存済みの画像は引き続き評価できるようにする

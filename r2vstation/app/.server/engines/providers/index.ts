@@ -2,9 +2,9 @@ import { formatReference } from '~/.server/engines/prompt';
 import { falProvider } from '~/.server/engines/providers/fal';
 import { googleProvider } from '~/.server/engines/providers/google';
 import { higgsfieldProvider } from '~/.server/engines/providers/higgsfield';
+import { klingProvider } from '~/.server/engines/providers/kling';
 import { modelArkProvider } from '~/.server/engines/providers/modelark';
 import { openAIProvider } from '~/.server/engines/providers/openai';
-import { runwayCreditsProvider, runwayUnlimitedProvider } from '~/.server/engines/providers/runway';
 import { waveSpeedProvider } from '~/.server/engines/providers/wavespeed';
 
 import type { EngineAdapter } from '~/.server/engines/adapter';
@@ -12,12 +12,11 @@ import type { EngineSettings, ModelDefinition, ProviderContext, ProviderDefiniti
 
 /**
  * 登録済みの提供元。新しい提供元やモデルは、ProviderDefinition を実装したモジュールをここへ足すだけで画面・見積もり・投入に現れる。
- * 並び順は画面の選択肢の順になる。Runway の2つを先に置き、API の提供元は動画の ModelArk・fal.ai・WaveSpeedAI・Higgsfield、画像の OpenAI・Google の順にする
+ * 並び順は画面の選択肢の順になる
  */
 export const providers: readonly ProviderDefinition[] = [
-    runwayUnlimitedProvider,
-    runwayCreditsProvider,
     modelArkProvider,
+    klingProvider,
     falProvider,
     waveSpeedProvider,
     higgsfieldProvider,
@@ -32,6 +31,19 @@ export const providers: readonly ProviderDefinition[] = [
  */
 export function findProvider(engineId: string): ProviderDefinition | undefined {
     return providers.find((provider) => provider.id === engineId);
+}
+
+/**
+ * 提供元の廃止後も過去のテイクに使えるモデル名を探す。
+ * @param modelID モデルの識別子
+ * @returns 同じ ID を持つ最初のモデル定義
+ */
+export function findModelByID(modelID: string): ModelDefinition | undefined {
+    // 複数の提供元が扱うモデルは画面の選択肢の順で探す
+    for (const provider of providers) {
+        const model = provider.models.find((item) => item.id === modelID);
+        if (model) return model;
+    }
 }
 
 /**
@@ -60,7 +72,7 @@ export function referenceFormatter(engineId: string): (kind: ReferenceKind, numb
 }
 
 /**
- * 起動処理で作る提供元 (Runway) を除き、登録済みの提供元のアダプタを作る
+ * 登録済みの提供元のアダプタを作る
  * @param context 設定とデータの保存先
  * @returns アダプタの一覧
  */

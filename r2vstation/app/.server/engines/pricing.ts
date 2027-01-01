@@ -56,7 +56,7 @@ export function estimateCost(input: PricingInput, fx: ExchangeRate): NonNullable
     if (fx.source === 'cache') notes.push(`保存済みの相場で換算しています (相場の日付: ${fx.date}${fx.fetchedOn ? `、取得日: ${fx.fetchedOn}` : ''})。`);
     if (fx.source === 'default') notes.push('相場を取得できないため設定の既定値で換算しています。');
     return {
-        estimatedJpy: Math.ceil(usd * fx.rate), usd, credits: breakdown.credits, tokens: breakdown.tokens,
+        estimatedJpy: Math.ceil(usd * fx.rate), usd, tokens: breakdown.tokens,
         fxRate: fx.rate, fxDate: fx.date, fxFetchedOn: fx.fetchedOn, fxSource: fx.source, note: notes.join(' '), referenceVideoSeconds: input.referenceVideoSeconds,
     };
 }

@@ -7,7 +7,7 @@ import { SubmissionUnknownError } from '~/.server/engines/adapter';
 import { locateReference, prepareReferenceImage, type ReferenceImageRules } from '~/.server/engines/references';
 import { readJSON, writeJSON } from '~/.server/fs';
 
-import type { EngineAdapter, GenerationProject, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
+import type { EngineAdapter, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
 import type { ProviderContext } from '~/.server/engines/providers/types';
 import type { Take } from '~/.server/schema';
 
@@ -43,7 +43,7 @@ export abstract class ImageAPIAdapter implements EngineAdapter {
         this.directory = path.join(context.dataDirectory, 'image-api', directoryName);
     }
 
-    abstract submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, project?: GenerationProject, startSubmission?: StartSubmission): Promise<{ engineJobId: string }>;
+    abstract submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, startSubmission?: StartSubmission): Promise<{ engineJobId: string }>;
     abstract poll(engineJobId: string, signal: AbortSignal, connection?: unknown, take?: Take): Promise<PollResult>;
     abstract recoverSubmission(takeID: string, signal: AbortSignal, take?: Take): Promise<{ engineJobId: string } | undefined>;
 

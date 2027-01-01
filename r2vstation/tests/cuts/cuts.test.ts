@@ -215,6 +215,16 @@ describe('カット境界の検出', () => {
 });
 
 describe('単体カットの書き出し', () => {
+    it('Runway のテイクを書き出すときもファイル名にモデルの表示名を使う', async () => {
+        const f = await createProject('legacy-runway', { 'closed.mp4': videos.closed });
+        await f.operations.changeSession(f.project.id, f.session.id, (session) => {
+            session.takes[0].origin = 'generated';
+            session.takes[0].engine = { ...session.draft.engine, engineId: 'runway-unlimited', model: 'seedance-2.0' };
+        });
+        const result = await f.exportCut('closed.mp4', 1);
+        expect(path.basename(result.path)).toBe('Session A_Take01_C1_Seedance2.0.mp4');
+    });
+
     it('両端が Closed GOP の IDR のカットはストリームコピーし、原本の該当フレームと画素ハッシュが完全に一致する', async () => {
         const f = await createProject('lossless', { 'closed.mp4': videos.closed });
         for (const cutNumber of [3, 4]) {

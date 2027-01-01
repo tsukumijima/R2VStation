@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { copyFile, cp, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -11,11 +11,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 
 import { configSchema, type Config } from '~/.server/config';
-import { capabilities, type EngineSettings } from '~/.server/engines/capabilities';
-import { estimateCost } from '~/.server/engines/pricing';
-import { formatReference } from '~/.server/engines/prompt';
+import { type EngineSettings } from '~/.server/engines/capabilities';
 import { imageDimensions } from '~/.server/engines/providers/openai/models';
-import { selectNextTakes } from '~/.server/engines/providers/runway/queue';
 import { imageModelSpecs } from '~/.server/engines/providers/shared';
 import { GenerationRunner } from '~/.server/generation';
 import { createMcpServer } from '~/.server/mcp/server';
@@ -30,7 +27,6 @@ import { createTempDirectory } from '../helpers/temp';
 import { startGoogleMock, type GoogleMock } from '../mocks/google';
 import { startOpenAIMock, type OpenAIMock } from '../mocks/openai';
 
-import type { StartSubmission } from '~/.server/engines/adapter';
 
 
 const directory = await createTempDirectory('images');
@@ -93,7 +89,7 @@ describe('画像のセッション', () => {
         expect(session.draft.engine.model).toBe('gpt-image-2.6-flare');
         const loaded = await sessionLoader(routeArgs());
         expect(loaded.session.kind).toBe('image');
-        expect(loaded.generation.capabilities).toHaveLength(12);
+        expect(new Set(loaded.generation.capabilities.map((item) => item.engineId))).toEqual(new Set(['openai', 'google']));
         expect(loaded.generation.capabilities.every((ability) => ability.kind === 'image' && ability.imageCounts.length)).toBe(true);
     });
 
@@ -168,14 +164,6 @@ describe('画像のセッション', () => {
         expect(completed).toMatchObject({ status: 'completed', engine: { model, quality } });
     });
 
-    it('Runway の画像は1枚ずつしか選べない', async () => {
-        for (const model of imageModels) {
-            for (const engineId of ['runway-unlimited', 'runway-credits'] as const) {
-                await expect(operations.estimateGeneration(project.id, session.id, { ...session.draft, engine: { ...session.draft.engine, model, engineId, imageCount: 2, resolution: '1K' } })).rejects.toThrow(/枚数/);
-            }
-        }
-    });
-
     it('MCP と画面から予約した組を、組の単位で承認・取り消し・予算判定する', async () => {
         const composition = { ...session.draft, engine: { ...session.draft.engine, imageCount: 4 as const } };
         const mcp = createMcpServer(operations);
@@ -232,38 +220,6 @@ describe('画像のセッション', () => {
     it('生成した画像を動画の参照の候補に出す', async () => {
         const candidates = await operations.searchReferences('', project.id);
         expect(candidates.filter((item) => item.path.includes('/Generated/Images/'))).toHaveLength(28);
-    });
-
-    it('Runway の画像も共通の取り込みと課金を通す', async () => {
-        const mockImage = path.join(directory, 'runway-output.png');
-        await writeFile(mockImage, image);
-        for (const engineId of ['runway-unlimited', 'runway-credits'] as const) {
-            const jobs = new Map<string, number>();
-            // 実画面の受付とダウンロードは専用検証で扱い、ここでは共通の取り込みと課金を通す
-            operations.adapters.push({
-                id: engineId, capabilities, formatReference, estimate: estimateCost,
-                submit: async (take: Take, _references: unknown, _draft: unknown, _signal: AbortSignal, _project: unknown, startSubmission?: StartSubmission) => {
-                    await startSubmission?.();
-                    jobs.set(take.id, take.engine!.imageCount!);
-                    return { engineJobId: take.id };
-                },
-                poll: async (id: string) => ({ status: 'succeeded' as const, imageUrls: Array.from({ length: jobs.get(id)! }, () => mockImage) }),
-                download: async (url: string, destination: string) => copyFile(url, destination),
-            } as never);
-            for (const model of imageModels) {
-                for (const imageCount of [1, 4] as const) {
-                    const input = { ...session.draft, engine: { ...session.draft.engine, engineId, model, imageCount, resolution: '1K' } };
-                    const quote = await operations.estimateGeneration(project.id, session.id, input);
-                    const take = await operations.generate(project.id, session.id, { composition: input, approvedEstimateJpy: quote.cost.estimatedJpy });
-                    await dispatchOnce(runner);
-                    const group = await readGroup(take.groupID);
-                    expect(group).toHaveLength(imageCount);
-                    expect(group.every((item) => item.status === 'completed' && item.file?.name.endsWith('.png') && !item.tile)).toBe(true);
-                    expect(group[0].cost?.estimatedJpy === 0).toBe(engineId === 'runway-unlimited');
-                    if (engineId === 'runway-credits') expect(group[0].cost?.credits).toBeGreaterThan(0);
-                }
-            }
-        }
     });
 
     it('受け取り済みの API の応答から結果を復元し、再送しない', async () => {
@@ -329,17 +285,6 @@ describe('画像のセッション', () => {
         await operations.renameSession(project.id, duplicated.id, 'Renamed image action');
         await operations.deleteSession(project.id, duplicated.id);
         expect((await operations.openProject(project.id)).sessions.some((item) => item.id === duplicated.id)).toBe(false);
-    });
-
-    it('Unlimited の画像と動画は同じ2枠を使う', () => {
-        const imageJob = { engine: { ...session.draft.engine, engineId: 'runway-unlimited' } } as Take;
-        expect(selectNextTakes([imageJob, structuredClone(imageJob)], [])).toHaveLength(1);
-        expect(selectNextTakes([imageJob], [imageJob])).toHaveLength(0);
-        // 画像と動画で同じ2枠を使い、動画2本の生成中は画像を待たせる
-        const videoJob = { engine: { engineId: 'runway-unlimited', model: 'seedance-2.0' } } as Take;
-        expect(selectNextTakes([imageJob], [videoJob, structuredClone(videoJob)])).toHaveLength(0);
-        expect(selectNextTakes([imageJob, videoJob, structuredClone(videoJob)], [])).toEqual([imageJob, videoJob]);
-        expect(selectNextTakes([videoJob], [imageJob, videoJob])).toHaveLength(0);
     });
 
     it('拒否された生成は予算を戻す', async () => {

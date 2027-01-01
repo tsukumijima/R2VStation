@@ -2,14 +2,13 @@ import type { ReferenceDelivery } from '~/.server/engines/references';
 import type { Composition, Take } from '~/.server/schema';
 
 export type PreparedReference = { kind: Composition['references'][number]['kind']; url: string };
-export type GenerationProject = { id: string; name: string; path: string; sessionID: string };
 export type GenerationConnection = NonNullable<NonNullable<Take['job']>['connection']>;
 export type SubmissionReceipt = { engineJobId: string; connection?: GenerationConnection };
 export type StartSubmission = () => Promise<void>;
 export type PollResult = {
     status: 'queued' | 'running' | 'succeeded' | 'failed' | 'unknown';
     queuePosition?: number; progress?: number;
-    videoUrl?: string; tokens?: number; error?: string;
+    videoUrl?: string; draftVideoID?: string; tokens?: number; error?: string;
     imageUrls?: (string | null)[]; imageErrors?: (string | null)[]; failedImageIndexes?: number[];
     isChargeUncertain?: boolean; hasPendingImages?: boolean;
     actualUsd?: number; usage?: Record<string, unknown>; providerCompletedAt?: string;
@@ -37,13 +36,13 @@ export interface EngineAdapter {
     /** 投入の応答までが生成時間になる同期型の API か (画像 API)。投入前に開始時刻を記録する */
     readonly isSynchronous?: boolean;
     /**
-     * 固定した参照を、送信先が受け付ける data URI や公開 URL にする (ブラウザから元ファイルを渡す Runway などは省略する)
+     * 固定した参照を、送信先が受け付ける data URI や公開 URL にする
      * @param references 固定した参照の並び
      * @param context この投入が所有する動画の配信口と終了通知
      * @returns API に送る参照
      */
     prepareReferences?(references: Composition['references'], context: { delivery: ReferenceDelivery; signal: AbortSignal }): Promise<PreparedReference[]>;
-    submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, project?: GenerationProject, startSubmission?: StartSubmission): Promise<SubmissionReceipt>;
+    submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, startSubmission?: StartSubmission): Promise<SubmissionReceipt>;
     poll(engineJobId: string, signal: AbortSignal, connection?: GenerationConnection, take?: Take): Promise<PollResult>;
     /** 動画の配信形式が結果ごとに異なる場合は、取り込みに使う拡張子を返す */
     download(url: string, destination: string, signal: AbortSignal): Promise<void | '.mp4' | '.mov'>;

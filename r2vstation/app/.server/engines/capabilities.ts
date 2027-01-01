@@ -1,4 +1,5 @@
-import { providers, resolveModel } from '~/.server/engines/providers';
+import { findProvider, providers, resolveModel } from '~/.server/engines/providers';
+import { normalizeDraftSettings } from '~/utils/EngineSettings';
 
 import type { EngineSettings, ModelCapabilities } from '~/.server/engines/providers/types';
 
@@ -12,6 +13,20 @@ export const engineCapabilities: EngineCapability[] = providers.flatMap((provide
     engineId: provider.id, engineLabel: provider.label, isBillable: provider.isBillable,
     model: model.id, modelLabel: model.label, ...model.capabilities,
 })));
+
+/**
+ * 廃止した提供元の下書きは、同じ種類の現行モデルから同じ ID を優先して選び直す。
+ * @param kind セッションの種類
+ * @param engine 保存済みの生成設定
+ * @returns 下書きの編集と見積もりに使う設定
+ */
+export function normalizeDraftEngine(kind: ModelCapabilities['kind'], engine: EngineSettings): EngineSettings {
+    // 現行の提供元で選べないモデルは、投入前の検証で理由を返す
+    if (findProvider(engine.engineId)) return normalizeDraftSettings(engine);
+    const models = engineCapabilities.filter((item) => item.kind === kind);
+    const model = models.find((item) => item.model === engine.model) ?? models[0];
+    return normalizeDraftSettings(engine, { engineId: model.engineId, model });
+}
 
 /** 画像モデルかどうかを判定する。
  * @param engine 選択したモデル

@@ -10,7 +10,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { configSchema } from '~/.server/config';
 import { SubmissionUnknownError, TransientPollError } from '~/.server/engines/adapter';
 import { FalAdapter } from '~/.server/engines/providers/fal/adapter';
-import { selectNextTakes } from '~/.server/engines/providers/runway/queue';
 import { identify } from '~/.server/fs';
 import { formatEstimate, formatPrice } from '~/utils/PromptDoc';
 
@@ -224,9 +223,6 @@ describe('fal の H3 R2V', () => {
             return polled.status === 'failed' && polled;
         });
         expect(result.error).toMatch(/Revise the prompt/);
-        // fal には同時実行の上限がない
-        const queued = compositions.map((composition) => ({ engine: composition.engine }) as Take);
-        expect(selectNextTakes(queued, queued)).toEqual(queued);
     });
 
     // 既存の画面をそのまま開き、fal が選択肢に現れるかと見た目を記録する
@@ -241,6 +237,37 @@ describe('fal の H3 R2V', () => {
         expect(await page.getByRole('menu').getByText('fal.ai', { exact: true }).count()).toBe(1);
         await page.keyboard.press('Escape');
         await page.getByRole('menu').waitFor({ state: 'hidden' });
+    });
+
+    it('旧 Runway の下書きを開き、ModelArk の 4K と Kling の下書き・本生成を選択できる', async () => {
+        const target = page!;
+        const legacy = {
+            ...compositions[0], references: [references[0]], prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: 'Landscape' }]] }] },
+            engine: { ...compositions[0].engine, engineId: 'runway-unlimited', model: 'seedance-2.0', resolution: '720p' },
+        };
+        // 廃止前に保存された旧 Runway の下書きを Session.json へ直接再現し、画面からの読み込み互換を確認する
+        const sessionFile = path.join(sessionPath, 'Session.json');
+        const current = JSON.parse(await readFile(sessionFile, 'utf8'));
+        await writeFile(sessionFile, JSON.stringify({ ...current, draft: legacy }, null, 2));
+        await gotoApp(target, server.base + route);
+        await target.getByRole('button', { name: 'エンジン: ModelArk', exact: true }).waitFor();
+        await target.getByRole('button', { name: 'モデル: Seedance 2.0', exact: true }).waitFor();
+        // 4K を選べるのは Seedance 2.6 なので、復元先を確認してから切り替える
+        await chooseSetting(target, 'モデル', 'Seedance 2.6');
+        await chooseSetting(target, '解像度', '4K');
+        await chooseSetting(target, 'エンジン', 'Kling');
+        await target.getByRole('button', { name: '解像度: 1080p', exact: true }).waitFor();
+        const draftButton = target.getByRole('button', { name: 'Draft', exact: true });
+        await draftButton.click();
+        await waitFor('Kling Draft', async () => {
+            const saved = JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).draft.engine;
+            return saved.engineId === 'kling' && saved.draft && saved.resolution === '480p';
+        });
+        await draftButton.click();
+        await waitFor('Kling 1080p', async () => {
+            const saved = JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).draft.engine;
+            return saved.engineId === 'kling' && !saved.draft && saved.resolution === '1080p';
+        });
     });
 
     // 3モデルの選択を実際のドロップダウンで行い、能力の選択肢と見積もりを確認する

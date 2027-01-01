@@ -66,7 +66,7 @@ function assertUsd(actual, expected, label) {
 // すべての提供元とモデルが同じインターフェイスを実装し、能力表は登録内容だけから作られる
 const providerIDs = providers.map((provider) => provider.id);
 assert.equal(new Set(providerIDs).size, providerIDs.length);
-assert.deepEqual(providerIDs.sort(), ['fal', 'google', 'higgsfield', 'modelark', 'openai', 'runway-credits', 'runway-unlimited', 'wavespeed']);
+assert.deepEqual(providerIDs.sort(), ['fal', 'google', 'higgsfield', 'kling', 'modelark', 'openai', 'wavespeed']);
 const capabilityKeys = ['kind', 'resolutions', 'ratios', 'durations', 'imageCounts', 'qualities', 'supportsAudio', 'isAudioAlwaysOn', 'supportsDraft', 'promptMaxChars', 'referenceLimits', 'requiresPrompt', 'isPromptOptional', 'requiresReference', 'allowsAudioOnlyReferences'];
 let modelCount = 0;
 for (const provider of providers) {
@@ -98,7 +98,7 @@ for (const model of retired) {
     assert.throws(() => resolveModel(legacy), /提供を終えました/);
 }
 // 画面の選択肢・設定画面・自律生成ポリシーと同じ提供元の順に並ぶ
-assert.deepEqual(providers.map((provider) => provider.id), ['runway-unlimited', 'runway-credits', 'modelark', 'fal', 'wavespeed', 'higgsfield', 'openai', 'google']);
+assert.deepEqual(providers.map((provider) => provider.id), ['modelark', 'kling', 'fal', 'wavespeed', 'higgsfield', 'openai', 'google']);
 assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'fal').map((item) => [item.model, item.modelLabel]), [
     ['minimax/h3/reference-to-video', 'H3'], ['minimax/h3-max/reference-to-video', 'H3 Max'], ['minimax/h3-max-turbo/reference-to-video', 'H3 Max Turbo'],
 ]);
@@ -122,8 +122,8 @@ assert.equal(magi.requiresPrompt, true); assert.equal(magi.isPromptOptional, fal
 assert.deepEqual(magi.referenceLimits, { image: 10, video: 5, audio: 5, total: 20, videoTotalSec: 30, audioTotalSec: 30 });
 const higgsfield = capabilities({ engineId: 'higgsfield', model: 'sand/magi-2/reference-to-video' });
 assert.equal(higgsfield.requiresPrompt, false); assert.equal(higgsfield.isPromptOptional, true); assert.equal(higgsfield.requiresReference, true);
-// 空のプロンプトをサーバーで止めるのは API が必須とする fal と WaveSpeedAI だけで、Seedance と画像は画面で止める
-assert.deepEqual([...new Set(engineCapabilities.filter((item) => item.requiresPrompt).map((item) => item.engineId))], ['fal', 'wavespeed']);
+// 空のプロンプトをサーバーで止めるのは API が必須とする Kling・fal・WaveSpeedAI だけで、Seedance と画像は画面で止める
+assert.deepEqual([...new Set(engineCapabilities.filter((item) => item.requiresPrompt).map((item) => item.engineId))], ['kling', 'fal', 'wavespeed']);
 assert.deepEqual(engineCapabilities.filter((item) => item.isPromptOptional).map((item) => item.model), ['sand/magi-2/reference-to-video']);
 record('declared-capabilities', { falTurbo: true, waveSpeedMagi2: true, higgsfieldMagi2: true });
 
@@ -150,11 +150,6 @@ const prices = [
     ['ModelArk Seedance 2.5 720p', { ...video, engineId: 'modelark', model: 'seedance-2.5', resolution: '720p', duration: 5 }, {}, Math.ceil(5 * 1280 * 720 * 24 / 1024) / 1e6 * 10.7],
     ['ModelArk Seedance 2.0 480p', { ...video, engineId: 'modelark', model: 'seedance-2.0', resolution: '480p', duration: 5 }, {}, Math.ceil(5 * 864 * 496 * 24 / 1024) / 1e6 * 7],
     ['ModelArk Seedance 2.5 Flash with video', { ...video, engineId: 'modelark', model: 'seedance-2.5-flash', resolution: '720p', duration: 6 }, { referenceVideoSeconds: 2 }, Math.ceil((6 + 4) * 1280 * 720 * 24 / 1024) / 1e6 * 4.3],
-    // Runway クレジット: 1クレジット $0.01
-    ['Runway credits Seedance 2.5', { ...video, engineId: 'runway-credits', model: 'seedance-2.5', resolution: '720p', duration: 10 }, { referenceVideoSeconds: 5 }, (10 * 30 + 5 * 15) * 0.01],
-    ['Runway credits H3', { ...video, engineId: 'runway-credits', model: 'h3', resolution: '2K', duration: 10, generateAudio: false }, { imageCount: 2, referenceVideoSeconds: 5 }, (10 * 15 + 2 * 2 + 5 * 13) * 0.01],
-    ['Runway credits GPT Image 4K', { engineId: 'runway-credits', model: 'gpt-image-2.6-flare', resolution: '4K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 4, quality: 'medium' }, {}, 4 * 11 * 0.01],
-    ['Runway Unlimited', { ...video, engineId: 'runway-unlimited', model: 'seedance-2.5', resolution: '720p', duration: 15 }, { imageCount: 9, referenceVideoSeconds: 15 }, 0],
     // OpenAI: 1024×1024 の Medium は $0.053、本文は3文字1トークンで $5/1M
     ['OpenAI GPT Image 2.6 Flare', { engineId: 'openai', model: 'gpt-image-2.6-flare', resolution: '1K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 1, quality: 'medium' }, { promptCharacters: 300 }, 0.053 + 100 * 5 / 1e6],
     // Google: 1K は $0.0336、入力 $1.5/1M (参照画像1枚1,120トークン)、思考1,000トークン $7.5/1M
@@ -170,7 +165,6 @@ for (const [label, engine, input, expected] of prices) {
 assert.match(quote(prices[4][1], prices[4][2]).note, /\$0\.016/);
 assert.match(quote(prices[2][1], prices[2][2]).note, /\$0\.02 /);
 assert.match(quote(prices[7][1]).note, /\$0\.08\/秒/);
-assert.equal(quote(prices[13][1], prices[13][2]).credits, 375);
 console.log(JSON.stringify({ check: 'prices', count: prices.length }));
 
 // ***** 3. モデルごとの参照の検証と参照トークン *****

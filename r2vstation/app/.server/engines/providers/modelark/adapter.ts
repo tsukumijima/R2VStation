@@ -11,7 +11,7 @@ import { modelArkModels } from '~/.server/engines/providers/modelark/models';
 import { mapReferences, prepareReferenceImage, probeVideoStreams, readDataUri, referenceCacheDirectory, transcodeReference } from '~/.server/engines/references';
 import { transfer } from '~/.server/transfer';
 
-import type { EngineAdapter, GenerationProject, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
+import type { EngineAdapter, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
 import type { ProviderContext } from '~/.server/engines/providers/types';
 import type { ReferenceDelivery } from '~/.server/engines/references';
 import type { Composition, Take } from '~/.server/schema';
@@ -92,11 +92,10 @@ export class ModelArkAdapter implements EngineAdapter {
      * @param references 送信可能な参照
      * @param draftTaskID 本生成の元になる下書きのタスク ID
      * @param signal 終了通知
-     * @param _project Runway 用の作品情報
      * @param startSubmission 課金リクエストの直前に正本へ記録する処理
      * @returns 作成したタスクの ID
      */
-    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, _project?: GenerationProject, startSubmission?: StartSubmission): Promise<{ engineJobId: string }> {
+    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, startSubmission?: StartSubmission): Promise<{ engineJobId: string }> {
         if (!take.engine) throw new Error('生成テイクのエンジン設定がありません。');
         const model = modelArkModels.find((item) => item.id === take.engine!.model);
         if (!model) throw new Error('ModelArk ではこのモデルを使えません。');
@@ -105,7 +104,7 @@ export class ModelArkAdapter implements EngineAdapter {
         for (const reference of references) content.push({ type: `${reference.kind}_url`, [`${reference.kind}_url`]: { url: reference.url }, role: `reference_${reference.kind}` });
         // 本生成では下書きのタスクだけを指定し、変更できない入力項目を再送しない
         const body = draftTaskID ? { model: modelId, content: [{ type: 'draft_task', draft_task: { id: draftTaskID } }], resolution: '1080p' } : {
-            model: modelId, content, resolution: take.engine.draft ? '480p' : take.engine.resolution,
+            model: modelId, content, resolution: take.engine.draft ? '480p' : take.engine.resolution.toLowerCase(),
             ratio: take.engine.ratio, duration: take.engine.duration, generate_audio: take.engine.generateAudio, draft: take.engine.draft || undefined,
         };
         const serialized = JSON.stringify(body);

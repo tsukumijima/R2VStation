@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import sharp from 'sharp';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 
@@ -12,6 +13,8 @@ import { GenerationRunner } from '~/.server/generation';
 import { Operations } from '~/.server/operations';
 import { FileSync } from '~/.server/sync';
 import { TileGenerator } from '~/.server/tiles/index';
+import { normalizeEngineSettings } from '~/components/GenerateBar';
+import { toEngineOptions, toTakeItem } from '~/components/screens/viewModels';
 
 import { createAnalysisQueue, dispatchOnce, operationsInternals, runnerInternals, type GenerationEntry } from '../helpers/internals';
 import { createTestVideo } from '../helpers/media';
@@ -102,6 +105,70 @@ afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     TileGenerator.generate = originalTile;
+});
+
+describe('保存済みの下書きと版の復元', () => {
+    const legacy = { ...engine, engineId: 'runway-unlimited', model: 'seedance-2.0' };
+
+    it('Runway の版とテイクを残し、下書きだけを同じモデルで開く', async () => {
+        const f = await createFixture('legacy-history');
+        await takeEntry(f, 'completed');
+        await f.operations.changeSession(f.project.id, f.session.id, (session) => {
+            session.draft.engine = legacy;
+            session.versions[0].composition.engine = legacy;
+            session.takes[0].engine = legacy;
+            session.takes[0].cost!.credits = 80;
+        });
+        const file = path.join(f.sessionPath, 'Session.json');
+        const before = await readFile(file, 'utf8');
+        const { session } = await f.operations.openProjectSession(f.project.id, f.session.id);
+        expect(session.draft.engine).toEqual({ ...legacy, engineId: 'modelark' });
+        expect(session.versions[0].composition.engine).toEqual(legacy);
+        expect(session.takes[0].engine).toEqual(legacy);
+        expect(session.takes[0].cost?.credits).toBe(80);
+        expect(await readFile(file, 'utf8')).toBe(before);
+        const item = toTakeItem(session.takes[0], session.takes, f.operations.generationCapabilities('video'));
+        expect(item).toMatchObject({ engineLabel: 'Runway Unlimited', modelLabel: 'Seedance 2.0' });
+    });
+
+    it('Runway の下書きへ素材を追加し、そのまま見積もりと予約に使える', async () => {
+        const f = await createFixture('legacy-references');
+        vi.stubGlobal('fetch', async () => Response.json({ date: '2026-01-01', rates: { JPY: 150 } }));
+        await f.operations.changeSession(f.project.id, f.session.id, (session) => { session.draft.engine = legacy; });
+        await sharp({ create: { width: 640, height: 480, channels: 3, background: 'blue' } }).png().toFile(path.join(f.root, 'sample.png'));
+        const updated = await f.operations.appendReferences(f.project.id, f.session.id, ['sample.png']);
+        expect(updated.draft.references).toHaveLength(1);
+        const quote = await f.operations.estimateGeneration(f.project.id, f.session.id);
+        expect(quote.composition.engine).toEqual({ ...legacy, engineId: 'modelark' });
+        expect(quote.composition.references).toEqual(updated.draft.references);
+        const reserved = await f.operations.reserveGeneration(f.project.id, f.session.id, {});
+        expect(reserved.engine).toEqual(quote.composition.engine);
+    });
+
+    it.each([
+        ['video', 'seedance-2.0', 'modelark'],
+        ['image', 'gemini-nano-banana-2.1', 'google'],
+    ] as const)('Runway の %s セッションを開くときと版を復元するときに同じモデルを選ぶ', async (kind, model, engineId) => {
+        const f = await createFixture('legacy-' + kind);
+        const original = { ...legacy, model, resolution: 'unknown', ratio: 'unknown', duration: 100 };
+        const session = await f.operations.createSession(f.project.id, 'Legacy', { ...composition, engine: original }, kind);
+        const restored = normalizeEngineSettings(toEngineOptions(f.operations.generationCapabilities(kind)), original);
+        expect(restored).toMatchObject({ engineId, model });
+        expect(session.draft.engine).toEqual(restored);
+    });
+
+    it('Kling の 480p を下書きとして保存し、尺を変更しても維持する', async () => {
+        const f = await createFixture('kling-draft');
+        const settings = { ...engine, engineId: 'kling', model: 'kling-4.5-preview', resolution: '480p' };
+        await f.operations.savePromptDraft(f.project.id, f.session.id, undefined, undefined, settings);
+        const saved = (await sessionJSON(f.sessionPath)).draft.engine;
+        expect(saved).toEqual({ ...settings, draft: true });
+        const engines = toEngineOptions(f.operations.generationCapabilities('video'));
+        expect(normalizeEngineSettings(engines, { ...saved, duration: 6 })).toEqual({ ...saved, duration: 6 });
+        expect(normalizeEngineSettings(engines, settings)).toEqual(saved);
+        await f.operations.saveDraft(f.project.id, f.session.id, { ...composition, engine: { ...saved, resolution: '1080p' } });
+        expect((await sessionJSON(f.sessionPath)).draft.engine).toEqual(saved);
+    });
 });
 
 describe('セッションのコピー', () => {
@@ -276,49 +343,43 @@ describe('待ち行列と Runway', () => {
         expect((await f.operations.listGenerationTakes()).every((entry) => entry.take.status === 'deleted')).toBe(true);
     });
 
-    it('Runway の自動操作がない間は、生成・予約・承認を拒否し、能力を接続なしにする', async () => {
+    it('廃止した Runway の生成・予約・承認を拒否する', async () => {
         const f = await createFixture('runway');
         vi.stubGlobal('fetch', async () => Response.json({ date: '2026-01-01', rates: { JPY: 150 } }));
-        for (const engineId of ['runway-unlimited', 'runway-credits'] as const) {
+        for (const engineId of ['runway-unlimited', 'runway-credits', 'model-ark'] as const) {
             const input = { ...composition, engine: { ...engine, engineId } };
             const options = { composition: input, approvedEstimateJpy: engineId === 'runway-credits' ? 180 : 0 };
-            await expect(f.operations.generate(f.project.id, f.session.id, options), `generate/${engineId}`).rejects.toThrow(/Runway の自動操作はまだつながっていない/);
-            await expect(f.operations.reserveGeneration(f.project.id, f.session.id, options), `reserve/${engineId}`).rejects.toThrow(/Runway の自動操作はまだつながっていない/);
+            await expect(f.operations.savePromptDraft(f.project.id, f.session.id, undefined, undefined, input.engine), `savePromptDraft/${engineId}`).rejects.toThrow(/このエンジンでは選択したモデルを使えません/);
+            await expect(f.operations.saveDraft(f.project.id, f.session.id, input), `saveDraft/${engineId}`).rejects.toThrow(/このエンジンでは選択したモデルを使えません/);
+            await expect(f.operations.generate(f.project.id, f.session.id, options), `generate/${engineId}`).rejects.toThrow(/このエンジンでは選択したモデルを使えません/);
+            await expect(f.operations.reserveGeneration(f.project.id, f.session.id, options), `reserve/${engineId}`).rejects.toThrow(/このエンジンでは選択したモデルを使えません/);
         }
         const entry = await takeEntry(f, 'reserved');
         await f.operations.changeSession(f.project.id, f.session.id, (session) => { session.takes.find((take) => take.id === entry.take.id)!.engine!.engineId = 'runway-credits'; });
-        await expect(f.operations.approveReservation(f.project.id, f.session.id, entry.take.id, 175)).rejects.toThrow(/Runway の自動操作はまだつながっていない/);
-        for (const ability of f.operations.generationCapabilities()) {
-            if (!ability.engineId.startsWith('runway-')) expect(ability.isConnected).toBe(true);
-            else {
-                expect(ability.isConnected, `${ability.engineId} still connected`).toBe(false);
-                expect(ability.unavailableReason ?? '').toMatch(/Runway/);
-            }
-        }
+        await expect(f.operations.approveReservation(f.project.id, f.session.id, entry.take.id, 175)).rejects.toThrow(/エンジンが接続されていません/);
+        expect(f.operations.generationCapabilities().some((ability) => ability.engineId.startsWith('runway-'))).toBe(false);
     });
 
     it('アダプタを登録すると、能力・受付・投入が有効になる', async () => {
-        const f = await createFixture('runway-connected');
+        const f = await createFixture('modelark-connected');
         vi.stubGlobal('fetch', async () => Response.json({ date: '2026-01-01', rates: { JPY: 150 } }));
         const adapter = new ModelArkAdapter({ config: f.operations.config, dataDirectory: f.operations.dataDirectory });
         let submissions = 0;
-        // ModelArk の実装を土台に、Runway の ID と投入・完了確認だけを差し替える
-        const runway = Object.assign(adapter, {
-            id: 'runway-unlimited',
-            submit: async (_take: Take, _references: unknown, _draft: unknown, _signal: AbortSignal, _project: unknown, startSubmission?: StartSubmission) => {
+        const mock = Object.assign(adapter, {
+            submit: async (_take: Take, _references: unknown, _draft: unknown, _signal: AbortSignal, startSubmission?: StartSubmission) => {
                 await startSubmission?.();
                 submissions++;
-                return { engineJobId: 'mock-runway-task' };
+                return { engineJobId: 'mock-modelark-task' };
             },
             poll: async () => ({ status: 'failed' as const, error: 'Mock engine failure' }),
         });
-        f.operations.adapters.push(runway);
-        expect(f.operations.generationCapabilities().find((item) => item.engineId === runway.id)?.isConnected).toBe(true);
-        const input = { ...composition, engine: { ...engine, engineId: 'runway-unlimited' as const } };
+        f.operations.adapters.unshift(mock);
+        expect(f.operations.generationCapabilities().find((item) => item.engineId === mock.id)?.isConnected).toBe(true);
+        const input = composition;
         const reserved = await f.operations.reserveGeneration(f.project.id, f.session.id, { composition: input });
-        await f.operations.approveReservation(f.project.id, f.session.id, reserved.id, 0);
+        await f.operations.approveReservation(f.project.id, f.session.id, reserved.id, reserved.cost!.estimatedJpy);
         await dispatchOnce(f.runner);
         expect(submissions).toBe(1);
-        expect((await sessionJSON(f.sessionPath)).takes.find((take: Take) => take.id === reserved.id).job.engineJobId).toBe('mock-runway-task');
+        expect((await sessionJSON(f.sessionPath)).takes.find((take: Take) => take.id === reserved.id).job.engineJobId).toBe('mock-modelark-task');
     });
 });

@@ -57,7 +57,7 @@ async function readLedger(f: Fixture): Promise<{ entries: { submissionID: string
  * @returns セッションとテイク
  */
 async function history(f: Fixture, kind: SessionKind, options: { status?: Take['status']; actualJpy?: number | null; shouldBypassLedger?: boolean; engineId?: NonNullable<Take['engine']>['engineId'] } = {}) {
-    const { status = 'completed', actualJpy = 30, shouldBypassLedger = false, engineId = 'runway-credits' } = options;
+    const { status = 'completed', actualJpy = 30, shouldBypassLedger = false, engineId = kind === 'image' ? 'openai' : 'modelark' } = options;
     const session = await f.operations.createSession(f.project.id, 'Billing history', undefined, kind);
     const now = new Date().toISOString();
     const take = {
@@ -234,6 +234,23 @@ describe.each<SessionKind>(['image', 'video'])('%s のセッション', (kind) =
 });
 
 describe('台帳への取り込み', () => {
+    it('過去の Runway テイクを読み直し、クレジットの利用額だけを計上する', async () => {
+        const f = await createFixture();
+        for (const engineId of ['runway-unlimited', 'runway-credits']) {
+            const { session, take } = await history(f, 'video', { engineId, shouldBypassLedger: true });
+            await f.operations.changeSession(f.project.id, session.id, (data) => {
+                data.runway = { sessionUrl: 'https://example.test/history' };
+                data.draft.engine.engineId = engineId;
+                data.takes[0].memo = '過去の評価';
+            });
+            const loaded = (await f.operations.readSession(f.project.id, session.id)).session;
+            expect(loaded.takes[0]).toMatchObject({ id: take.id, engine: { engineId }, memo: '過去の評価' });
+            expect(loaded.runway?.sessionUrl).toBe('https://example.test/history');
+        }
+        await f.operations.initializeBudget();
+        expect((await f.operations.monthlyUsage()).actualJpy).toBe(30);
+    });
+
     it('既存の履歴は1回だけ台帳へ取り込み、月の利用額は台帳だけから読む', async () => {
         const f = await createFixture();
         await history(f, 'image', { shouldBypassLedger: true });
@@ -268,17 +285,17 @@ describe('台帳への取り込み', () => {
         expect(ledger.entries[0].engineJobId).toBe('accepted-job');
     });
 
-    it('追加課金なしのエンジンを自律生成ポリシーで投入した場合も isAutoPolicy を記録し、MCP の取り消し条件を満たす', async () => {
+    it('ModelArk を自律生成ポリシーで投入した場合も isAutoPolicy を記録し、MCP の取り消し条件を満たす', async () => {
         const f = await createFixture();
-        replaceAdapter(f.operations, { id: 'runway-unlimited' });
+        replaceAdapter(f.operations, { id: 'modelark' });
         const session = await f.operations.createSession(f.project.id, 'AutoPolicy', undefined, 'video');
         await f.operations.updateSessionAutoPolicy(f.project.id, session.id, {
             enabled: true,
-            providers: { 'runway-unlimited': { enabled: true, maxTakes: null, maxCredits: null, maxJpy: null } },
+            providers: { 'modelark': { enabled: true, maxTakes: null, maxCredits: null, maxJpy: null } },
         });
         const composition = {
             ...session.draft,
-            engine: { engineId: 'runway-unlimited', model: 'seedance-2.5', resolution: '720p', ratio: '16:9', duration: 15, generateAudio: true, draft: false },
+            engine: { engineId: 'modelark', model: 'seedance-2.5', resolution: '720p', ratio: '16:9', duration: 15, generateAudio: true, draft: false },
         };
         const take = await f.operations.submitAutonomousGeneration(f.project.id, session.id, { composition, via: 'mcp' });
         expect(take.status).toBe('queued');

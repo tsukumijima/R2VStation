@@ -53,6 +53,6 @@ function price({ engine, imageCount, promptCharacters }: PricingInput): PriceBre
 
 export const openAIModels: ModelDefinition[] = (['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'] as const satisfies readonly ImageModelID[]).map((id) => ({
     id, label: imageModelSpecs[id].label, fileLabel: imageModelSpecs[id].label.replaceAll(' ', ''),
-    capabilities: imageCapabilities(id, 'api'),
+    capabilities: imageCapabilities(id),
     price,
 }));

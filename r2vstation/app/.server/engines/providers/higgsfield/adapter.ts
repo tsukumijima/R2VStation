@@ -13,7 +13,7 @@ import { mapReferences, mp4TranscodeArgs, prepareReferenceImage, referenceCacheD
 import { readJSON, serialize, writeJSON } from '~/.server/fs';
 
 import type { Config } from '~/.server/config';
-import type { EngineAdapter, GenerationConnection, GenerationProject, PollResult, PreparedReference, StartSubmission, SubmissionReceipt } from '~/.server/engines/adapter';
+import type { EngineAdapter, GenerationConnection, PollResult, PreparedReference, StartSubmission, SubmissionReceipt } from '~/.server/engines/adapter';
 import type { ProviderContext } from '~/.server/engines/providers/types';
 import type { ReferenceDelivery } from '~/.server/engines/references';
 import type { Composition, Take } from '~/.server/schema';
@@ -89,8 +89,6 @@ export class HiggsfieldAdapter implements EngineAdapter {
      * @param filePath アップロードするローカルファイルのパス
      * @param contentType ファイルの MIME タイプ
      * @param signal 終了通知
-     * @param _project Runway 用の作品情報
-     * @param startSubmission 課金リクエストの直前に正本へ記録する処理
      * @returns モデル入力に渡せる public_url
      */
     async uploadFile(filePath: string, contentType: string, signal: AbortSignal): Promise<string> {
@@ -133,9 +131,10 @@ export class HiggsfieldAdapter implements EngineAdapter {
      * @param references 一時アップロード済みの公開 HTTPS URL の参照
      * @param draftTaskID 下書きのタスク ID (MAGI-2 は未対応)
      * @param signal 終了通知
+     * @param startSubmission 課金リクエストの直前に正本へ記録する処理
      * @returns 再起動後も状態確認に使える request_id
      */
-    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, _project?: GenerationProject, startSubmission?: StartSubmission): Promise<SubmissionReceipt> {
+    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, startSubmission?: StartSubmission): Promise<SubmissionReceipt> {
         this.assertApiKey();
         const config = { ...this.config };
         const connection = this.connection(config);

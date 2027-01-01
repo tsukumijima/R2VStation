@@ -1,21 +1,16 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readFile, truncate, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { errors } from 'patchright';
 import { register } from 'tsx/esm/api';
 
 const loader = register({ namespace: 'engine-recovery' });
 const { Operations } = await loader.import('../app/.server/operations.ts', import.meta.url);
 const { FileSync } = await loader.import('../app/.server/sync.ts', import.meta.url);
 const { GenerationRunner } = await loader.import('../app/.server/generation.ts', import.meta.url);
-const { RunwayBrowser, RunwayError } = await loader.import('../app/.server/engines/runway.ts', import.meta.url);
 const { HeadlessBrowser } = await loader.import('../app/.server/headless-browser.ts', import.meta.url);
-// Chrome は Windows の失敗ログオンを記録させないテスト共通の起動口から起動する
-const { launchBrowser } = await loader.import('../tests/helpers/browser.ts', import.meta.url);
-const { TransientPollError } = await loader.import('../app/.server/engines/adapter.ts', import.meta.url);
 const { FalAdapter, falRequestMaxBytes } = await loader.import('../app/.server/engines/providers/fal/adapter.ts', import.meta.url);
 const { ReferenceDelivery } = await loader.import('../app/.server/engines/references.ts', import.meta.url);
 const { configSchema } = await loader.import('../app/.server/config.ts', import.meta.url);
@@ -68,8 +63,8 @@ function record(name, details) {
 
 try {
     // 実績額のない完了分は全課金エンジンで残り、実績額があれば二重計上にならない
-    for (const engineId of ['runway-credits', 'fal', 'modelark']) {
-        const take = { id: randomUUID(), createdAt: new Date().toISOString(), engine: { ...engine, engineId, model: engineId === 'fal' ? engine.model : 'seedance-2.5' }, status: 'completed', cost: { estimatedJpy: 600 }, job: { completedAt: new Date().toISOString() } };
+    for (const engineId of ['kling', 'fal', 'modelark']) {
+        const take = { id: randomUUID(), createdAt: new Date().toISOString(), engine: { ...engine, engineId, model: engineId === 'fal' ? engine.model : engineId === 'kling' ? 'kling-4.5-preview' : 'seedance-2.5' }, status: 'completed', cost: { estimatedJpy: 600 }, job: { completedAt: new Date().toISOString() } };
         const operations = Object.create(Operations.prototype);
         operations.config = { budget: { monthlyLimitJpy: 1000 } };
         operations.dataDirectory = path.join(directory, 'budget-data', engineId);
@@ -130,191 +125,8 @@ try {
     await writeFile(referencePath, 'after content change');
     assert.equal((await refresh.operations.readSession(refresh.project.id, refresh.session.id)).session.referenceAvailability[0].isMissing, true);
     await assert.rejects(refresh.operations.estimateGeneration(refresh.project.id, refresh.session.id), /内容が変わって/);
-    draft.engine = { ...draft.engine, engineId: 'runway-credits', model: 'seedance-2.5', resolution: '720p' };
-    await refresh.operations.changeSession(refresh.project.id, refresh.session.id, (session) => { session.draft = draft; });
-    assert.equal((await refresh.operations.readSession(refresh.project.id, refresh.session.id)).session.referenceAvailability[0].isMissing, false);
-    await refresh.operations.estimateGeneration(refresh.project.id, refresh.session.id);
-    record('reference-refresh', { falMissingInViewAndEstimate: true, runwayRefreshesInBoth: true });
 
-    // ファイル選択前の失敗から再送でき、既にアップロードされていれば ID の取得だけを再開する
-    const upload = await fixture('upload');
-    await mkdir(path.join(upload.data, 'runway'), { recursive: true });
-    const cachePath = path.join(upload.data, 'runway/assets.json');
-    const cache = { assets: [], folders: [{ projectID: upload.project.id, name: 'Sample Project', url: 'https://example.test/assets' }] };
-    const filePath = path.join(upload.root, 'reference.png');
-    await writeFile(filePath, 'reference');
-    const uploadTake = { sentReferences: [{ refId: randomUUID(), kind: 'image', path: 'reference.png', identity: await identify(filePath) }] };
-    const assetID = randomUUID();
-    let isUploaded = false;
-    let shouldFailUpload = true;
-    let uploadCount = 0;
-    /** Assets の確認・ファイル選択・詳細表示を模擬する。
-     * @param isUpload アップロードボタンか
-     * @returns 模擬した要素
-     */
-    const locator = (isUpload = false) => {
-        return { filter: () => locator(), or: () => locator(), first: () => locator(), nth: () => locator(), getByRole: () => locator(),
-            waitFor: async () => {}, click: async () => { if (isUpload) uploadCount++; }, dblclick: async () => {},
-            getAttribute: async () => `https://example.test/?assetId=${assetID}`, inputValue: async () => 'reference.png', isVisible: async () => false };
-    };
-    const uploadPage = { url: () => 'https://example.test/assets', goto: async () => {}, waitForURL: async () => {}, getByRole: (_role, options) => locator(options?.name === 'Upload'), getByText: () => locator(),
-        waitForEvent: async () => ({ setFiles: async () => { if (shouldFailUpload) throw Error('Simulated chooser failure'); isUploaded = true; } }) };
-    const uploader = new RunwayBrowser(upload.config, upload.data, new HeadlessBrowser(upload.data));
-    uploader.assetIDs = async () => isUploaded ? [assetID] : [];
-    for (const isAlreadyUploaded of [false, true]) {
-        await writeFile(cachePath, JSON.stringify(cache)); isUploaded = false; shouldFailUpload = true; uploadCount = 0;
-        await assert.rejects(uploader.uploadReferences(uploadPage, uploadTake, upload.project, new URL('https://example.test/ai-tools/generate'), new AbortController().signal), /chooser/);
-        isUploaded = isAlreadyUploaded; shouldFailUpload = false;
-        await uploader.uploadReferences(uploadPage, uploadTake, upload.project, new URL('https://example.test/ai-tools/generate'), new AbortController().signal);
-        assert.equal(uploadCount, isAlreadyUploaded ? 1 : 2);
-        assert.equal(JSON.parse(await readFile(cachePath, 'utf8')).assets[0].assetID, assetID);
-    }
-    record('upload-recovery', { missingAssetUploaded: true, existingAssetReused: true });
-
-    // 完了確認中の時間切れは再試行し、DOM の不一致や受付不明のエラーも区別する
-    const pollingHeadless = new HeadlessBrowser(refresh.data);
-    pollingHeadless.context = {}; pollingHeadless.page = { isClosed: () => false, screenshot: async () => {},
-        context: () => ({ newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) }) };
-    const polling = new RunwayBrowser(refresh.config, refresh.data, pollingHeadless);
-    for (const error of [new Error('page.goto: net::ERR_INTERNET_DISCONNECTED'), new errors.TimeoutError('page.goto: Timeout 30000ms exceeded.')]) {
-        await assert.rejects(polling.operate(new AbortController().signal, async (_page, setStep) => { setStep('poll'); throw error; }), TransientPollError);
-    }
-    await assert.rejects(polling.operate(new AbortController().signal, async (_page, setStep) => { setStep('poll'); throw new Error('Unexpected result DOM'); }), RunwayError);
-    await assert.rejects(polling.operate(new AbortController().signal, async (_page, setStep) => { setStep('submit'); throw new errors.TimeoutError('locator.click: Timeout'); }), RunwayError);
-    await assert.rejects(polling.operate(new AbortController().signal, async (_page, setStep) => { setStep('submit'); throw new RunwayError('submit', 'Unknown submission', undefined, true); }), (error) => error instanceof RunwayError && error.isSubmissionUnknown);
-    const pendingTake = { id: randomUUID(), engine: { ...engine, engineId: 'runway-credits', model: 'seedance-2.5' }, status: 'generating', job: { engineJobId: randomUUID() } };
-    const fakeOperations = { config: refresh.config, changeSession: async (_project, _session, change) => { await change({ takes: [pendingTake] }); } };
-    const runner = new GenerationRunner(fakeOperations, refresh.data);
-    await runner.run({ take: pendingTake }, { poll: async () => { throw new TransientPollError('Offline'); } });
-    assert.equal(pendingTake.status, 'generating'); assert.ok(runner.pollRetryAt.has(pendingTake.id));
-    record('transient-poll', { retryScheduled: true, unknownSubmissionPreserved: true, domFailureStillPermanent: true });
-
-    // 同じセッションの先頭でプロンプト入力に失敗しても、次の走査で後続の動画を準備できる
-    const queued = ['seedance-2.5-flash', 'seedance-2.0'].map((model) => ({
-        id: randomUUID(), status: 'queued', engine: { ...engine, model, engineId: 'runway-unlimited' },
-    }));
-    const attempted = [];
-    const queueRunner = new GenerationRunner({
-        config: refresh.config, materials: { refresh: async () => {} },
-        listGenerationTakes: async () => queued.map((take) => ({ take, projectID: refresh.project.id, sessionID: refresh.session.id })),
-        listProjects: async () => ({ projects: [refresh.project] }),
-        changeSession: async (_project, _session, change) => { const session = { takes: queued }; change(session); return session; },
-        adapters: [{ id: 'runway-unlimited', submit: async (take) => {
-            attempted.push(take.id);
-            throw new RunwayError(take === queued[0] ? 'prompt' : 'capacity', 'Preparation stopped');
-        } }],
-    }, refresh.data);
-    for (const take of queued) {
-        await queueRunner.dispatch();
-        await Promise.all(queueRunner.running.values());
-        assert.equal(attempted.at(-1), take.id);
-    }
-    assert.deepEqual(attempted, queued.map((take) => take.id));
-    assert.equal(queued[0].status, 'failed');
-    assert.equal(queued[0].job.error.step, 'prompt');
-    assert.equal(queued[1].status, 'queued');
-    record('prompt-failure', { nextTakeStarted: true, capacityWaitRetained: true });
-
-    // HTML だけ読み込めた別セッションへ移動し、結果行を待つ時間切れを実際の Locator で再現する
-    const mockBrowser = await launchBrowser();
-    try {
-        const context = await mockBrowser.newContext();
-        context.setDefaultTimeout(500);
-        let html = '<textarea aria-label="Prompt"></textarea><button aria-label="Feed view" aria-pressed="true"></button>';
-        await context.route('**/*', route => route.fulfill({ contentType: 'text/html', body: html }));
-        const mockPage = await context.newPage();
-        await mockPage.goto('https://example.test/?sessionId=other');
-        const loadingHeadless = new HeadlessBrowser(refresh.data);
-        loadingHeadless.context = context; loadingHeadless.page = mockPage;
-        const loading = new RunwayBrowser(refresh.config, refresh.data, loadingHeadless);
-        const recordedJob = { sessionUrl: 'https://example.test/?sessionId=recorded', state: 'accepted', previousIndexes: [], resultIndex: 0 };
-        loading.readJob = async () => recordedJob;
-        await assert.rejects(loading.poll(pendingTake.job.engineJobId, new AbortController().signal), TransientPollError);
-        assert.equal(mockPage.url(), recordedJob.sessionUrl);
-        const sameJobID = pendingTake.job.engineJobId;
-        await runner.run({ take: pendingTake }, { poll: (id, signal) => {
-            assert.equal(id, sameJobID);
-            return loading.poll(id, signal);
-        } });
-        assert.equal(pendingTake.status, 'generating'); assert.equal(pendingTake.job.engineJobId, sameJobID);
-        assert.ok(runner.pollRetryAt.has(pendingTake.id));
-
-        // 結果行とサムネイルが読み込めた一覧に該当番号がなければ、履歴の確認を求める
-        html += '<div data-testid="virtuoso-scroller"><div data-item-index="0"><button>Result</button></div></div>' +
-            '<div data-item-index="0"><div data-output-mode="video"><button>Cancel</button></div></div>';
-        await mockPage.reload();
-        recordedJob.resultIndex = 1;
-        await assert.rejects(loading.poll(sameJobID, new AbortController().signal), error => error instanceof RunwayError && /結果を見つけられません/.test(error.message));
-        recordedJob.resultIndex = 0;
-        assert.equal((await loading.poll(sameJobID, new AbortController().signal)).status, 'running');
-        record('result-row-loading', { timeoutIsTransient: true, sameJobRetained: true, loadedMissingResultIsPermanent: true, loadedResultResumes: true });
-
-        // Runway が貼り付け時に作る段落・空行・チップを、長文と繰り返す参照番号で照合する
-        const first = '冒頭の段落を改行まで保持します。'.repeat(40);
-        const prompt = first + '\n\n本文@Image 2と @Image 1 @Image 2\n末尾\n';
-        const ids = { '@Image 1': randomUUID(), '@Image 2': randomUUID(), '@Audio 1': randomUUID() };
-        await mockPage.setContent('<div contenteditable="true" role="textbox" aria-label="Prompt"></div>');
-        await mockPage.evaluate(({ first, prompt, ids }) => {
-            const editor = document.querySelector('[contenteditable]');
-            for (const label of Object.keys(ids)) {
-                const remove = document.createElement('button');
-                remove.setAttribute('aria-label', 'Remove ' + label.slice(1));
-                document.body.append(remove);
-            }
-            /** 入力欄に表示する参照チップを作る。
-             * @param label 添付素材の参照番号
-             * @returns 表示名とアセット ID を持つチップの HTML
-             */
-            const chip = (label) => `<span contenteditable="false" data-reference="${label}" data-asset-id="${ids[label]}">${label.slice(1)}</span>`;
-            editor.addEventListener('paste', (event) => {
-                event.preventDefault();
-                const text = event.clipboardData.getData('text/plain');
-                if (text === prompt) editor.innerHTML = `<p>${first}</p><p><br></p><p>本文${chip('@Image 2')}と ${chip('@Image 1')} ${chip('@Image 2')}</p><p>末尾</p><p><br></p>`;
-                else if (text === '@Audio 1') editor.innerHTML = `<p>${chip(text)}</p>`;
-                else editor.textContent = text;
-            });
-        }, { first, prompt, ids });
-        const labels = Object.keys(ids);
-        const references = Object.entries(ids).map(([label, assetID]) => ({ label, assetID }));
-        await loading.writePrompt(mockPage, prompt, labels);
-        assert.equal(await loading.readPrompt(mockPage), prompt);
-        assert.deepEqual(await loading.readReferenceAssetIDs(mockPage), references);
-        assert.equal(await loading.readPrompt(mockPage), prompt);
-        await assert.rejects(loading.writePrompt(mockPage, '未変換の @Image 1', labels), /チップ/);
-        await loading.writePrompt(mockPage, prompt, labels);
-
-        // 旧フィードの受付照合も、本文に登場しない添付素材まで検査する
-        await mockPage.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<button aria-label="Feed view" aria-pressed="true"></button>' +
-            '<div data-testid="virtuoso-scroller"><div data-item-index="0"><div data-output-mode="video"><span>Seedance 2.5</span><button>Reuse settings</button></div></div></div>'));
-        const job = { sessionUrl: mockPage.url(), state: 'attempted', previousIndexes: [], expectedModel: 'Seedance 2.5', inputPrompt: prompt, inputReferences: references };
-        assert.ok(await loading.resultOnPage(mockPage, job));
-        await assert.rejects(loading.resultOnPage(mockPage, { ...job, inputReferences: references.map((item, index) => index ? { ...item, assetID: randomUUID() } : item) }), /参照/);
-        record('reference-asset-ids', { multilinePromptRestored: true, repeatedMentionsChecked: true, unmentionedAudioChecked: true, differentAssetRejected: true });
-
-        // ビューワーのボタン名と実ファイルの拡張子は、元動画の形式によって異なる
-        const generationKey = randomUUID();
-        const videoID = randomUUID();
-        loading.readJob = async () => ({ ...recordedJob, resultGenerationKey: generationKey, resultAssetIDs: [videoID], outputKind: 'video' });
-        for (const [button, extension] of [['Download', '.mp4'], ['Download MOV', '.mov']]) {
-            await mockPage.setContent(`<div role="radiogroup" aria-label="Layout"><input type="radio" aria-label="Column view" checked></div>
-                <section data-generation-key="${generationKey}"><div role="button" data-asset-id="${videoID}">Video</div>
-                <button onclick="document.querySelector('dialog').showModal()">Open in lightbox</button></section>
-                <dialog aria-label="Asset viewer"><a role="button" href="data:application/octet-stream,fixture" download="output${extension}">${button}</a>
-                <button onclick="document.querySelector('dialog').close()">Close lightbox</button></dialog>`);
-            const destination = path.join(directory, 'download' + extension);
-            assert.equal(await loading.download('runway:' + sameJobID, destination, new AbortController().signal), extension);
-            assert.equal(await readFile(destination, 'utf8'), 'fixture');
-        }
-        record('video-download', { mp4Downloaded: true, movDownloaded: true });
-
-        // Runway の生成枠が満杯の間は、ボタンがフォーカス可能でも受付処理へ進まない
-        await mockPage.setContent('<button data-soft-disabled="true">Generate</button><div role="tooltip">Please wait, or switch to Credits</div>');
-        loading.readJob = async () => undefined;
-        loading.prepareOnPage = async () => ({ sessionUrl: mockPage.url(), state: 'prepared', previousIndexes: [] });
-        await assert.rejects(loading.submit(queued[1], new AbortController().signal, undefined, () => assert.fail('Submission started at capacity')),
-            (error) => error instanceof RunwayError && error.step === 'capacity');
-        record('unlimited-capacity', { softDisabledWaitsBeforeSubmission: true });
-    } finally { await mockBrowser.close(); }
+    record('reference-refresh', { falMissingInViewAndEstimate: true });
 
     // 容量の大きい参照はスパースファイルで再現し、Base64 に展開される前に拒否されることを確認する
     const size = await fixture('sizes');
@@ -340,14 +152,14 @@ try {
     const originalClose = HeadlessBrowser.prototype.close;
     const originalDataDir = process.env.R2VSTATION_DATA_DIR;
     let releasePoll;
-    const state = { id: randomUUID(), engine: { ...engine, engineId: 'runway-credits', model: 'seedance-2.5' }, status: 'generating', job: { engineJobId: randomUUID() } };
+    const state = { id: randomUUID(), engine: { ...engine, engineId: 'modelark', model: 'seedance-2.5' }, status: 'generating', job: { engineJobId: randomUUID() } };
     await mkdir(shutdown.data, { recursive: true });
     await writeFile(path.join(shutdown.data, 'config.json'), JSON.stringify(shutdown.config));
     try {
         process.env.R2VSTATION_DATA_DIR = shutdown.data;
         GenerationRunner.prototype.start = async function () {
             this.operations.changeSession = async (_project, _session, change) => { await change({ takes: [state] }); };
-            const work = this.run({ take: state }, { poll: () => new Promise((_resolve, reject) => { releasePoll = () => reject(new RunwayError('poll', 'Browser closed')); }) });
+            const work = this.run({ take: state }, { poll: () => new Promise((_resolve, reject) => { releasePoll = () => reject(new Error('Browser closed')); }) });
             this.running.set(state.id, work);
             throw Error('Simulated startup failure');
         };

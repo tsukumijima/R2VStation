@@ -228,12 +228,11 @@ describe('ModelArk のモックへの承認から取り込みまで', () => {
         await inspectOutput(sessionPath, resumed);
     });
 
-    // 起動処理は Runway のアダプタも登録する。ここでは能力の取得だけにとどめ、実サービスへ投入しない
-    it('起動処理が登録した Runway のアダプタを接続済みとして出し、テイクは増やさない', async () => {
+    it('起動処理が登録した Kling のアダプタを接続済みとして出し、テイクは増やさない', async () => {
         const before = JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).takes.length;
-        const runway = (await client.loader<SessionLoaderData>(route)).generation.capabilities.find((item) => item.engineId === 'runway-unlimited')!;
-        expect(runway.isConnected).toBe(true);
-        expect(runway.unavailableReason).toBeUndefined();
+        const kling = (await client.loader<SessionLoaderData>(route)).generation.capabilities.find((item) => item.engineId === 'kling')!;
+        expect(kling.isConnected).toBe(true);
+        expect(kling.unavailableReason).toBeUndefined();
         expect(JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).takes).toHaveLength(before);
     });
 

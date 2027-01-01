@@ -52,7 +52,7 @@ export type PricingInput = {
 };
 
 /** モデルが返す価格の内訳。円換算と相場の注記は共通処理が付ける */
-export type PriceBreakdown = { usd: number; credits?: number; tokens?: number; notes: string[] };
+export type PriceBreakdown = { usd: number; tokens?: number; notes: string[] };
 
 /** 1つのモデルの定義。能力・参照の検証・価格計算をこの中に閉じ込める */
 export interface ModelDefinition {
@@ -101,10 +101,6 @@ export interface ProviderDefinition<Model extends ModelDefinition = ModelDefinit
     readonly models: readonly Model[];
     /** 提供を終えたモデル。過去のテイクを読めるようにだけ残し、画面の選択肢には出さない */
     readonly retiredModels?: readonly string[];
-    /** アダプタがまだないときに画面へ出す、投入できない理由 (省略時は提供元の名前から作る) */
-    readonly unavailableReason?: string;
-    /** 投入のたびに同じファイル ID の最新の内容を参照に使うか (ブラウザからアップロードする Runway だけ true) */
-    readonly usesLatestReferenceContent?: boolean;
     /**
      * プロンプト中の参照の表記を返す (省略時は @Image 1 の形)
      * @param kind 参照の種類
@@ -113,7 +109,7 @@ export interface ProviderDefinition<Model extends ModelDefinition = ModelDefinit
      */
     formatReference?(kind: ReferenceKind, number: number): string;
     /**
-     * 投入を受け持つアダプタを作る (ブラウザを共有する Runway のように、起動処理で別に作る提供元は省略する)
+     * 投入を受け持つアダプタを作る
      * @param context 設定とデータの保存先
      * @returns アダプタ
      */

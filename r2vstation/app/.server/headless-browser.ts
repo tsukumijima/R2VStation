@@ -6,11 +6,11 @@ import { z } from 'zod';
 
 import { replaceFile } from '~/.server/fs';
 
-// previs は 3D プリビズの描画専用のタブで、Runway の投入とは別の待ち行列で直列に処理する
+// previs は 3D プリビズの描画専用のタブで、生成の投入とは別の待ち行列で直列に処理する
 type PageRole = 'submission' | 'status' | 'download' | 'previs';
 
 // 補助タブを最後に使ってから閉じるまでの時間
-// Runway の完了確認は2秒ごと (一時的なエラーの後は最大30秒後) に同じタブで続くため、その間はタブと読み込み済みの画面を使い回す
+// 同じタブで完了確認を繰り返す間はタブと読み込み済みの画面を使い回す
 const AUXILIARY_PAGE_IDLE_MS = 60000;
 
 // Chrome のユーザーデータディレクトリ直下の Local State のうち、ここで読み書きする部分だけを検証する

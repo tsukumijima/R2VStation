@@ -5,7 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { frameContainerSeconds, probeVideo, seekArgument, type VideoProbe } from '~/.server/cuts/probe';
-import { resolveModel } from '~/.server/engines/providers';
+import { findModelByID, resolveModel } from '~/.server/engines/providers';
 import { identify, readJSON, resolveInside, sameFile, serialize, writeJSON } from '~/.server/fs';
 import { folderSchema, type FileIdentity, type Folder } from '~/.server/schema';
 
@@ -296,9 +296,9 @@ export async function exportTakeCut(operations: Operations, target: {
     // 生成テイクはモデルのファイル名用の表示名、手動のテイクは取り込み元のモデル名か Manual をファイル名に使う
     let modelLabel = take.runwaySource?.model ?? 'Manual';
     if (take.engine !== undefined) {
-        // 提供を終えたモデルのテイクも、記録されたモデル ID で書き出せるようにする
+        // 提供元の廃止後も同じモデルのファイル名を使い、モデル自体がなければ ID を残す
         try { modelLabel = resolveModel(take.engine).model.fileLabel; }
-        catch { modelLabel = take.engine.model; }
+        catch { modelLabel = findModelByID(take.engine.model)?.fileLabel ?? take.engine.model; }
     }
     const baseName = `${safeFileName(session.name, 'Session')}_Take${String(take.number).padStart(2, '0')}_C${cutIndex + 1}_${safeFileName(modelLabel, 'Manual')}`;
     const candidateName = (number: number) => `${baseName}${number === 1 ? '' : `-${String(number).padStart(2, '0')}`}.mp4`;

@@ -11,15 +11,13 @@ export type AutoPolicyDecision =
     | { isAllowed: true; usage: AutoPolicyUsage; remaining: AutoPolicyRemaining }
     | { isAllowed: false; reason: string; usage: AutoPolicyUsage; remaining: AutoPolicyRemaining };
 
-/** セッション未設定時の既定の自律生成ポリシー。Runway Unlimited のみ無制限で許可する。
+/** セッション未設定時の既定の自律生成ポリシー。初期状態では自律生成を許可しない。
  * @returns 既定の自律生成ポリシー
  */
 export function defaultAutoPolicy(): AutoPolicy {
     return {
         enabled: true,
-        providers: {
-            'runway-unlimited': { enabled: true, maxTakes: null, maxCredits: null, maxJpy: null },
-        },
+        providers: {},
     };
 }
 

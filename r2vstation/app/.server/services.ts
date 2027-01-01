@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import { applyConfigInPlace, readConfig, type Config } from '~/.server/config';
 import { MediaAnalysisQueue } from '~/.server/cuts/queue';
-import { RunwayAdapter, RunwayBrowser } from '~/.server/engines/runway';
 import { tryFileLock } from '~/.server/fs';
 import { GenerationRunner } from '~/.server/generation';
 import { HeadlessBrowser } from '~/.server/headless-browser';
@@ -51,7 +50,6 @@ export async function startServices(appRoot: string, isDevelopment = false, port
     const lockPath = path.join(roots[1], 'leaders', identity);
     const sync = new FileSync(config.projectsRoot, false);
     const operations = new Operations(config, sync, dataDirectory, appRoot);
-    operations.hasRunwayAutomation = true;
     const shutdown = new AbortController();
     let releaseProduction: (() => Promise<void>) | undefined;
     let releaseLeader: (() => Promise<void>) | undefined;
@@ -86,10 +84,6 @@ export async function startServices(appRoot: string, isDevelopment = false, port
         } finally {
             operations.isGenerationLeader = false;
             sync.notify();
-            // リーダーのみが登録した Runway アダプタだけを安全に取り除く
-            for (let index = operations.adapters.length - 1; index >= 0; index -= 1) {
-                if (operations.adapters[index].id.startsWith('runway-')) operations.adapters.splice(index, 1);
-            }
             generation = undefined;
             browser = undefined;
             await releaseLeader();
@@ -123,8 +117,6 @@ export async function startServices(appRoot: string, isDevelopment = false, port
         if (!releaseLeader) return;
         // 自動操作の Chrome はリーダーだけが起動し、Web サービスごとの操作クラスで共有する
         browser = new HeadlessBrowser(dataDirectory);
-        const runway = new RunwayBrowser(config, dataDirectory, browser, operations);
-        operations.adapters.push(new RunwayAdapter('runway-unlimited', runway), new RunwayAdapter('runway-credits', runway));
         generation = new GenerationRunner(operations, dataDirectory);
         try {
             await generation.start(() => sync.setReconciliation(true));

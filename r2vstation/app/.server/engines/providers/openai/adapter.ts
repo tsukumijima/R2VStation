@@ -8,7 +8,7 @@ import { ImageAPIAdapter, imageResultSchema, readOptionalJson } from '~/.server/
 import { imageDimensions } from '~/.server/engines/providers/openai/models';
 import { readJSON, replaceFile, writeJSON } from '~/.server/fs';
 
-import type { GenerationProject, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
+import type { PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
 import type { ProviderContext } from '~/.server/engines/providers/types';
 import type { Take } from '~/.server/schema';
 
@@ -35,11 +35,10 @@ export class OpenAIImageAdapter extends ImageAPIAdapter {
      * @param _references 共通アダプタの参照引数
      * @param _draftTaskID 動画の下書き引数
      * @param signal 終了通知
-     * @param _project Runway 用の作品情報
      * @param startSubmission 課金リクエストの直前に正本へ記録する処理
      * @returns 保存した応答を指すジョブ ID
      */
-    async submit(take: Take, _references: PreparedReference[], _draftTaskID: string | undefined, signal: AbortSignal, _project?: GenerationProject, startSubmission?: StartSubmission): Promise<{ engineJobId: string }> {
+    async submit(take: Take, _references: PreparedReference[], _draftTaskID: string | undefined, signal: AbortSignal, startSubmission?: StartSubmission): Promise<{ engineJobId: string }> {
         const engine = take.engine!;
         const directory = path.join(this.directory, take.id);
         const saved = await this.recoverSubmission(take.id, signal);

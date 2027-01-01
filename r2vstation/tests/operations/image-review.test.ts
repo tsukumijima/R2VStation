@@ -71,7 +71,7 @@ async function chargedSession(operations: Operations, project: { id: string }, k
  * @returns submit の実装
  */
 function acceptingSubmit(engineJobId: () => string) {
-    return async (_take: Take, _references: unknown, _draft: unknown, _signal: AbortSignal, _project: unknown, startSubmission?: StartSubmission) => {
+    return async (_take: Take, _references: unknown, _draft: unknown, _signal: AbortSignal, startSubmission?: StartSubmission) => {
         await startSubmission?.();
         return { engineJobId: engineJobId() };
     };

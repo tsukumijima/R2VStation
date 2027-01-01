@@ -10,7 +10,7 @@ import { generationBudgetEntry, readBudgetLedger, recordBudgetEntries } from '~/
 import { listProjects, listSessions, projectFolders, projectSubfolders, type ProjectEntry, type SessionEntry } from '~/.server/catalog';
 import { applyConfigInPlace, listPendingRestartFields, readRawConfig, resolveConfigPaths, saveConfigPatch, workerURLSchema, type Config } from '~/.server/config';
 import { exportTakeCut, type CutExportResult } from '~/.server/cuts/export';
-import { capabilities, engineCapabilities, isImageEngine } from '~/.server/engines/capabilities';
+import { capabilities, engineCapabilities, isImageEngine, normalizeDraftEngine } from '~/.server/engines/capabilities';
 import { estimateCost, readExchangeRate } from '~/.server/engines/pricing';
 import { countPromptCharacters, expandPrompt, parsePromptText } from '~/.server/engines/prompt';
 import { createAdapters, findProvider, providers, referenceFormatter, resolveModel } from '~/.server/engines/providers';
@@ -25,6 +25,7 @@ import { readTileMetadata, tileMetadataPath, type TileMetadata } from '~/.server
 import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSchema } from '~/.server/ui-state';
 import { VConStudio } from '~/.server/vcon';
 import { WorkerClient } from '~/.server/worker';
+import { normalizeDraftSettings } from '~/utils/EngineSettings';
 import { isRetrievalFailure, isSubmissionUnknown, supportsManualReceipt } from '~/utils/takeStatus';
 
 import type { EngineAdapter } from '~/.server/engines/adapter';
@@ -118,7 +119,6 @@ export const defaultImageComposition: Composition = {
 /** 画面と MCP が共有する、ファイルを正本とした操作。 */
 export class Operations {
     isGenerationLeader = false;
-    hasRunwayAutomation = false;
     readonly media: MediaAccess;
     readonly materials: Materials;
     readonly vcon: VConStudio;
@@ -379,12 +379,18 @@ export class Operations {
         if (!session) throw new Error('セッションが見つかりません。');
         let sourceDraft: Take | undefined;
         let input = compositionSchema.parse(composition ?? session.draft);
+        // 明示された投入先を別の課金先へ振り替えず、保存済みの下書きだけを読み替える
+        if (composition) capabilities(input.engine);
+        input.engine = normalizeDraftEngine(session.kind, input.engine);
         if ((session.kind === 'image') !== isImageEngine(input.engine)) throw new Error('セッションの種類に合うモデルを選んでください。');
         if (draftTakeID) {
             sourceDraft = this.selectTakes(session, [draftTakeID])[0];
             if (!sourceDraft.engine?.draft || sourceDraft.status !== 'completed' || !sourceDraft.job?.engineJobId) throw new Error('完了した下書きのテイクを選んでください。');
+            if (sourceDraft.engine.engineId === 'kling' && !sourceDraft.job.draftVideoID) throw new Error('下書きの動画 ID がありません。');
             const retentionDays = resolveModel(sourceDraft.engine).model.draftRetentionDays;
-            if (retentionDays !== undefined && dayjs().diff(dayjs(sourceDraft.job.submittedAt), 'day') >= retentionDays) throw new Error(`下書きの有効期限${retentionDays}日を過ぎています。下書きを作り直してください。`);
+            if (retentionDays !== undefined && dayjs().diff(dayjs(sourceDraft.engine.engineId === 'kling'
+                ? sourceDraft.job.providerCompletedAt ?? sourceDraft.job.resultAvailableAt ?? sourceDraft.job.completedAt
+                : sourceDraft.job.submittedAt), 'day') >= retentionDays) throw new Error(`下書きの有効期限${retentionDays}日を過ぎています。下書きを作り直してください。`);
             const version = session.versions.find((item) => item.version === sourceDraft!.version);
             if (!version) throw new Error('下書きの版が見つかりません。');
             input = structuredClone(version.composition);
@@ -392,7 +398,7 @@ export class Operations {
             input.references = sourceDraft.sentReferences ?? input.references;
         }
         const ability = this.engineAbility(input.engine);
-        const { provider, model } = resolveModel(input.engine);
+        const { model } = resolveModel(input.engine);
         if (ability.kind === 'image') {
             if (input.references.some((reference) => reference.kind !== 'image') || input.engine.generateAudio) throw new Error('画像のセッションで使える参照は画像だけです。');
             // テイクには実際に使う枚数と品質を固定し、品質指定のないモデルはその項目を外す
@@ -407,9 +413,8 @@ export class Operations {
         let audioSeconds = 0;
         const probes: ReferenceProbe[] = [];
         const referenceIDs = new Set<string>();
-        // Runway の次の投入では同じファイル ID の最新版を固定し、承認後のアップロードはその指紋を照合する
         // 投入に使う見積もりは、改名先の候補もそのたびに調べ直した索引で照合する
-        const referenceSearch: ReferenceSearch = { ...(options.shouldReuseReferenceIndex === true ? this.sync.referenceSearch() : { paths: new Map() }), canRefreshContent: provider.usesLatestReferenceContent === true };
+        const referenceSearch: ReferenceSearch = options.shouldReuseReferenceIndex === true ? this.sync.referenceSearch() : { paths: new Map() };
         const limits = ability.referenceLimits;
         // 参照動画・音声の1件ごとの上限はモデルごとの合計上限 (15秒 / MAGI-2 は30秒) に合わせる
         const maxSingleVideoSec = limits.videoTotalSec > 0 ? limits.videoTotalSec : 15;
@@ -417,6 +422,7 @@ export class Operations {
         for (const reference of input.references) {
             if (referenceIDs.has(reference.refId)) throw new Error('参照の識別子が重複しています。参照を選び直してください。');
             referenceIDs.add(reference.refId);
+            if (limits[reference.kind] === 0) throw new Error(`${ability.modelLabel} ではこの種類の参照は使えません。`);
             counts[reference.kind]++;
             // 本生成は下書きの入力を再利用するため、既に送信した素材の再読込を必要としない
             if (sourceDraft) continue;
@@ -444,7 +450,7 @@ export class Operations {
         const sentPrompt = sourceDraft?.sentPrompt ?? expandPrompt(input, blocks, format);
         const characterCount = countPromptCharacters(sentPrompt);
         // 本生成は下書きで送った全文をそのまま使うため、提供元の API が求めるプロンプトの必須条件は新しい入力にだけ掛ける
-        if (!sourceDraft && ability.requiresPrompt && characterCount === 0) throw new Error('プロンプトを入力してください。');
+        if (!sourceDraft && ability.requiresPrompt && !sentPrompt.trim()) throw new Error('プロンプトを入力してください。');
         if (ability.promptMaxChars !== null && characterCount > ability.promptMaxChars) throw new Error(`プロンプトは展開後${ability.promptMaxChars}文字以内にしてください。現在は${characterCount}文字です。`);
         const fx = await readExchangeRate(this.dataDirectory, this.config.budget.defaultUsdJpy);
         return { composition: input, blocks, sentPrompt, characterCount, capabilities: ability, cost: estimateCost({ engine: input.engine, referenceVideoSeconds: videoSeconds, imageCount: counts.image, referenceTokens, promptCharacters: characterCount }, fx) };
@@ -538,7 +544,7 @@ export class Operations {
         const engineIds = [...new Set([...Object.keys(policy.providers), ...session.takes.flatMap((take) => take.engine ? [take.engine.engineId] : [])])];
         return {
             policy,
-            providers: engineIds.map((engineId) => {
+            providers: engineIds.filter((id) => findProvider(id)).map((engineId) => {
                 const decision = evaluateAutoPolicy(session, engineId, { takes: 0, credits: 0, jpy: 0 });
                 return { engineId, isEnabled: decision.isAllowed, usage: decision.usage, remaining: decision.remaining, limits: policy.providers[engineId] ?? null };
             }),
@@ -693,15 +699,14 @@ export class Operations {
             const members = generationGroup(session, take);
             const leader = members.find((member) => (member.groupIndex ?? 1) === 1)!;
             const engine = leader.engine;
+            if (!engine || !findProvider(engine.engineId)) throw new Error('提供を終了したエンジンの結果は取得できません。');
             let engineJobId = leader.job?.engineJobId;
             if (providerJobId !== undefined) {
-                if (!engine || !supportsManualReceipt(engine.engineId) || !(isSubmissionUnknown(leader) ||
-                    (isRetrievalFailure(take) && engine.engineId.startsWith('runway-')))) {
+                if (!supportsManualReceipt(engine.engineId) || !isSubmissionUnknown(leader)) {
                     throw new Error('提供元のジョブ ID を指定できるテイクを選んでください。');
                 }
                 const id = z.string().trim().regex(/^[\w-]{1,200}$/, '提供元の履歴に表示される ID を入力してください。').parse(providerJobId);
                 if (engine.engineId === 'fal') engineJobId = engine.model.split('/').slice(0, 2).join('/') + '/requests/' + id;
-                else if (engine.engineId.startsWith('runway-')) engineJobId = leader.id + ':' + z.string().uuid().parse(id);
                 else engineJobId = id;
                 if (session.takes.some((member) => !members.includes(member) && member.engine?.engineId === engine.engineId && member.job?.engineJobId === engineJobId)) {
                     throw new Error('このジョブ ID は別のテイクに紐付いています。提供元の履歴を確認してください。');
@@ -741,8 +746,8 @@ export class Operations {
      */
     generationCapabilities(kind?: Session['kind']) {
         return engineCapabilities.filter((ability) => !kind || ability.kind === kind).map((ability) => {
-            const isConnected = (this.hasRunwayAutomation && ability.engineId.startsWith('runway-')) || this.adapters.some((adapter) => adapter.id === ability.engineId);
-            return { ...ability, isConnected, unavailableReason: isConnected ? undefined : findProvider(ability.engineId)?.unavailableReason ?? `${ability.engineLabel} はまだつながっていないため、投入できません。` };
+            const isConnected = this.adapters.some((adapter) => adapter.id === ability.engineId);
+            return { ...ability, isConnected, unavailableReason: isConnected ? undefined : `${ability.engineLabel} はまだつながっていないため、投入できません。` };
         });
     }
 
@@ -1132,7 +1137,13 @@ export class Operations {
      */
     async saveDraft(projectID: string, sessionID: string, draft: Composition): Promise<SessionView> {
         const validDraft = compositionSchema.parse(draft);
-        return this.changeSession(projectID, sessionID, (session) => { session.draft = validDraft; });
+        validDraft.engine = normalizeDraftSettings(validDraft.engine);
+        return this.changeSession(projectID, sessionID, (session) => {
+            // 明示された保存では廃止・未知の提供元を別の課金先へ読み替えず拒否する
+            if ((session.kind === 'image') !== isImageEngine(validDraft.engine)) throw new Error('セッションの種類に合うモデルを選んでください。');
+            this.engineAbility(validDraft.engine);
+            session.draft = validDraft;
+        });
     }
 
     /** プロンプト・参照の並び・生成の設定のうち、指定したものだけを下書きへ保存する。番号表記は参照の並びへ結び付ける。
@@ -1147,11 +1158,15 @@ export class Operations {
         return this.changeSession(projectID, sessionID, (session) => {
             const draft = structuredClone(session.draft);
             if (references) draft.references = compositionSchema.shape.references.parse(references);
-            if (engine) draft.engine = compositionSchema.shape.engine.parse(engine);
-            // 種類に合わないエンジンを保存すると、その下書きから生成できなくなる
-            if ((session.kind === 'image') !== isImageEngine(draft.engine)) throw new Error('セッションの種類に合うモデルを選んでください。');
-            // 新しく指定した設定は、能力表で選べない組み合わせを保存前に断る
-            if (engine) this.engineAbility(draft.engine);
+            if (engine) {
+                draft.engine = normalizeDraftSettings(compositionSchema.shape.engine.parse(engine));
+                // 新しく指定した設定は別の提供元へ読み替えず、そのまま能力表で検証する
+                if ((session.kind === 'image') !== isImageEngine(draft.engine)) throw new Error('セッションの種類に合うモデルを選んでください。');
+                this.engineAbility(draft.engine);
+            } else {
+                draft.engine = normalizeDraftEngine(session.kind, draft.engine);
+                if ((session.kind === 'image') !== isImageEngine(draft.engine)) throw new Error('セッションの種類に合うモデルを選んでください。');
+            }
             // 番号は種類ごとに数え、保存後の並べ替えにも追随する refId に変換する
             if (typeof prompt === 'string') draft.prompt = { segments: parsePromptText(prompt, draft.references, [], session.draft.prompt.segments) };
             else if (prompt) draft.prompt = compositionSchema.shape.prompt.parse(prompt);
@@ -1222,7 +1237,7 @@ export class Operations {
                 session.draft.references = compositionSchema.shape.references.parse(references);
                 return;
             }
-            const limits = capabilities(session.draft.engine).referenceLimits;
+            const limits = capabilities(normalizeDraftEngine(session.kind, session.draft.engine)).referenceLimits;
             const counts = { image: 0, video: 0, audio: 0 };
             let videoSeconds = 0;
             let audioSeconds = 0;
@@ -2139,13 +2154,20 @@ export class Operations {
         // ファイルの改名・移動・内容の変更を、生成時と同じ身元の判定で調べる
         for (const reference of entry.data.draft.references) {
             try {
-                const located = await locateReference(this.config.projectsRoot, reference, { ...referenceSearch, canRefreshContent: findProvider(entry.data.draft.engine.engineId)?.usesLatestReferenceContent === true });
+                const located = await locateReference(this.config.projectsRoot, reference, referenceSearch);
                 referenceAvailability.push({ refId: reference.refId, isMissing: false, path: located.reference.path });
             } catch (error) {
                 referenceAvailability.push({ refId: reference.refId, isMissing: true, error: error instanceof Error ? error.message : String(error) });
             }
         }
-        return { ...entry.data, referenceAvailability, path: this.relative(entry.path), takes: await Promise.all(entry.data.takes.map(async (take) => ({
+        // 廃止した提供元の枠は画面や MCP に渡さず、別の提供元の枠を保存し直せるようにする
+        const autoPolicy = entry.data.autoPolicy ? {
+            ...entry.data.autoPolicy,
+            providers: Object.fromEntries(Object.entries(entry.data.autoPolicy.providers).filter(([id]) => findProvider(id))),
+        } : undefined;
+        // 読み出し時には保存済みの下書きや生成時の版を変更せず、編集用のコピーにだけ適用する
+        const draft = { ...entry.data.draft, engine: normalizeDraftEngine(entry.data.kind, entry.data.draft.engine) };
+        return { ...entry.data, draft, autoPolicy, referenceAvailability, path: this.relative(entry.path), takes: await Promise.all(entry.data.takes.map(async (take) => ({
             ...take, isRejected: take.file?.name.startsWith('Rejected/') ?? false,
             path: take.file ? this.relative(path.join(entry.path, take.file.name)) : undefined,
             tilePath: take.tile ? this.relative(path.join(entry.path, take.tile.name)) : undefined,
@@ -2165,7 +2187,7 @@ export class Operations {
         const paths: (string | null)[] = [];
         for (const reference of take.sentReferences ?? []) {
             try {
-                const located = await locateReference(this.config.projectsRoot, reference, { ...referenceSearch, canRefreshContent: take.engine !== undefined && findProvider(take.engine.engineId)?.usesLatestReferenceContent === true });
+                const located = await locateReference(this.config.projectsRoot, reference, referenceSearch);
                 paths.push(located.reference.path);
             } catch {
                 paths.push(null);

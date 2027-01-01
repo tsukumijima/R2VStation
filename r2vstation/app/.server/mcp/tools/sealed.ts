@@ -46,7 +46,7 @@ export function registerSealedTools({ server, operations }: McpToolContext): voi
     }, async ({ name, character }) => textResult({ message: 'キャラクターを保存しました。', character: await previsStudioFor(operations).saveCharacter(name, character) }));
 
     server.registerTool('resume_generation', {
-        description: '保存済みのジョブ ID で生成結果の取得を再開します。受付不明の ModelArk・fal.ai・Runway では、提供元の履歴で確認したジョブ ID (Runway は生成 ID またはアセット ID) を指定してください。新規の生成は行いません。',
+        description: '保存済みのジョブ ID で生成結果の取得を再開します。受付不明の ModelArk・Kling・fal.ai では、提供元の履歴で確認したジョブ ID を指定してください。新規の生成は行いません。',
         inputSchema: { ...sessionInput, takeID: uuidString, providerJobId: z.string().trim().min(1).optional() },
     }, async ({ projectID, sessionID, takeID, providerJobId }) => {
         await operations.resumeGeneration(projectID, sessionID, takeID, providerJobId);

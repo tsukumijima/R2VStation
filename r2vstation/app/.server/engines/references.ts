@@ -26,7 +26,7 @@ const videoSchema = z.object({ streams: z.array(z.object({
     codec_type: z.string(), codec_name: z.string().optional(), width: z.number().optional(), height: z.number().optional(), avg_frame_rate: z.string().optional(),
 })) });
 type ReferenceCandidate = { filePath: string; size: number; ino?: string; dev?: string; identity?: Promise<FileIdentity> };
-export type ReferenceSearch = { paths: Map<string, Promise<ReferenceCandidate[]>>; canRefreshContent?: boolean };
+export type ReferenceSearch = { paths: Map<string, Promise<ReferenceCandidate[]>> };
 
 /** 記録された身元から参照の現在地を探し、元ファイルの差し替えを検出する。
  * @param root 作品のルート
@@ -44,11 +44,9 @@ export async function locateReference(root: string, reference: Composition['refe
     const match = async (candidate: ReferenceCandidate) => {
         const { filePath } = candidate;
         try {
-            const canRefreshContent = search.canRefreshContent && (candidate.ino === undefined ||
-                (candidate.ino === reference.identity.ino && candidate.dev === reference.identity.dev));
-            if (!canRefreshContent && candidate.size !== reference.identity.size) return;
+            if (candidate.size !== reference.identity.size) return;
             const identity = await (candidate.identity ??= identify(filePath));
-            if (identity.fingerprint === reference.identity.fingerprint || (search.canRefreshContent && sameFile(identity, reference.identity))) {
+            if (identity.fingerprint === reference.identity.fingerprint) {
                 const located = { reference: { ...reference, identity, path: path.relative(root, filePath).split(path.sep).join('/') }, filePath };
                 if (sameFile(identity, reference.identity)) return located;
                 copies.push(located);
@@ -83,8 +81,7 @@ export async function locateReference(root: string, reference: Composition['refe
         if (located) return located;
     }
     // match() がサイズで弾く候補は先に外し、残りだけを並べ替える (作品ルート全体の候補を参照ごとに並べ替えると遅いため)
-    const isMatchable = (candidate: ReferenceCandidate) => candidate.size === reference.identity.size || (search.canRefreshContent === true &&
-        (candidate.ino === undefined || (candidate.ino === reference.identity.ino && candidate.dev === reference.identity.dev)));
+    const isMatchable = (candidate: ReferenceCandidate) => candidate.size === reference.identity.size;
     const remaining = candidates.filter((candidate) => candidate.filePath !== originalPath && candidate !== exact && isMatchable(candidate));
     // 元の作品と共有素材を先に探し、無関係な作品のファイルを読む回数を抑える
     const owner = reference.path.split('/')[0];
@@ -152,7 +149,6 @@ export async function referenceDuration(filePath: string, cacheDirectory: string
  */
 export async function mutedVideoCopy(filePath: string, identity: FileIdentity, cacheDirectory: string, signal?: AbortSignal): Promise<string> {
     const source = path.parse(filePath);
-    // Runway のアセット名にも使われるので、元の名前が読める形で置く
     const directory = path.join(cacheDirectory, identity.fingerprint);
     const destination = path.join(directory, `${source.name}_noaudio${source.ext}`);
     await serialize(directory, async () => {

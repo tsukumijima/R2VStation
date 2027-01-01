@@ -3,7 +3,7 @@ import type { ModelCapabilities, PriceBreakdown, PricingInput, ReferenceLimits }
 /** 動画のモデルで共通の縦横比 */
 export const videoRatios = ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'];
 
-/** Seedance 2.0 互換の参照の上限 (ModelArk と Runway で共通) */
+/** Seedance 2.0 互換の参照の上限 */
 export const seedanceReferenceLimits: ReferenceLimits = { image: 9, video: 3, audio: 3, total: 15, videoTotalSec: 15, audioTotalSec: 15 };
 
 /** 参照を受け付けないモデルの上限 */
@@ -37,24 +37,22 @@ const imageRatios = ['21:9', '16:9', '3:2', '4:3', '5:4', '1:1', '4:5', '3:4', '
 /**
  * 画像のモデルの能力を、提供元の制約と合わせて作る
  * @param model 画像のモデル
- * @param host 提供元 (公式 API か Runway か)
  * @returns 能力
  */
-export function imageCapabilities(model: ImageModelID, host: 'api' | 'runway'): ModelCapabilities {
+export function imageCapabilities(model: ImageModelID): ModelCapabilities {
     const family = imageModelSpecs[model].family;
     const isGPT = family === 'gpt';
     const isLite = family === 'gemini-lite';
-    const isRunway = host === 'runway';
-    const limit = isGPT ? 16 : isRunway ? 14 : isLite ? 18 : 15;
+    const limit = isGPT ? 16 : isLite ? 18 : 15;
     return {
         kind: 'image',
         resolutions: isLite ? ['1K'] : ['1K', '2K', '4K'],
-        ratios: !isGPT && !isLite ? [...(isRunway ? ['Auto', '9:21'] : []), '8:1', '4:1', ...imageRatios, '1:4', '1:8'] : [...(!isGPT && isRunway ? ['Auto'] : []), ...imageRatios],
+        ratios: !isGPT && !isLite ? ['8:1', '4:1', ...imageRatios, '1:4', '1:8'] : [...imageRatios],
         durations: { min: 0, max: 0 },
-        imageCounts: isRunway ? [1, 4] : [1, 2, 4],
+        imageCounts: [1, 2, 4],
         qualities: isGPT ? ['low', 'medium', 'high', 'xhigh', 'max'] : [],
         supportsAudio: false, isAudioAlwaysOn: false, supportsDraft: false,
-        promptMaxChars: isRunway ? (isGPT ? 32000 : isLite ? 50000 : 55000) : null,
+        promptMaxChars: null,
         referenceLimits: { ...noReferences, image: limit, total: limit },
         requiresPrompt: false, isPromptOptional: false, requiresReference: false, allowsAudioOnlyReferences: false,
     };

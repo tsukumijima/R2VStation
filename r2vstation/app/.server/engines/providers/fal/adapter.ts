@@ -8,7 +8,7 @@ import { falModels } from '~/.server/engines/providers/fal/models';
 import { downloadVideo } from '~/.server/engines/providers/modelark/adapter';
 import { mapReferences, prepareReferenceImage, readDataUri, referenceContentType } from '~/.server/engines/references';
 
-import type { EngineAdapter, GenerationProject, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
+import type { EngineAdapter, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
 import type { ProviderContext } from '~/.server/engines/providers/types';
 import type { ReferenceDelivery } from '~/.server/engines/references';
 import type { Composition, Take } from '~/.server/schema';
@@ -59,11 +59,10 @@ export class FalAdapter implements EngineAdapter {
      * @param references data URI にした参照
      * @param draftTaskID 下書きのタスク ID (fal は未対応)
      * @param signal 終了通知
-     * @param _project Runway 用の作品情報
      * @param startSubmission 課金リクエストの直前に正本へ記録する処理
      * @returns 再起動後も状態確認に使えるタスクのパス
      */
-    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, _project?: GenerationProject, startSubmission?: StartSubmission): Promise<{ engineJobId: string }> {
+    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, startSubmission?: StartSubmission): Promise<{ engineJobId: string }> {
         const engine = take.engine;
         if (!engine || engine.engineId !== this.id) throw new Error('fal のエンジン設定がありません。');
         const model = falModels.find((item) => item.id === engine.model);

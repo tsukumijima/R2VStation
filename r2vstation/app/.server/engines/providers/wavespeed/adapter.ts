@@ -9,7 +9,7 @@ import { downloadVideo } from '~/.server/engines/providers/modelark/adapter';
 import { waveSpeedModels } from '~/.server/engines/providers/wavespeed/models';
 import { mapReferences, mp4TranscodeArgs, prepareReferenceImage, referenceCacheDirectory, referenceContentType, transcodeReference, wavTranscodeArgs } from '~/.server/engines/references';
 
-import type { EngineAdapter, GenerationProject, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
+import type { EngineAdapter, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
 import type { ProviderContext } from '~/.server/engines/providers/types';
 import type { ReferenceDelivery } from '~/.server/engines/references';
 import type { Composition, Take } from '~/.server/schema';
@@ -95,11 +95,10 @@ export class WaveSpeedAdapter implements EngineAdapter {
      * @param references アップロード済みの公開 URL の参照
      * @param draftTaskID 下書きのタスク ID (MAGI-2 は未対応)
      * @param signal 終了通知
-     * @param _project Runway 用の作品情報
      * @param startSubmission 課金リクエストの直前に正本へ記録する処理
      * @returns 再起動後も状態確認に使える予測 ID
      */
-    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, _project?: GenerationProject, startSubmission?: StartSubmission): Promise<{ engineJobId: string }> {
+    async submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, startSubmission?: StartSubmission): Promise<{ engineJobId: string }> {
         this.assertApiKey();
         const engine = take.engine;
         if (!engine || engine.engineId !== this.id) throw new Error('WaveSpeedAI のエンジン設定がありません。');

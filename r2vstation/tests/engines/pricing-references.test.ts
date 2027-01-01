@@ -139,22 +139,6 @@ describe('操作層とアダプタを通した見積もりと参照の変換', (
         expect(finalQuote.cost.tokens).toBe(437400);
     });
 
-    it('Runway の Seedance 2.0 は5秒から見積もり、4秒を待ち行列へ入れない', async () => {
-        for (const engineId of ['runway-unlimited', 'runway-credits']) {
-            const composition: Composition = { engine: { ...engine, engineId, model: 'seedance-2.0', duration: 4 }, references: [], prompt: samplePrompt };
-            await expect(operations.estimateGeneration(project.id, session.id, composition)).rejects.toThrow();
-            const estimate = await operations.estimateGeneration(project.id, session.id, { ...composition, engine: { ...composition.engine, duration: 5 } });
-            expect(estimate.composition.engine.duration).toBe(5);
-        }
-    });
-
-    it('Runway の H3 で選べない音声生成を送ったときは承認前に知らせる', async () => {
-        const composition: Composition = { engine: { ...engine, engineId: 'runway-credits', model: 'h3', resolution: '768p' }, references: [], prompt: samplePrompt };
-        await expect(operations.estimateGeneration(project.id, session.id, composition)).rejects.toThrow();
-        const estimate = await operations.estimateGeneration(project.id, session.id, { ...composition, engine: { ...composition.engine, generateAudio: false } });
-        expect(estimate.composition.engine.generateAudio).toBe(false);
-    });
-
     const images: [string, number, number, number][] = [
         ['opaque-large', 2904, 1452, 1],
         ['transparent-large', 2904, 1452, 0.5],

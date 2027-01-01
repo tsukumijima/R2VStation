@@ -151,7 +151,7 @@ export class FileSync {
                 for (const copy of group.slice(1)) {
                     copy.data.id = crypto.randomUUID();
                     copy.data.identityRepair = { previousID: id, repairedAt: new Date().toISOString(), reason: 'セッションの複製を検出したため、新しい ID を付けました。' };
-                    // 複製先は最初の投入時に専用の Runway セッションを作る
+                    // 複製先には旧セッションの外部 URL と受付記録を引き継がない
                     delete copy.data.runway;
                     // 自律生成の枠は人が設定したセッションだけのものなので、複製で枠が増えないよう複製先からは外す
                     delete copy.data.autoPolicy;

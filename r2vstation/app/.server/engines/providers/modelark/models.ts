@@ -13,6 +13,7 @@ export interface ModelArkModel extends ModelDefinition {
 const dimensions: Record<string, Record<string, [number, number]>> = {
     '480p': { '16:9': [854, 480], '4:3': [752, 560], '1:1': [640, 640], '3:4': [560, 752], '9:16': [480, 854], '21:9': [992, 432] },
     '720p': { '16:9': [1280, 720], '4:3': [1112, 834], '1:1': [960, 960], '3:4': [834, 1112], '9:16': [720, 1280], '21:9': [1470, 630] },
+    '4K': { '16:9': [3840, 2160], '4:3': [3326, 2494], '1:1': [2880, 2880], '3:4': [2494, 3326], '9:16': [2160, 3840], '21:9': [4398, 1886] },
     '1080p': { '16:9': [1920, 1080], '4:3': [1664, 1248], '1:1': [1440, 1440], '3:4': [1248, 1664], '9:16': [1080, 1920], '21:9': [2206, 946] },
 };
 
@@ -24,11 +25,14 @@ const dimensions: Record<string, Record<string, [number, number]>> = {
 function seedance(options: {
     id: string; label: string; fileLabel: string; apiModel: string; resolutions: string[]; supportsDraft: boolean;
     /** 100万トークンあたりの USD 単価を返す */
-    tokenPrice: (is1080: boolean, hasVideo: boolean) => number;
+    tokenPrice: (resolution: string, hasVideo: boolean) => number;
     /** 480p の縦長・横長で公式の出力寸法が違うモデルの寸法 */
     dimensions480?: Partial<Record<string, [number, number]>>;
     /** 画像と動画を添えず、音声だけを参照に使えるか */
     allowsAudioOnlyReferences?: boolean;
+    referenceLimits?: typeof seedanceReferenceLimits;
+    maxDuration?: number;
+    discountNote?: string;
 }): ModelArkModel {
     /**
      * 100万トークンあたりの単価を返す
@@ -36,13 +40,13 @@ function seedance(options: {
      * @param hasVideo 元の入力に参照動画があるか
      * @returns USD 単価
      */
-    const unitPrice = (engine: EngineSettings, hasVideo: boolean): number => options.tokenPrice(!engine.draft && engine.resolution === '1080p', hasVideo);
+    const unitPrice = (engine: EngineSettings, hasVideo: boolean): number => options.tokenPrice(engine.draft ? '480p' : engine.resolution, hasVideo);
     return {
         id: options.id, label: options.label, fileLabel: options.fileLabel, apiModel: options.apiModel,
         // ModelArk の固定の文字数上限は未確認のため、null で表す
         capabilities: videoCapabilities({
-            resolutions: options.resolutions, durations: { min: 4, max: 15 }, supportsDraft: options.supportsDraft,
-            referenceLimits: seedanceReferenceLimits, allowsAudioOnlyReferences: options.allowsAudioOnlyReferences ?? false,
+            resolutions: options.resolutions, durations: { min: 4, max: options.maxDuration ?? 15 }, supportsDraft: options.supportsDraft,
+            referenceLimits: options.referenceLimits ?? seedanceReferenceLimits, allowsAudioOnlyReferences: options.allowsAudioOnlyReferences ?? false,
         }),
         ...(options.supportsDraft ? { draftRetentionDays: 7 } : {}),
         /**
@@ -51,7 +55,7 @@ function seedance(options: {
          * @returns 価格の内訳
          */
         price({ engine, referenceVideoSeconds }: PricingInput): PriceBreakdown {
-            const notes: string[] = [];
+            const notes = options.discountNote ? [options.discountNote] : [];
             const resolution = engine.draft ? '480p' : engine.resolution;
             const [width, height] = (resolution === '480p' ? options.dimensions480?.[engine.ratio] : undefined) ?? dimensions[resolution][engine.ratio];
             // 参照動画がある場合は、出力尺の3分の2を切り上げた秒数を課金上の最低秒数として扱う
@@ -77,18 +81,31 @@ function seedance(options: {
 
 export const modelArkModels: ModelArkModel[] = [
     seedance({
+        id: 'seedance-2.6', label: 'Seedance 2.6', fileLabel: 'Seedance2.6', apiModel: 'dreamina-seedance-2-6-261215',
+        resolutions: ['720p', '1080p', '4K'], supportsDraft: false, maxDuration: 30, allowsAudioOnlyReferences: true,
+        referenceLimits: { image: 30, video: 10, audio: 10, total: 50, videoTotalSec: 30, audioTotalSec: 30 },
+        tokenPrice: (resolution, hasVideo) => ({ '720p': [11.7, 7], '1080p': [12.8, 7.7], '4K': [5.2, 3.2] })[resolution]![hasVideo ? 1 : 0],
+    }),
+    seedance({
+        id: 'seedance-2.6-flash', label: 'Seedance 2.6 Flash', fileLabel: 'Seedance2.6Flash', apiModel: 'dreamina-seedance-2-6-flash-261215',
+        resolutions: ['480p', '720p', '1080p'], supportsDraft: false, maxDuration: 30, allowsAudioOnlyReferences: true,
+        referenceLimits: { image: 10, video: 5, audio: 5, total: 20, videoTotalSec: 30, audioTotalSec: 30 },
+        tokenPrice: (resolution, hasVideo) => ({ '480p': [5.2, 3.2], '720p': [4.7, 2.8], '1080p': [4.2, 2.5] })[resolution]![hasVideo ? 1 : 0],
+        discountNote: '定価での見積もりです。期間限定割引の対象期間中は 20% 引きで請求されます。',
+    }),
+    seedance({
         id: 'seedance-2.5', label: 'Seedance 2.5', fileLabel: 'Seedance2.5', apiModel: 'dreamina-seedance-2-5-260628', resolutions: ['480p', '720p', '1080p'], supportsDraft: true,
         allowsAudioOnlyReferences: true,
-        tokenPrice: (is1080, hasVideo) => hasVideo ? (is1080 ? 7 : 6.4) : (is1080 ? 11.7 : 10.7),
+        tokenPrice: (resolution, hasVideo) => hasVideo ? (resolution === '1080p' ? 7 : 6.4) : (resolution === '1080p' ? 11.7 : 10.7),
     }),
     seedance({
         id: 'seedance-2.5-flash', label: 'Seedance 2.5 Flash', fileLabel: 'Seedance2.5Flash', apiModel: 'dreamina-seedance-2-5-flash-261115', resolutions: ['480p', '720p'], supportsDraft: false,
         allowsAudioOnlyReferences: true,
-        tokenPrice: (_is1080, hasVideo) => hasVideo ? 4.3 : 7,
+        tokenPrice: (_resolution, hasVideo) => hasVideo ? 4.3 : 7,
     }),
     seedance({
         id: 'seedance-2.0', label: 'Seedance 2.0', fileLabel: 'Seedance2.0', apiModel: 'dreamina-seedance-2-0-260128', resolutions: ['480p', '720p', '1080p'], supportsDraft: false,
-        tokenPrice: (is1080, hasVideo) => hasVideo ? (is1080 ? 4.7 : 4.3) : (is1080 ? 7.7 : 7),
+        tokenPrice: (resolution, hasVideo) => hasVideo ? (resolution === '1080p' ? 4.7 : 4.3) : (resolution === '1080p' ? 7.7 : 7),
         // 480p の縦長・横長だけは、2.0 と 2.5 で公式の出力寸法が違う
         dimensions480: { '16:9': [864, 496], '9:16': [496, 864] },
     }),

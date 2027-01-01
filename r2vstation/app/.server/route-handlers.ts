@@ -131,6 +131,7 @@ export async function sessionLoader({ context, params }: LoaderFunctionArgs) {
         operations.listCharacterNames(),
         operations.monthlyUsage(),
     ]);
+    const capabilities = operations.generationCapabilities(session.kind);
     const take = params.takeId ? session.takes.find((entry) => entry.id === params.takeId) : undefined;
     if (params.takeId && !take) throw new Error('テイクが見つかりません。');
     const durationTakes = session.takes.filter((entry) =>
@@ -162,7 +163,7 @@ export async function sessionLoader({ context, params }: LoaderFunctionArgs) {
         session,
         take,
         generation: {
-            capabilities: operations.generationCapabilities(session.kind),
+            capabilities,
             estimate,
             estimateError,
             monthlyUsage,
