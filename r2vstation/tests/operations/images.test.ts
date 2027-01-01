@@ -145,6 +145,28 @@ describe('画像のセッション', () => {
         }
     });
 
+    it('Nano Banana 3 は参照14枚まで受け付け、8K の透過 PNG をそのまま保存する', async () => {
+        const reference = await operations.uploadReference({ projectID: project.id, kind: 'Other' }, 'Source.png', image);
+        const composition: Composition = {
+            ...session.draft,
+            engine: { ...session.draft.engine, engineId: 'google', model: 'gemini-nano-banana-3', resolution: '8K', ratio: '1:1', imageCount: 1 },
+            references: Array.from({ length: 14 }, () => ({ ...reference, refId: randomUUID() })),
+            prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: 'A transparent background' }]] }] },
+        };
+        const quote = await operations.estimateGeneration(project.id, session.id, composition);
+        await expect(operations.estimateGeneration(project.id, session.id, {
+            ...composition, references: [...composition.references, { ...reference, refId: randomUUID() }],
+        })).rejects.toThrow(/画像14枚/);
+        const take = await operations.generate(project.id, session.id, { composition, approvedEstimateJpy: quote.cost.estimatedJpy });
+        await dispatchOnce(runner);
+        expect(google.requests.at(-1)?.response_format).toEqual({ type: 'image', image_size: '8K', aspect_ratio: '1:1' });
+        const saved = (await operations.readSession(project.id, session.id)).session.takes.find((item) => item.id === take.id)!;
+        expect(saved.file?.name, JSON.stringify(saved.job)).toMatch(/_NanoBanana3\.png$/);
+        const output = sharp(path.join(config.projectsRoot, session.path, saved.file!.name));
+        expect(await output.metadata()).toMatchObject({ width: 8192, height: 8192, hasAlpha: true });
+        expect((await output.extract({ left: 0, top: 0, width: 1, height: 1 }).raw().toBuffer())[3]).toBe(128);
+    });
+
     it.each([['gpt-image-2.6-flare', 'xhigh'], ['gpt-image-2.6-sunburst', 'max']] as const)('%s の品質 %s と参照を下書きから生成リクエストまで引き継ぐ', async (model, quality) => {
         const generationProject = await operations.createProject(`Quality ${quality}`);
         const generationSession = await operations.createSession(generationProject.id, 'Quality and reference', undefined, 'image');
@@ -219,7 +241,9 @@ describe('画像のセッション', () => {
 
     it('生成した画像を動画の参照の候補に出す', async () => {
         const candidates = await operations.searchReferences('', project.id);
-        expect(candidates.filter((item) => item.path.includes('/Generated/Images/'))).toHaveLength(28);
+        const current = (await operations.readSession(project.id, session.id)).session;
+        const generated = current.takes.filter((take) => take.status === 'completed').map((take) => `${current.path}/${take.file!.name}`);
+        expect(candidates.filter((item) => item.path.includes('/Generated/Images/')).map((item) => item.path).sort()).toEqual(generated.sort());
     });
 
     it('受け取り済みの API の応答から結果を復元し、再送しない', async () => {

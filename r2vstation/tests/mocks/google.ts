@@ -9,7 +9,7 @@ type InteractionInput = { type: string; text?: string; mime_type?: string; data?
 type InteractionsRequest = {
     model: string;
     input: InteractionInput[];
-    response_format?: { type?: string; mime_type?: string; aspect_ratio: string; image_size: '1K' | '2K' | '4K' };
+    response_format?: { type?: string; mime_type?: string; aspect_ratio: string; image_size: '1K' | '2K' | '4K' | '8K' };
 };
 
 export type GoogleMock = MockServer & {
@@ -24,7 +24,7 @@ const sizes: Record<string, [number, number]> = {
 };
 
 /** Gemini の Interactions API (画像生成) を再現するモックを起動する。
- * 公式の入力の制約を確認し、指定の縦横比と解像度の JPEG と使用量を返す。プロンプトに [mock-reject] を含めると 400 を返す。
+ * 公式の入力の制約を確認し、透過 PNG または JPEG と使用量を返す。プロンプトに [mock-reject] を含めると 400 を返す。
  * @returns 起動したモック
  */
 export async function startGoogleMock(): Promise<GoogleMock> {
@@ -37,8 +37,9 @@ export async function startGoogleMock(): Promise<GoogleMock> {
             const body = JSON.parse((await readBody(request)).toString()) as InteractionsRequest;
             const format = body.response_format;
             const isLite = body.model === 'gemini-3.1-flash-lite-image';
-            if (!['gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image'].includes(body.model) || format?.type !== 'image' || format.mime_type !== 'image/jpeg' ||
-                !ratios.includes(format.aspect_ratio) || !(isLite ? ['1K'] : ['1K', '2K', '4K']).includes(format.image_size) ||
+            const isNanoBanana3 = body.model === 'gemini-nano-banana-3';
+            if ((!isNanoBanana3 && !isLite && body.model !== 'gemini-nano-banana-2.1') || format?.type !== 'image' || format.mime_type !== (isNanoBanana3 ? undefined : 'image/jpeg') ||
+                !ratios.includes(format.aspect_ratio) || !(isLite ? ['1K'] : isNanoBanana3 ? ['1K', '2K', '4K', '8K'] : ['1K', '2K', '4K']).includes(format.image_size) ||
                 !Array.isArray(body.input) || body.input[0]?.type !== 'text' || Object.keys(body).some((key) => !['model', 'input', 'response_format', 'background', 'store'].includes(key))) {
                 throw new Error('Invalid Interactions request');
             }
@@ -49,12 +50,15 @@ export async function startGoogleMock(): Promise<GoogleMock> {
             }
             requests.push(body);
             if (body.input[0].text?.includes('[mock-reject]')) return sendJson(response, 400, { error: 'Mock request rejected' });
-            const scale = { '1K': 1, '2K': 2, '4K': 4 }[format.image_size];
+            const scale = { '1K': 1, '2K': 2, '4K': 4, '8K': 8 }[format.image_size];
             const [width, height] = sizes[format.aspect_ratio].map((value) => value * scale);
-            const image = await sharp({ create: { width, height, channels: 3, background: '#357087' } }).jpeg().toBuffer();
-            const outputTokens = { '1K': 1120, '2K': 1680, '4K': 3780 }[format.image_size];
+            const isTransparent = isNanoBanana3 && body.input[0].text?.includes('transparent');
+            const image = isTransparent
+                ? await sharp({ create: { width, height, channels: 4, background: '#35708780' } }).png().toBuffer()
+                : await sharp({ create: { width, height, channels: 3, background: '#357087' } }).jpeg().toBuffer();
+            const outputTokens = { '1K': 1120, '2K': 1680, '4K': 3780, '8K': 11340 }[format.image_size];
             sendJson(response, 200, {
-                id: randomUUID(), status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/jpeg', data: image.toString('base64') }] }],
+                id: randomUUID(), status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: isTransparent ? 'image/png' : 'image/jpeg', data: image.toString('base64') }] }],
                 usage: { total_input_tokens: 100 + references.length * 200, total_output_tokens: outputTokens, total_thought_tokens: 20, output_tokens_by_modality: [{ modality: 'image', tokens: outputTokens }] },
             });
         } catch (error) {

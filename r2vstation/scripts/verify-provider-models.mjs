@@ -66,7 +66,7 @@ function assertUsd(actual, expected, label) {
 // すべての提供元とモデルが同じインターフェイスを実装し、能力表は登録内容だけから作られる
 const providerIDs = providers.map((provider) => provider.id);
 assert.equal(new Set(providerIDs).size, providerIDs.length);
-assert.deepEqual(providerIDs.sort(), ['fal', 'google', 'higgsfield', 'kling', 'modelark', 'openai', 'wavespeed']);
+assert.deepEqual(providerIDs.sort(), ['alibaba', 'fal', 'google', 'higgsfield', 'modelark', 'openai', 'wavespeed']);
 const capabilityKeys = ['kind', 'resolutions', 'ratios', 'durations', 'imageCounts', 'qualities', 'supportsAudio', 'isAudioAlwaysOn', 'supportsDraft', 'promptMaxChars', 'referenceLimits', 'requiresPrompt', 'isPromptOptional', 'requiresReference', 'allowsAudioOnlyReferences'];
 let modelCount = 0;
 for (const provider of providers) {
@@ -98,12 +98,16 @@ for (const model of retired) {
     assert.throws(() => resolveModel(legacy), /提供を終えました/);
 }
 // 画面の選択肢・設定画面・自律生成ポリシーと同じ提供元の順に並ぶ
-assert.deepEqual(providers.map((provider) => provider.id), ['modelark', 'kling', 'fal', 'wavespeed', 'higgsfield', 'openai', 'google']);
+assert.deepEqual(providers.map((provider) => provider.id), ['modelark', 'alibaba', 'fal', 'wavespeed', 'higgsfield', 'openai', 'google']);
 assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'fal').map((item) => [item.model, item.modelLabel]), [
     ['minimax/h3/reference-to-video', 'H3'], ['minimax/h3-max/reference-to-video', 'H3 Max'], ['minimax/h3-max-turbo/reference-to-video', 'H3 Max Turbo'],
+    ['kling/v4.5-preview/reference-to-video', 'Kling 4.5 Preview'],
 ]);
-assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'higgsfield').map((item) => item.model), ['sand/magi-2/reference-to-video']);
-assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'wavespeed').map((item) => [item.model, item.modelLabel]), [['sand-ai/magi-2/reference-to-video', 'MAGI-2']]);
+assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'higgsfield').map((item) => item.model), ['sand/magi-2.5/reference-to-video', 'sand/magi-2/reference-to-video']);
+assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'wavespeed').map((item) => [item.model, item.modelLabel]), [
+    ['sand-ai/magi-2.5/reference-to-video', 'MAGI-2.5'], ['sand-ai/magi-2/reference-to-video', 'MAGI-2'],
+    ['kwaivgi/kling-v4.5-preview/reference-to-video', 'Kling 4.5 Preview'],
+]);
 record('retired-models', { retired: retired.length, absentFromCapabilities: true, legacyTakesParse: true, newEstimatesRejected: true });
 
 // 公式仕様の能力 (fal Turbo の OpenAPI と WaveSpeedAI の MAGI-2)
@@ -122,9 +126,9 @@ assert.equal(magi.requiresPrompt, true); assert.equal(magi.isPromptOptional, fal
 assert.deepEqual(magi.referenceLimits, { image: 10, video: 5, audio: 5, total: 20, videoTotalSec: 30, audioTotalSec: 30 });
 const higgsfield = capabilities({ engineId: 'higgsfield', model: 'sand/magi-2/reference-to-video' });
 assert.equal(higgsfield.requiresPrompt, false); assert.equal(higgsfield.isPromptOptional, true); assert.equal(higgsfield.requiresReference, true);
-// 空のプロンプトをサーバーで止めるのは API が必須とする Kling・fal・WaveSpeedAI だけで、Seedance と画像は画面で止める
-assert.deepEqual([...new Set(engineCapabilities.filter((item) => item.requiresPrompt).map((item) => item.engineId))], ['kling', 'fal', 'wavespeed']);
-assert.deepEqual(engineCapabilities.filter((item) => item.isPromptOptional).map((item) => item.model), ['sand/magi-2/reference-to-video']);
+// 空のプロンプトをサーバーで止めるのは API が必須とする Alibaba Cloud・fal・WaveSpeedAI だけで、Seedance と画像は画面で止める
+assert.deepEqual([...new Set(engineCapabilities.filter((item) => item.requiresPrompt).map((item) => item.engineId))], ['alibaba', 'fal', 'wavespeed']);
+assert.deepEqual(engineCapabilities.filter((item) => item.isPromptOptional).map((item) => item.model), ['sand/magi-2.5/reference-to-video', 'sand/magi-2/reference-to-video']);
 record('declared-capabilities', { falTurbo: true, waveSpeedMagi2: true, higgsfieldMagi2: true });
 
 // ***** 2. 価格計算 *****
@@ -138,8 +142,8 @@ const prices = [
     // fal H3 Max R2V: 1080p は $0.16/秒、参照トークンは4,096まで無料で超過分は $0.02/1,000
     ['fal H3 Max R2V', { ...video, engineId: 'fal', model: 'minimax/h3-max/reference-to-video', resolution: '1080p', duration: 5 }, { referenceTokens: 10000 }, 0.8 + (10000 - 4096) * 0.02 / 1000],
     ['fal H3 Max R2V free tokens', { ...video, engineId: 'fal', model: 'minimax/h3-max/reference-to-video', resolution: '480p', duration: 4 }, { referenceTokens: 4096 }, 4 * 0.05],
-    // fal H3 Max Turbo R2V: 出力単価は H3 Max と同じで、超過分の参照トークンは $0.016/1,000
-    ['fal H3 Max Turbo R2V', { ...video, engineId: 'fal', model: 'minimax/h3-max-turbo/reference-to-video', resolution: '1080p', duration: 5 }, { referenceTokens: 10000 }, 0.8 + (10000 - 4096) * 0.016 / 1000],
+    // fal H3 Max Turbo R2V: 出力単価は H3 Max と同じで、超過分の参照トークンは $0.02/1,000
+    ['fal H3 Max Turbo R2V', { ...video, engineId: 'fal', model: 'minimax/h3-max-turbo/reference-to-video', resolution: '1080p', duration: 5 }, { referenceTokens: 10000 }, 0.8 + (10000 - 4096) * 0.02 / 1000],
     ['fal H3 Max Turbo R2V 768p', { ...video, engineId: 'fal', model: 'minimax/h3-max-turbo/reference-to-video', resolution: '768p', duration: 5 }, {}, 0.4],
     ['fal H3 Max Turbo R2V 480p', { ...video, engineId: 'fal', model: 'minimax/h3-max-turbo/reference-to-video', resolution: '480p', duration: 10 }, {}, 0.5],
     // MAGI-2 は提供元によらず 1080p 固定で音声と参照込み $0.08/秒
@@ -150,8 +154,8 @@ const prices = [
     ['ModelArk Seedance 2.5 720p', { ...video, engineId: 'modelark', model: 'seedance-2.5', resolution: '720p', duration: 5 }, {}, Math.ceil(5 * 1280 * 720 * 24 / 1024) / 1e6 * 10.7],
     ['ModelArk Seedance 2.0 480p', { ...video, engineId: 'modelark', model: 'seedance-2.0', resolution: '480p', duration: 5 }, {}, Math.ceil(5 * 864 * 496 * 24 / 1024) / 1e6 * 7],
     ['ModelArk Seedance 2.5 Flash with video', { ...video, engineId: 'modelark', model: 'seedance-2.5-flash', resolution: '720p', duration: 6 }, { referenceVideoSeconds: 2 }, Math.ceil((6 + 4) * 1280 * 720 * 24 / 1024) / 1e6 * 4.3],
-    // OpenAI: 1024×1024 の Medium は $0.053、本文は3文字1トークンで $5/1M
-    ['OpenAI GPT Image 2.6 Flare', { engineId: 'openai', model: 'gpt-image-2.6-flare', resolution: '1K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 1, quality: 'medium' }, { promptCharacters: 300 }, 0.053 + 100 * 5 / 1e6],
+    // OpenAI: 1024×1024 の Medium は出力1,449トークンで $30/1M、本文は3文字1トークンで $5/1M
+    ['OpenAI GPT Image 2.6 Flare', { engineId: 'openai', model: 'gpt-image-2.6-flare', resolution: '1K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 1, quality: 'medium' }, { promptCharacters: 300 }, (1449 * 30 + 100 * 5) / 1e6],
     // Google: 1K は $0.0336、入力 $1.5/1M (参照画像1枚1,120トークン)、思考1,000トークン $7.5/1M
     ['Google Nano Banana 2.1', { engineId: 'google', model: 'gemini-nano-banana-2.1', resolution: '1K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 2 }, { promptCharacters: 300, imageCount: 1 }, (0.0336 + (100 + 1120) * 1.5 / 1e6 + 1000 * 7.5 / 1e6) * 2],
     ['Google Nano Banana 2 Lite', { engineId: 'google', model: 'gemini-3.1-flash-lite-image', resolution: '1K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 1 }, { promptCharacters: 300 }, 0.0336 + 100 * 0.25 / 1e6],
@@ -162,7 +166,7 @@ for (const [label, engine, input, expected] of prices) {
     assert.equal(cost.estimatedJpy, Math.ceil(Math.round(expected * 1e8) / 1e8 * fx.rate), label);
     results.push({ check: 'price', label, expectedUsd: expected, actualUsd: cost.usd, estimatedJpy: cost.estimatedJpy });
 }
-assert.match(quote(prices[4][1], prices[4][2]).note, /\$0\.016/);
+assert.match(quote(prices[4][1], prices[4][2]).note, /\$0\.02 /);
 assert.match(quote(prices[2][1], prices[2][2]).note, /\$0\.02 /);
 assert.match(quote(prices[7][1]).note, /\$0\.08\/秒/);
 console.log(JSON.stringify({ check: 'prices', count: prices.length }));
@@ -185,7 +189,7 @@ const { referenceTokens } = await turboModel.inspectReferences(probes, turboEngi
 assert.equal(referenceTokens, 1824 + 1024 + 12480 + 3 * 80);
 await assert.rejects(turboModel.inspectReferences([{ kind: 'image', filePath: extreme }], turboEngine), /縦横比 2:5〜5:2/);
 const turboCost = quote(turboEngine, { referenceTokens, referenceVideoSeconds: 5 });
-assertUsd(turboCost.usd, 5 * 0.05 + (referenceTokens - 4096) * 0.016 / 1000, 'turbo reference tokens');
+assertUsd(turboCost.usd, 5 * 0.05 + (referenceTokens - 4096) * 0.02 / 1000, 'turbo reference tokens');
 assert.match(turboCost.note, /16:9 の例から補間/);
 record('fal-reference-inspection', { model: turboModel.id, referenceTokens, usd: turboCost.usd, extremeAspectRejected: true });
 
@@ -209,7 +213,7 @@ await writeFile(path.join(dataDirectory, 'cache/usd-jpy.json'), JSON.stringify({
 const sampleVideo = path.join(directory, 'sample-output.mp4');
 await execute('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=24', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', '-t', '2', '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-y', sampleVideo], { windowsHide: true });
 const mockState = { uploads: [], submissions: [], predictions: new Map(), polls: new Map(), downloads: 0, authorizations: [] };
-const validKeys = ['prompt', 'aspect_ratio', 'duration', 'generate_audio', 'images', 'videos', 'audios'];
+const validKeys = ['prompt', 'aspect_ratio', 'duration', 'generate_audio', 'reference_images', 'reference_videos', 'reference_audios'];
 // WaveSpeedAI の公式の応答の形 ({ code, message, data }) で返す
 const mock = createServer(async (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
@@ -248,7 +252,7 @@ const mock = createServer(async (request, response) => {
         // 公式スキーマに合わない入力は 400 で拒否する
         if (Object.keys(input).some((key) => !validKeys.includes(key)) || typeof input.prompt !== 'string' || input.prompt.length > 15000 || !['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'].includes(input.aspect_ratio) ||
             !Number.isInteger(input.duration) || input.duration < 4 || input.duration > 30 || typeof input.generate_audio !== 'boolean' ||
-            (input.images?.length ?? 0) > 10 || (input.videos?.length ?? 0) > 5 || (input.audios?.length ?? 0) > 5 || input.prompt.includes('[mock-submit-400]')) {
+            (input.reference_images?.length ?? 0) > 10 || (input.reference_videos?.length ?? 0) > 5 || (input.reference_audios?.length ?? 0) > 5 || input.prompt.includes('[mock-submit-400]')) {
             reply(400, { code: 400, message: 'Invalid input' }); return;
         }
         const id = randomUUID();
@@ -315,8 +319,8 @@ try {
     const prepared = await adapter.prepareReferences(references, { delivery: new ReferenceDelivery('unused'), signal });
     assert.deepEqual(prepared.map((item) => item.kind), ['image', 'image', 'video', 'video', 'audio', 'audio']);
     assert.ok(prepared.every((item) => item.url.startsWith(`${mockState.base}/files/`)));
-    assert.deepEqual(mockState.uploads.map((upload) => path.extname(upload.filename)), ['.jpg', '.png', '.mp4', '.mp4', '.wav', '.wav']);
-    assert.deepEqual(mockState.uploads.map((upload) => upload.contentType), ['image/jpeg', 'image/png', 'video/mp4', 'video/mp4', 'audio/wav', 'audio/wav']);
+    assert.deepEqual(mockState.uploads.map((upload) => path.extname(upload.filename)), ['.png', '.png', '.mp4', '.mp4', '.wav', '.wav']);
+    assert.deepEqual(mockState.uploads.map((upload) => upload.contentType), ['image/png', 'image/png', 'video/mp4', 'video/mp4', 'audio/wav', 'audio/wav']);
     record('wavespeed-upload', { uploads: mockState.uploads.length, transcoded: ['mkv→mp4', 'ogg→wav'], tunnelUsed: false });
 
     // 100MB を超える参照はアップロードせずに止める
@@ -352,9 +356,9 @@ try {
         assert.equal(saved.status, 'completed', JSON.stringify(saved.job));
         assert.match(saved.file.name, /^Take01_MAGI2\.mp4$/);
         const submitted = mockState.submissions.at(-1);
-        assert.deepEqual(Object.keys(submitted).sort(), ['aspect_ratio', 'audios', 'duration', 'generate_audio', 'images', 'prompt', 'videos']);
+        assert.deepEqual(Object.keys(submitted).sort(), ['aspect_ratio', 'duration', 'generate_audio', 'prompt', 'reference_audios', 'reference_images', 'reference_videos']);
         assert.equal(submitted.aspect_ratio, '9:16'); assert.equal(submitted.duration, 6); assert.equal(submitted.generate_audio, true);
-        assert.deepEqual([submitted.images.length, submitted.videos.length, submitted.audios.length], [2, 2, 1]);
+        assert.deepEqual([submitted.reference_images.length, submitted.reference_videos.length, submitted.reference_audios.length], [2, 2, 1]);
         assert.equal(submitted.prompt, 'A quiet landscape at dusk');
         assert.ok(mockState.downloads >= 1);
         record('wavespeed-end-to-end', { take: saved.file.name, status: saved.status, submittedKeys: Object.keys(submitted).length, polls: [...mockState.polls.values()].at(-1) });
@@ -418,7 +422,7 @@ try {
     }
     await assert.rejects(fal.submit({ engine: { ...turboEngine }, sentPrompt: 'A'.repeat(falRequestMaxBytes) }, [], undefined, signal), /参照のファイルが大きすぎます/);
     const falPrepared = await fal.prepareReferences([references[0], references[2]], { delivery: new ReferenceDelivery('unused'), signal });
-    assert.ok(falPrepared[0].url.startsWith('data:image/jpeg;base64,')); assert.ok(falPrepared[1].url.startsWith('data:video/mp4;base64,'));
+    assert.ok(falPrepared[0].url.startsWith('data:image/png;base64,')); assert.ok(falPrepared[1].url.startsWith('data:video/mp4;base64,'));
     record('fal-request-size', { oversizedAudioRejected: true, oversizedVideoRejected: true, encodedTotalRejected: true, jsonTotalRejected: true, dataUriPrepared: true });
 } finally {
     global.fetch = originalFetch;

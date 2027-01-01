@@ -12,7 +12,7 @@ export function normalizeDraftSettings(settings: EngineSettings, target?: {
     model: Omit<ModelCapability, 'label' | 'isPromptOptional' | 'requiresReference'>;
 }): EngineSettings {
     // Kling では 480p と下書き指定のどちらからでも同じ設定を復元できる
-    const isKling = (target?.engineId ?? settings.engineId) === 'kling';
+    const isKling = (target?.model.model ?? settings.model) === 'kling/v4.5-preview/reference-to-video';
     const isDraft = settings.draft || (isKling && settings.resolution === '480p');
     if (!target) return isKling && isDraft ? { ...settings, draft: true, resolution: '480p' } : settings;
 

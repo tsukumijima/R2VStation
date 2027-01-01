@@ -31,7 +31,7 @@ export const waveSpeedUploadMaxBytes = 100 * 1024 * 1024;
 const videoExtensions = ['.mp4', '.mov', '.webm'];
 const audioExtensions = ['.mp3', '.wav', '.aac', '.flac', '.m4a', '.opus'];
 
-/** WaveSpeedAI の API を呼ぶ (MAGI-2 R2V)。接続先は設定の baseUrl で決まる。 */
+/** WaveSpeedAI の API を呼ぶ。接続先は設定の baseUrl で決まる。 */
 export class WaveSpeedAdapter implements EngineAdapter {
     readonly id = 'wavespeed';
 
@@ -93,7 +93,7 @@ export class WaveSpeedAdapter implements EngineAdapter {
     /** 承認済みの入力をモデルのエンドポイントへ投入する。
      * @param take 固定した入力
      * @param references アップロード済みの公開 URL の参照
-     * @param draftTaskID 下書きのタスク ID (MAGI-2 は未対応)
+     * @param draftTaskID 下書きのタスク ID (WaveSpeedAI は未対応)
      * @param signal 終了通知
      * @param startSubmission 課金リクエストの直前に正本へ記録する処理
      * @returns 再起動後も状態確認に使える予測 ID
@@ -104,7 +104,8 @@ export class WaveSpeedAdapter implements EngineAdapter {
         if (!engine || engine.engineId !== this.id) throw new Error('WaveSpeedAI のエンジン設定がありません。');
         const model = waveSpeedModels.find((item) => item.id === engine.model);
         if (!model) throw new Error('WaveSpeedAI ではこのモデルを使えません。');
-        if (engine.draft || draftTaskID) throw new Error('WaveSpeedAI (MAGI-2) は下書きの生成に対応していません。');
+        if (engine.draft || draftTaskID) throw new Error(`WaveSpeedAI (${model.label}) は下書きの生成に対応していません。`);
+        if (model.capabilities.requiresReference && !references.length) throw new Error('参照画像を選んでください。');
         const limits = model.capabilities.referenceLimits;
         const counts = { image: 0, video: 0, audio: 0 };
         for (const reference of references) counts[reference.kind]++;

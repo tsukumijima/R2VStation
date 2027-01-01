@@ -11,7 +11,7 @@ export interface GoogleImageModel extends ModelDefinition {
 
 // 解像度ごとの出力画像1枚の価格と、トークンの単価
 // https://ai.google.dev/gemini-api/docs/pricing
-const imagePrices: Record<string, number> = { '1K': 0.0336, '2K': 0.0504, '4K': 0.113 };
+const imagePrices: Record<string, number> = { '1K': 0.0336, '2K': 0.0504, '4K': 0.113, '8K': 0.3402 };
 
 /**
  * Gemini の画像モデルの定義を作る
@@ -40,7 +40,8 @@ function geminiImage(id: ImageModelID, rates: GoogleImageModel['rates'], estimat
 }
 
 export const googleModels: GoogleImageModel[] = [
-    // 2.1 は画像のほかに思考のトークンも $7.50/1M で課金されるので、実際の生成で見た約1,000トークンを足しておく
+    // 思考も $7.50/1M で課金されるため、2.1 で実測した約1,000トークンを両モデルに足す
+    geminiImage('gemini-nano-banana-3', { imageOutput: 30, input: 1.5, thinking: 7.5 }, 1000),
     geminiImage('gemini-nano-banana-2.1', { imageOutput: 30, input: 1.5, thinking: 7.5 }, 1000),
     geminiImage('gemini-3.1-flash-lite-image', { imageOutput: 30, input: 0.25, thinking: 1.5 }, 0),
 ];

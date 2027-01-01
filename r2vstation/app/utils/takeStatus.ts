@@ -24,5 +24,5 @@ export function isRetrievalFailure(take: { status: string; job?: { engineJobId?:
  * @returns 履歴から取得を再開できる場合は true
  */
 export function supportsManualReceipt(engineId?: string): boolean {
-    return ['modelark', 'fal', 'kling'].includes(engineId ?? '');
+    return ['modelark', 'alibaba', 'fal', 'wavespeed'].includes(engineId ?? '');
 }

@@ -8,7 +8,7 @@ export type StartSubmission = () => Promise<void>;
 export type PollResult = {
     status: 'queued' | 'running' | 'succeeded' | 'failed' | 'unknown';
     queuePosition?: number; progress?: number;
-    videoUrl?: string; draftVideoID?: string; tokens?: number; error?: string;
+    videoUrl?: string; draftVideoID?: string; draftExpiresAt?: number; tokens?: number; error?: string;
     imageUrls?: (string | null)[]; imageErrors?: (string | null)[]; failedImageIndexes?: number[];
     isChargeUncertain?: boolean; hasPendingImages?: boolean;
     actualUsd?: number; usage?: Record<string, unknown>; providerCompletedAt?: string;

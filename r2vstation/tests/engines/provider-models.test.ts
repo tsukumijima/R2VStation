@@ -14,6 +14,7 @@ import { capabilities, engineCapabilities, isImageEngine, type EngineSettings } 
 import { estimateCost, type ExchangeRate } from '~/.server/engines/pricing';
 import { FalAdapter, falRequestMaxBytes } from '~/.server/engines/providers/fal/adapter';
 import { falModels } from '~/.server/engines/providers/fal/models';
+import { higgsfieldModels } from '~/.server/engines/providers/higgsfield/models';
 import { providers, resolveModel } from '~/.server/engines/providers/index';
 import { WaveSpeedAdapter } from '~/.server/engines/providers/wavespeed/adapter';
 import { ReferenceDelivery } from '~/.server/engines/references';
@@ -50,7 +51,7 @@ describe('宣言的な定義', () => {
     it('提供元とモデルが共通のインターフェイスを持ち、能力表は登録内容だけから作られる', () => {
         const providerIDs = providers.map((provider) => provider.id);
         expect(new Set(providerIDs).size).toBe(providerIDs.length);
-        expect([...providerIDs].sort()).toEqual(['fal', 'google', 'higgsfield', 'kling', 'modelark', 'openai', 'wavespeed']);
+        expect([...providerIDs].sort()).toEqual(['alibaba', 'fal', 'google', 'higgsfield', 'modelark', 'openai', 'wavespeed']);
         const capabilityKeys = ['kind', 'resolutions', 'ratios', 'durations', 'imageCounts', 'qualities', 'supportsAudio', 'isAudioAlwaysOn', 'supportsDraft', 'promptMaxChars', 'referenceLimits', 'requiresPrompt', 'isPromptOptional', 'requiresReference', 'allowsAudioOnlyReferences'];
         let modelCount = 0;
         for (const provider of providers) {
@@ -89,12 +90,13 @@ describe('宣言的な定義', () => {
 
     it('提供元と fal・Higgsfield・WaveSpeedAI のモデルの並び', () => {
         // 画面の選択肢・設定画面・自律生成ポリシーと同じ提供元の順に並ぶ
-        expect(providers.map((provider) => provider.id)).toEqual(['modelark', 'kling', 'fal', 'wavespeed', 'higgsfield', 'openai', 'google']);
+        expect(providers.map((provider) => provider.id)).toEqual(['modelark', 'alibaba', 'fal', 'wavespeed', 'higgsfield', 'openai', 'google']);
         expect(engineCapabilities.filter((item) => item.engineId === 'fal').map((item) => [item.model, item.modelLabel])).toEqual([
             ['minimax/h3/reference-to-video', 'H3'], ['minimax/h3-max/reference-to-video', 'H3 Max'], ['minimax/h3-max-turbo/reference-to-video', 'H3 Max Turbo'],
+            ['kling/v4.5-preview/reference-to-video', 'Kling 4.5 Preview'],
         ]);
-        expect(engineCapabilities.filter((item) => item.engineId === 'higgsfield').map((item) => item.model)).toEqual(['sand/magi-2/reference-to-video']);
-        expect(engineCapabilities.filter((item) => item.engineId === 'wavespeed').map((item) => [item.model, item.modelLabel])).toEqual([['sand-ai/magi-2/reference-to-video', 'MAGI-2']]);
+        expect(engineCapabilities.filter((item) => item.engineId === 'higgsfield').map((item) => item.model)).toEqual(['sand/magi-2.5/reference-to-video', 'sand/magi-2/reference-to-video']);
+        expect(engineCapabilities.filter((item) => item.engineId === 'wavespeed').map((item) => item.model)).toEqual(['sand-ai/magi-2.5/reference-to-video', 'sand-ai/magi-2/reference-to-video', 'kwaivgi/kling-v4.5-preview/reference-to-video']);
     });
 
     // 公式仕様の能力 (fal Turbo の OpenAPI と WaveSpeedAI の MAGI-2)
@@ -114,9 +116,9 @@ describe('宣言的な定義', () => {
         expect(magi.referenceLimits).toEqual({ image: 10, video: 5, audio: 5, total: 20, videoTotalSec: 30, audioTotalSec: 30 });
         const higgsfield = capabilities({ engineId: 'higgsfield', model: 'sand/magi-2/reference-to-video' });
         expect([higgsfield.requiresPrompt, higgsfield.isPromptOptional, higgsfield.requiresReference]).toEqual([false, true, true]);
-        // 空のプロンプトをサーバーで止めるのは API が必須とする Kling・fal・WaveSpeedAI だけで、Seedance と画像は画面で止める
-        expect([...new Set(engineCapabilities.filter((item) => item.requiresPrompt).map((item) => item.engineId))]).toEqual(['kling', 'fal', 'wavespeed']);
-        expect(engineCapabilities.filter((item) => item.isPromptOptional).map((item) => item.model)).toEqual(['sand/magi-2/reference-to-video']);
+        // Seedance と画像は空のプロンプトを画面で止める
+        expect([...new Set(engineCapabilities.filter((item) => item.requiresPrompt).map((item) => item.engineId))]).toEqual(['alibaba', 'fal', 'wavespeed']);
+        expect(engineCapabilities.filter((item) => item.isPromptOptional).map((item) => item.model)).toEqual(['sand/magi-2.5/reference-to-video', 'sand/magi-2/reference-to-video']);
     });
 });
 
@@ -129,8 +131,7 @@ describe('価格計算', () => {
         // fal H3 Max R2V: 1080p は $0.16/秒、参照トークンは4,096まで無料で超過分は $0.02/1,000
         ['fal H3 Max R2V', { ...video, engineId: 'fal', model: 'minimax/h3-max/reference-to-video', resolution: '1080p', duration: 5 }, { referenceTokens: 10000 }, 0.8 + (10000 - 4096) * 0.02 / 1000],
         ['fal H3 Max R2V free tokens', { ...video, engineId: 'fal', model: 'minimax/h3-max/reference-to-video', resolution: '480p', duration: 4 }, { referenceTokens: 4096 }, 4 * 0.05],
-        // fal H3 Max Turbo R2V: 出力単価は H3 Max と同じで、超過分の参照トークンは $0.016/1,000
-        ['fal H3 Max Turbo R2V', { ...video, engineId: 'fal', model: 'minimax/h3-max-turbo/reference-to-video', resolution: '1080p', duration: 5 }, { referenceTokens: 10000 }, 0.8 + (10000 - 4096) * 0.016 / 1000],
+        ['fal H3 Max Turbo R2V', { ...video, engineId: 'fal', model: 'minimax/h3-max-turbo/reference-to-video', resolution: '1080p', duration: 5 }, { referenceTokens: 10000 }, 0.8 + (10000 - 4096) * 0.02 / 1000],
         ['fal H3 Max Turbo R2V 768p', { ...video, engineId: 'fal', model: 'minimax/h3-max-turbo/reference-to-video', resolution: '768p', duration: 5 }, {}, 0.4],
         ['fal H3 Max Turbo R2V 480p', { ...video, engineId: 'fal', model: 'minimax/h3-max-turbo/reference-to-video', resolution: '480p', duration: 10 }, {}, 0.5],
         // MAGI-2 は提供元によらず 1080p 固定で音声と参照込み $0.08/秒
@@ -144,6 +145,7 @@ describe('価格計算', () => {
         // OpenAI の公式計算機は 1024×1024 の Medium に1,449トークンを見積もる
         ['OpenAI GPT Image 2.6 Flare', { engineId: 'openai', model: 'gpt-image-2.6-flare', resolution: '1K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 1, quality: 'medium' }, { promptCharacters: 300 }, (1449 * 30 + 100 * 5) / 1e6],
         // Google: 1K は $0.0336、入力 $1.5/1M (参照画像1枚1,120トークン)、思考1,000トークン $7.5/1M
+        ['Google Nano Banana 3 8K', { engineId: 'google', model: 'gemini-nano-banana-3', resolution: '8K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 2 }, { promptCharacters: 300, imageCount: 14 }, (0.3402 + (100 + 14 * 1120) * 1.5 / 1e6 + 1000 * 7.5 / 1e6) * 2],
         ['Google Nano Banana 2.1', { engineId: 'google', model: 'gemini-nano-banana-2.1', resolution: '1K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 2 }, { promptCharacters: 300, imageCount: 1 }, (0.0336 + (100 + 1120) * 1.5 / 1e6 + 1000 * 7.5 / 1e6) * 2],
         ['Google Nano Banana 2 Lite', { engineId: 'google', model: 'gemini-3.1-flash-lite-image', resolution: '1K', ratio: '1:1', duration: 0, generateAudio: false, draft: false, imageCount: 1 }, { promptCharacters: 300 }, 0.0336 + 100 * 0.25 / 1e6],
     ];
@@ -161,7 +163,7 @@ describe('価格計算', () => {
     });
 
     it('料金の注記', () => {
-        expect(quote(prices[4][1], prices[4][2]).note).toMatch(/\$0\.016/);
+        expect(quote(prices[4][1], prices[4][2]).note).toMatch(/\$0\.02 /);
         expect(quote(prices[2][1], prices[2][2]).note).toMatch(/\$0\.02 /);
         expect(quote(prices[7][1]).note).toMatch(/\$0\.08\/秒/);
     });
@@ -186,7 +188,7 @@ describe('fal のモデルごとの参照の検証と本文', () => {
         expect(referenceTokens).toBe(1824 + 1024 + 12480 + 3 * 80);
         await expect(turboModel.inspectReferences!([{ kind: 'image', filePath: extreme }], turboEngine)).rejects.toThrow(/縦横比 2:5〜5:2/);
         const cost = quote(turboEngine, { referenceTokens, referenceVideoSeconds: 5 });
-        expect(Math.abs(cost.usd! - (5 * 0.05 + (referenceTokens! - 4096) * 0.016 / 1000))).toBeLessThan(1e-8);
+        expect(Math.abs(cost.usd! - (5 * 0.05 + (referenceTokens! - 4096) * 0.02 / 1000))).toBeLessThan(1e-8);
         expect(cost.note).toMatch(/16:9 の例から補間/);
     });
 
@@ -305,9 +307,36 @@ describe('WaveSpeedAI のアダプタ (ローカルのモック)', () => {
         await expect(operations.estimateGeneration(project.id, session.id, { ...composition, engine: { ...engine, duration: 31 } })).rejects.toThrow(/尺/);
     });
 
+    it.each([
+        ['wavespeed', 'sand-ai/magi-2.5/reference-to-video', 15000],
+        ['higgsfield', 'sand/magi-2.5/reference-to-video', 20000],
+    ] as const)('%s の MAGI-2.5 は参照70件を見積もり、提供元ごとの必須条件と文字数を検証する', async (engineId, model, limit) => {
+        const settings = { ...engine, engineId, model, generateAudio: false };
+        const inputs = [50, 10, 10].flatMap((count, index) => Array.from({ length: count }, () => ({ ...references[index * 2], refId: randomUUID() })));
+        const estimate = (refs: Reference[], text: string) => operations.estimateGeneration(project.id, session.id, { engine: settings, references: refs, prompt: prompt(text) });
+        const quote = await estimate(inputs, 'a'.repeat(limit));
+        expect(quote.cost.usd).toBe(engineId === 'wavespeed' ? 0.60 : 0.48);
+        expect(quote.cost.estimatedJpy).toBe(engineId === 'wavespeed' ? 90 : 72);
+        expect(quote.capabilities.referenceLimits).toEqual({ image: 50, video: 10, audio: 10, total: 70, videoTotalSec: 30, audioTotalSec: 30 });
+        await expect(estimate([...inputs, { ...references[0], refId: randomUUID() }], 'Scene')).rejects.toThrow(/画像50枚/);
+        await expect(estimate([references[4]], 'a'.repeat(limit + 1))).rejects.toThrow(/文字以内/);
+        if (engineId === 'wavespeed') {
+            await expect(estimate([], 'Scene')).resolves.toBeDefined();
+            await expect(estimate([references[4]], ' ')).rejects.toThrow(/プロンプトを入力/);
+        } else {
+            await expect(estimate([], 'Scene')).rejects.toThrow(/参照を1件以上/);
+            await expect(estimate([references[4]], ' ')).resolves.toBeDefined();
+            const body = higgsfieldModels.find((item) => item.id === model)!.buildRequest(settings, ' ', [
+                { kind: 'image', url: 'https://example.com/a.png' }, { kind: 'video', url: 'https://example.com/b.mp4' }, { kind: 'audio', url: 'https://example.com/c.wav' },
+            ]);
+            expect(body).toEqual({ duration: 6, resolution: '1080p', aspect_ratio: '9:16', generate_audio: false,
+                image_urls: ['https://example.com/a.png'], video_urls: ['https://example.com/b.mp4'], audio_urls: ['https://example.com/c.wav'] });
+        }
+    });
+
     // 承認した生成を常駐処理と同じ経路で投入し、ポーリング・ダウンロード・取り込みまで完了させる
-    it('承認した生成を投入から取り込みまで完了させる', async () => {
-        const composition = { engine, references: references.slice(0, 5), prompt: prompt('A quiet landscape at dusk') } as Composition;
+    it.each(['2', '2.5'])('MAGI-%s の承認した生成を投入から取り込みまで完了させる', async (version) => {
+        const composition = { engine: { ...engine, model: `sand-ai/magi-${version}/reference-to-video` }, references: references.slice(0, 5), prompt: prompt('A quiet landscape at dusk') } as Composition;
         const estimate = await operations.estimateGeneration(project.id, session.id, composition);
         const runner = new GenerationRunner(operations, dataDirectory);
         try {
@@ -316,13 +345,42 @@ describe('WaveSpeedAI のアダプタ (ローカルのモック)', () => {
             await runnerInternals(runner).run(entry, adapter);
             const saved = (await operations.readSession(project.id, session.id)).session.takes.find((item) => item.id === take.id)!;
             expect(saved.status, JSON.stringify(saved.job)).toBe('completed');
-            expect(saved.file?.name).toMatch(/^Take01_MAGI2\.mp4$/);
+            expect(saved.file?.name).toBe(`Take${String(saved.number).padStart(2, '0')}_MAGI${version}.mp4`);
             const submitted = mock.submissions.at(-1)!;
-            expect(Object.keys(submitted).sort()).toEqual(['aspect_ratio', 'audios', 'duration', 'generate_audio', 'images', 'prompt', 'videos']);
+            expect(Object.keys(submitted).sort()).toEqual(['aspect_ratio', 'duration', 'generate_audio', 'prompt', 'reference_audios', 'reference_images', 'reference_videos']);
             expect([submitted.aspect_ratio, submitted.duration, submitted.generate_audio]).toEqual(['9:16', 6, true]);
-            expect([submitted.images?.length, submitted.videos?.length, submitted.audios?.length]).toEqual([2, 2, 1]);
+            expect([submitted.reference_images?.length, submitted.reference_videos?.length, submitted.reference_audios?.length]).toEqual([2, 2, 1]);
             expect(submitted.prompt).toBe('A quiet landscape at dusk');
             expect(mock.downloads).toBeGreaterThanOrEqual(1);
+        } finally {
+            await runner.close();
+        }
+    });
+
+    it('WaveSpeedAI の受付不明時に履歴の予測 ID を紐付け、再投入せずに動画を取り込む', async () => {
+        const composition = { engine, references: [], prompt: prompt('[mock-submit-drop]') } as Composition;
+        const estimate = await operations.estimateGeneration(project.id, session.id, composition);
+        const runner = new GenerationRunner(operations, dataDirectory);
+        const submissionCount = mock.submissions.length;
+        try {
+            // 提供元が受け付けた直後に応答を失い、予測 ID が保存されなかった状態を作る
+            const take = await operations.generate(project.id, session.id, { composition, approvedEstimateJpy: estimate.cost.estimatedJpy });
+            const entry = (await operations.listGenerationTakes()).find((item) => item.take.id === take.id)!;
+            await runnerInternals(runner).run(entry, adapter);
+            const lost = (await operations.readSession(project.id, session.id)).session.takes.find((item) => item.id === take.id)!;
+            expect(lost.job?.error?.step).toBe('submit-unknown');
+            expect(lost.job?.engineJobId).toBeUndefined();
+
+            // 画面と同じ操作で予測 ID を登録し、同じテイクの取得を再開する
+            const predictionID = mock.predictionIDs.at(-1)!;
+            await operations.resumeGeneration(project.id, session.id, take.id, predictionID);
+            const resumed = (await operations.listGenerationTakes()).find((item) => item.take.id === take.id)!;
+            await runnerInternals(runner).run(resumed, adapter);
+            const saved = (await operations.readSession(project.id, session.id)).session.takes.find((item) => item.id === take.id)!;
+            expect(saved.status, JSON.stringify(saved.job)).toBe('completed');
+            expect(saved.job?.engineJobId).toBe(predictionID);
+            expect(saved.file?.name).toMatch(/_MAGI2\.mp4$/);
+            expect(mock.submissions).toHaveLength(submissionCount + 1);
         } finally {
             await runner.close();
         }

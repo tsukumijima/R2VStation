@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { identify } from '~/.server/fs';
 
+import { gotoApp, launchBrowser, openIsolatedPage } from '../helpers/browser';
 import { createTestAudio, createTestVideo, probeDuration } from '../helpers/media';
 import { RouteClient } from '../helpers/route-client';
 import { TestServer } from '../helpers/server';
@@ -188,12 +189,33 @@ describe('ModelArk のモックへの承認から取り込みまで', () => {
         expect(JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).takes.find((item: Take) => item.id === cancelled.id).status).toBe('deleted');
     });
 
-    it('Draft の完了から本生成を投入し、Draft のタスクを指定した 1080p で送る', async () => {
+    it('Draft の本生成で 1080p と 4K の料金を比較し、選んだ解像度と下書き ID を送る', async () => {
         const draftComposition = { ...composition, engine: { ...composition.engine, draft: true } };
         const draftQuote = await client.action(route, { intent: 'estimateGeneration', composition: draftComposition });
         const draft = await client.action(route, { intent: 'generate', composition: draftComposition, approvedEstimateJpy: draftQuote.cost.estimatedJpy });
         const draftCompleted = await waitTake(sessionPath, draft.id, 'completed');
         const finalQuote = await client.action(route, { intent: 'estimateGeneration', draftTakeID: draft.id });
+        const [fullHD, ultraHD] = await client.action(route, { intent: 'estimateFinalizations', draftTakeID: draft.id });
+        expect(fullHD.resolution).toBe('1080p');
+        expect(fullHD.estimateUsd).toBe(finalQuote.cost.usd);
+        expect(ultraHD.resolution).toBe('4K');
+        expect(ultraHD.estimateUsd).toBeGreaterThan(fullHD.estimateUsd);
+        // 1080p の確認中に 4K に切り替えた場合は、新しい料金で改めて確認する
+        const browser = await launchBrowser();
+        try {
+            const page = await openIsolatedPage(browser);
+            await gotoApp(page, server.base + route + '/takes/' + draft.id);
+            const finalize = page.getByRole('button', { name: 'このテイクを本生成' });
+            await finalize.scrollIntoViewIfNeeded();
+            await finalize.click({ timeout: 10000 });
+            await page.getByRole('button', { name: '本生成の解像度: 1080p' }).click();
+            await page.getByRole('menuitemradio', { name: /4K/ }).click({ timeout: 3000 });
+            await page.getByRole('button', { name: '本生成の解像度: 4K' }).waitFor({ timeout: 1000 });
+            expect(await finalize.isVisible()).toBe(true);
+        } finally {
+            await browser.close();
+        }
+        await client.rejectedAction(route, { intent: 'generate', draftTakeID: draft.id, finalResolution: '4K', approvedEstimateJpy: fullHD.estimateJpy });
         const finalTake = await client.action(route, { intent: 'generate', draftTakeID: draft.id, approvedEstimateJpy: finalQuote.cost.estimatedJpy });
         const finalCompleted = await waitTake(sessionPath, finalTake.id, 'completed');
         expect(finalCompleted.draftOf).toBe(draft.id);
@@ -201,7 +223,14 @@ describe('ModelArk のモックへの承認から取り込みまで', () => {
         const finalRequest = createdRequest(finalCompleted.job?.engineJobId);
         expect(Object.keys(finalRequest).sort()).toEqual(['content', 'model', 'resolution']);
         expect(finalRequest.content[0].draft_task?.id).toBe(draftCompleted.job?.engineJobId);
+        expect(finalRequest.resolution).toBe('1080p');
         await inspectOutput(sessionPath, finalCompleted);
+        // 予約を承認する際にも、選択した 4K のまま再見積もりする
+        const reserved = await client.action(route, { intent: 'reserveGeneration', draftTakeID: draft.id, finalResolution: '4K' });
+        await client.action('/approvals', { intent: 'approveReservation', projectID: project.id, sessionID: session.id, takeID: reserved.id, approvedEstimateJpy: ultraHD.estimateJpy });
+        const completed = await waitTake(sessionPath, reserved.id, 'completed');
+        expect(completed.engine?.resolution).toBe('4K');
+        expect(createdRequest(completed.job?.engineJobId)).toMatchObject({ resolution: '4k', content: [{ draft_task: { id: draftCompleted.job?.engineJobId } }] });
     });
 
     it('開発サーバーで loader を何度読み直しても、投入処理は1つだけ動く', async () => {
@@ -228,11 +257,12 @@ describe('ModelArk のモックへの承認から取り込みまで', () => {
         await inspectOutput(sessionPath, resumed);
     });
 
-    it('起動処理が登録した Kling のアダプタを接続済みとして出し、テイクは増やさない', async () => {
+    it('旧 Kling の投入先を選択肢から外し、明示した生成も別の提供元へ振り替えない', async () => {
         const before = JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).takes.length;
-        const kling = (await client.loader<SessionLoaderData>(route)).generation.capabilities.find((item) => item.engineId === 'kling')!;
-        expect(kling.isConnected).toBe(true);
-        expect(kling.unavailableReason).toBeUndefined();
+        const abilities = (await client.loader<SessionLoaderData>(route)).generation.capabilities;
+        expect(abilities.some((item) => item.engineId === 'kling')).toBe(false);
+        const legacy = { ...composition, engine: { ...composition.engine, engineId: 'kling', model: 'kling-4.5-preview' } };
+        await expect(client.action(route, { intent: 'generate', composition: legacy, approvedEstimateJpy: 100 })).rejects.toThrow(/モデル/);
         expect(JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).takes).toHaveLength(before);
     });
 

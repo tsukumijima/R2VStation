@@ -14,14 +14,15 @@ export const workerURLSchema = z.string().trim()
     .pipe(z.url({ protocol: /^https?$/, error: 'GPU Worker の URL が正しくありません。' }))
     .transform(value => value.replace(/\/+$/, ''));
 
+const alibabaBaseURL = z.string().trim().refine(value => value === '' || (/^https?:\/\/[^/\\]/i.test(value) && URL.canParse(value)),
+    'Alibaba Cloud の Base URL には http:// または https:// から始まる URL を入力してください。');
+
 export const configSchema = z.object({
     projectsRoot: z.string().trim().min(1, '作品の置き場を入力してください。').default('~/Documents/R2VStation Projects'),
-    kling: z.object({
-        apiKey: z.string().default(''), baseUrl: z.string().url('Kling の Base URL が正しくありません。').default('https://api-singapore.klingai.com'),
-    }).prefault({}),
     modelark: z.object({
         apiKey: z.string().default(''), baseUrl: z.string().url('ModelArk の Base URL が正しくありません。').default('https://ark.ap-southeast.bytepluses.com/api/v3'),
     }).prefault({}),
+    alibaba: z.object({ apiKey: z.string().default(''), baseUrl: alibabaBaseURL.default('') }).prefault({}),
     fal: z.object({
         apiKey: z.string().default(''), baseUrl: z.string().url('fal.ai の Base URL が正しくありません。').default('https://queue.fal.run'),
     }).prefault({}),
@@ -57,8 +58,8 @@ const providerPatchSchema = z.object({
 /** 設定画面から受け取る部分更新パッチ */
 export const configPatchSchema = z.object({
     projectsRoot: z.string().trim().min(1, '作品の置き場を入力してください。').optional(),
-    kling: providerPatchSchema.optional(),
     modelark: providerPatchSchema.optional(),
+    alibaba: providerPatchSchema.extend({ baseUrl: alibabaBaseURL.optional() }).optional(),
     fal: providerPatchSchema.optional(),
     wavespeed: providerPatchSchema.optional(),
     higgsfield: providerPatchSchema.optional(),
@@ -128,13 +129,13 @@ export async function saveConfigPatch(appRoot: string, dataDirectory: string, pa
         const merged: Config = configSchema.parse({
             ...existing,
             projectsRoot: patch.projectsRoot ?? existing.projectsRoot,
-            kling: {
-                apiKey: patch.kling?.apiKey ?? existing.kling.apiKey,
-                baseUrl: patch.kling?.baseUrl ?? existing.kling.baseUrl,
-            },
             modelark: {
                 apiKey: patch.modelark?.apiKey !== undefined ? patch.modelark.apiKey : existing.modelark.apiKey,
                 baseUrl: patch.modelark?.baseUrl ?? existing.modelark.baseUrl,
+            },
+            alibaba: {
+                apiKey: patch.alibaba?.apiKey ?? existing.alibaba.apiKey,
+                baseUrl: patch.alibaba?.baseUrl ?? existing.alibaba.baseUrl,
             },
             fal: {
                 apiKey: patch.fal?.apiKey !== undefined ? patch.fal.apiKey : existing.fal.apiKey,
@@ -190,7 +191,7 @@ export function listPendingRestartFields(live: Config, savedResolved: Config): R
  * @returns 再起動が必要な項目の一覧
  */
 export function applyConfigInPlace(current: Config, next: Config): { pendingRestartFields: RestartRequiredField[] } {
-    Object.assign(current.kling, next.kling);
+    Object.assign(current.alibaba, next.alibaba);
     Object.assign(current.modelark, next.modelark);
     Object.assign(current.fal, next.fal);
     Object.assign(current.wavespeed, next.wavespeed);

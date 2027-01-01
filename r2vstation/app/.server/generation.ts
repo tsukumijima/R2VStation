@@ -264,7 +264,7 @@ export class GenerationRunner {
                 if (!hasClaim) return;
                 const draft = take.draftOf ? session.takes.find((item) => item.id === take.draftOf) : undefined;
                 // Kling は出力動画、ModelArk はタスクの ID を本生成に使う
-                const draftTaskID = draft?.engine?.engineId === 'kling' ? draft.job?.draftVideoID : draft?.job?.engineJobId;
+                const draftTaskID = draft?.engine?.engineId === 'fal' ? draft.job?.draftVideoID : draft?.job?.engineJobId;
                 if (take.draftOf && !draftTaskID) throw new Error('本生成の元の下書きタスクが見つかりません。');
                 step = 'references';
                 const references = !draftTaskID && adapter.prepareReferences ? await adapter.prepareReferences(take.sentReferences ?? [], { delivery, signal }) : [];
@@ -332,7 +332,7 @@ export class GenerationRunner {
                     const resultAvailableAt = target.job?.resultAvailableAt ??
                         (!result.hasPendingImages && (!result.imageUrls || result.imageUrls.some(Boolean)) ? new Date().toISOString() : undefined);
                     for (const member of generationGroup(data, target)) {
-                        member.job = { ...member.job, draftVideoID: result.draftVideoID ?? member.job?.draftVideoID, providerCompletedAt, resultAvailableAt, isChargeUncertain: result.isChargeUncertain };
+                        member.job = { ...member.job, draftVideoID: result.draftVideoID ?? member.job?.draftVideoID, draftExpiresAt: result.draftExpiresAt ?? member.job?.draftExpiresAt, providerCompletedAt, resultAvailableAt, isChargeUncertain: result.isChargeUncertain };
                         // 旧バージョンで画像だけ保存済みのテイクも、取り込み直さずに完了へ進める
                         if (result.imageUrls && member.file && member.status === 'generating') {
                             member.status = 'completed';

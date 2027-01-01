@@ -44,7 +44,7 @@ const pendingSubmissionSchema = z.object({
 });
 class RejectedSubmissionError extends Error {}
 
-/** Higgsfield API を呼ぶ (MAGI-2 R2V)。接続先は設定の baseUrl で決まる。 */
+/** Higgsfield API を呼ぶ (MAGI R2V)。接続先は設定の baseUrl で決まる。 */
 export class HiggsfieldAdapter implements EngineAdapter {
     readonly id = 'higgsfield';
     private readonly jobsDirectory: string;
@@ -125,11 +125,11 @@ export class HiggsfieldAdapter implements EngineAdapter {
         return issued.public_url;
     }
 
-    /** 承認済みの入力を Higgsfield の MAGI-2 エンドポイントへ投入する。
+    /** 承認済みの入力を Higgsfield の MAGI エンドポイントへ投入する。
      * 送信前に Idempotency-Key と本文を保存し、受付応答を失った場合も二重課金せず request_id を回収できるようにする。
      * @param take 固定した入力
      * @param references 一時アップロード済みの公開 HTTPS URL の参照
-     * @param draftTaskID 下書きのタスク ID (MAGI-2 は未対応)
+     * @param draftTaskID 下書きのタスク ID (MAGI は未対応)
      * @param signal 終了通知
      * @param startSubmission 課金リクエストの直前に正本へ記録する処理
      * @returns 再起動後も状態確認に使える request_id
@@ -142,7 +142,7 @@ export class HiggsfieldAdapter implements EngineAdapter {
         if (!engine || engine.engineId !== this.id) throw new Error('Higgsfield のエンジン設定がありません。');
         const model = higgsfieldModels.find((item) => item.id === engine.model);
         if (!model) throw new Error('Higgsfield ではこのモデルを使えません。');
-        if (engine.draft || draftTaskID) throw new Error('Higgsfield (MAGI-2) は下書きの生成に対応していません。');
+        if (engine.draft || draftTaskID) throw new Error(`Higgsfield (${model.label}) は下書きの生成に対応していません。`);
         const limits = model.capabilities.referenceLimits;
         const counts = { image: 0, video: 0, audio: 0 };
         for (const reference of references) counts[reference.kind]++;

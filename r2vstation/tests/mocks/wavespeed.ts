@@ -4,11 +4,12 @@ import { readFile } from 'node:fs/promises';
 import { readBody, sendJson, startMockServer, type MockServer } from './http';
 
 
-type MagiInput = { prompt: string; aspect_ratio: string; duration: number; generate_audio: boolean; images?: string[]; videos?: string[]; audios?: string[] };
+type MagiInput = { prompt: string; aspect_ratio: string; duration: number; generate_audio: boolean; reference_images?: string[]; reference_videos?: string[]; reference_audios?: string[] };
 
 export type WaveSpeedMock = MockServer & {
     uploads: { id: string; filename: string; contentType: string; bytes: number }[];
     submissions: MagiInput[];
+    predictionIDs: string[];
     polls: Map<string, number>;
     authorizations: (string | undefined)[];
     readonly downloads: number;
@@ -16,7 +17,7 @@ export type WaveSpeedMock = MockServer & {
     expectedKey: string;
 };
 
-const validKeys = ['prompt', 'aspect_ratio', 'duration', 'generate_audio', 'images', 'videos', 'audios'];
+const validKeys = ['prompt', 'aspect_ratio', 'duration', 'generate_audio', 'reference_images', 'reference_videos', 'reference_audios'];
 
 /** WaveSpeedAI の MAGI-2 R2V (アップロード・投入・結果の取得・出力の配信) を、公式の応答の形 ({ code, message, data }) で再現するモックを起動する。
  * プロンプトに [mock-submit-drop]・[mock-submit-500]・[mock-submit-400]・[mock-poll-retry]・[mock-fail]・[mock-download-<status>] を含めると、各エラーの経路を再現する。
@@ -31,7 +32,7 @@ export async function startWaveSpeedMock(sampleVideo: string, expectedKey: strin
     // テストが書き換える expectedKey を応答の処理から読めるよう、返すオブジェクトそのものに状態を持たせる
     const state: WaveSpeedMock = {
         url: '', port: 0, close: async () => {},
-        uploads: [], submissions: [], polls: new Map(), authorizations: [], expectedKey,
+        uploads: [], submissions: [], predictionIDs: [], polls: new Map(), authorizations: [], expectedKey,
         get downloads() { return downloads; },
     };
     const server = await startMockServer(async (request, response) => {
@@ -62,23 +63,28 @@ export async function startWaveSpeedMock(sampleVideo: string, expectedKey: strin
             state.uploads.push({ id, filename, contentType, bytes: body.length });
             return sendJson(response, 200, { code: 200, message: 'success', data: { type: 'file', download_url: `${base}/files/${id}/${filename}`, filename, size: body.length } });
         }
-        if (request.method === 'POST' && url.pathname === '/api/v3/sand-ai/magi-2/reference-to-video') {
+        const model = url.pathname.slice('/api/v3/'.length);
+        const isMagi25 = model === 'sand-ai/magi-2.5/reference-to-video';
+        if (request.method === 'POST' && (isMagi25 || model === 'sand-ai/magi-2/reference-to-video')) {
             const input = JSON.parse(body.toString()) as MagiInput;
             state.submissions.push(input);
-            if (input.prompt.includes('[mock-submit-drop]')) {
-                response.destroy();
-                return;
-            }
             if (input.prompt.includes('[mock-submit-500]')) return sendJson(response, 502, { code: 502, message: 'Bad gateway' });
             // 公式スキーマに合わない入力は 400 で拒否する
             if (Object.keys(input).some((key) => !validKeys.includes(key)) || typeof input.prompt !== 'string' || input.prompt.length > 15000 || !['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'].includes(input.aspect_ratio) ||
                 !Number.isInteger(input.duration) || input.duration < 4 || input.duration > 30 || typeof input.generate_audio !== 'boolean' ||
-                (input.images?.length ?? 0) > 10 || (input.videos?.length ?? 0) > 5 || (input.audios?.length ?? 0) > 5 || input.prompt.includes('[mock-submit-400]')) {
+                (input.reference_images?.length ?? 0) > (isMagi25 ? 50 : 10) || (input.reference_videos?.length ?? 0) > (isMagi25 ? 10 : 5) ||
+                (input.reference_audios?.length ?? 0) > (isMagi25 ? 10 : 5) || input.prompt.includes('[mock-submit-400]')) {
                 return sendJson(response, 400, { code: 400, message: 'Invalid input' });
             }
             const id = randomUUID();
             predictions.set(id, input);
-            return sendJson(response, 200, { code: 200, message: 'success', data: { id, model: 'sand-ai/magi-2/reference-to-video', status: 'created', outputs: [], urls: { get: `${base}/api/v3/predictions/${id}/result` }, error: '' } });
+            state.predictionIDs.push(id);
+            // 受付履歴には予測 ID が残り、投入元だけが応答を受け取れなかった状況を再現する
+            if (input.prompt.includes('[mock-submit-drop]')) {
+                response.destroy();
+                return;
+            }
+            return sendJson(response, 200, { code: 200, message: 'success', data: { id, model, status: 'created', outputs: [], urls: { get: `${base}/api/v3/predictions/${id}/result` }, error: '' } });
         }
         const match = /^\/api\/v3\/predictions\/([^/]+)\/result$/.exec(url.pathname);
         if (request.method === 'GET' && match) {

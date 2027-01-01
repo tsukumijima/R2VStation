@@ -106,7 +106,7 @@ export interface WorkerHealthCheckResult {
     uptimeSeconds: number | null;
     error: string | null;
 }
-type GenerationOptions = { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string; via?: 'ui' | 'mcp'; clientRequestId?: string };
+type GenerationOptions = { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string; finalResolution?: string; via?: 'ui' | 'mcp'; clientRequestId?: string };
 const defaultComposition: Composition = {
     engine: { engineId: 'modelark', model: 'seedance-2.5', resolution: '720p', ratio: '16:9', duration: 5, generateAudio: true, draft: true },
     references: [], prompt: { segments: [] },
@@ -371,10 +371,10 @@ export class Operations {
      * @param composition 省略時は保存された編集内容
      * @param draftTakeID 本生成の元となる下書き
      * @param preloadedSession 呼び出し元で読み込み済みのセッション (省略時は読み直す)
-     * @param options shouldReuseReferenceIndex は、画面に出すだけの見積もりで参照の索引を読み出しの間で使い回すか (投入では指定しない)
+     * @param options 本生成の解像度と、画面用の見積もりで参照の索引を使い回すかどうか
      * @returns 固定する入力、送信全文、文字数、能力と円見積もり
      */
-    async estimateGeneration(projectID: string, sessionID: string, composition?: Composition, draftTakeID?: string, preloadedSession?: SessionView, options: { shouldReuseReferenceIndex?: boolean } = {}) {
+    async estimateGeneration(projectID: string, sessionID: string, composition?: Composition, draftTakeID?: string, preloadedSession?: SessionView, options: { shouldReuseReferenceIndex?: boolean; finalResolution?: string } = {}) {
         const session = preloadedSession ?? (await this.openProject(projectID, { includeTileMetadata: false })).sessions.find((item) => item.id === sessionID);
         if (!session) throw new Error('セッションが見つかりません。');
         let sourceDraft: Take | undefined;
@@ -383,18 +383,29 @@ export class Operations {
         if (composition) capabilities(input.engine);
         input.engine = normalizeDraftEngine(session.kind, input.engine);
         if ((session.kind === 'image') !== isImageEngine(input.engine)) throw new Error('セッションの種類に合うモデルを選んでください。');
+        // 本生成の指定を通常の生成と取り違えて課金してしまうのを防ぐ
+        if (options.finalResolution && !draftTakeID) throw new Error('本生成する下書きのテイクを選んでください。');
         if (draftTakeID) {
             sourceDraft = this.selectTakes(session, [draftTakeID])[0];
             if (!sourceDraft.engine?.draft || sourceDraft.status !== 'completed' || !sourceDraft.job?.engineJobId) throw new Error('完了した下書きのテイクを選んでください。');
-            if (sourceDraft.engine.engineId === 'kling' && !sourceDraft.job.draftVideoID) throw new Error('下書きの動画 ID がありません。');
-            const retentionDays = resolveModel(sourceDraft.engine).model.draftRetentionDays;
-            if (retentionDays !== undefined && dayjs().diff(dayjs(sourceDraft.engine.engineId === 'kling'
-                ? sourceDraft.job.providerCompletedAt ?? sourceDraft.job.resultAvailableAt ?? sourceDraft.job.completedAt
-                : sourceDraft.job.submittedAt), 'day') >= retentionDays) throw new Error(`下書きの有効期限${retentionDays}日を過ぎています。下書きを作り直してください。`);
+            const { draftExpiresAt } = resolveModel(sourceDraft.engine).model;
+            const isFalDraft = sourceDraft.engine.engineId === 'fal';
+            if (isFalDraft && !sourceDraft.job.draftVideoID) throw new Error('下書きの動画 ID がありません。');
+            // 期限を保存していないテイクでは、fal は完了時刻、ModelArk は投入時刻を起点にする
+            if (draftExpiresAt !== undefined) {
+                const startedAt = isFalDraft
+                    ? sourceDraft.job.providerCompletedAt ?? sourceDraft.job.resultAvailableAt ?? sourceDraft.job.completedAt
+                    : sourceDraft.job.submittedAt;
+                const expiresAt = sourceDraft.job.draftExpiresAt ?? draftExpiresAt(dayjs(startedAt).valueOf());
+                if (Date.now() >= expiresAt) throw new Error('下書きの有効期限を過ぎています。下書きを作り直してください。');
+            }
             const version = session.versions.find((item) => item.version === sourceDraft!.version);
             if (!version) throw new Error('下書きの版が見つかりません。');
             input = structuredClone(version.composition);
-            input.engine = { ...sourceDraft.engine, draft: false, resolution: '1080p' };
+            // 下書きの本生成は 1080p が既定。4K の対応状況は元のモデルの能力表で検証する
+            const resolution = options.finalResolution ?? '1080p';
+            if (resolution !== '1080p' && resolution !== '4K') throw new Error('本生成の解像度を選び直してください。');
+            input.engine = { ...sourceDraft.engine, draft: false, resolution };
             input.references = sourceDraft.sentReferences ?? input.references;
         }
         const ability = this.engineAbility(input.engine);
@@ -416,7 +427,7 @@ export class Operations {
         // 投入に使う見積もりは、改名先の候補もそのたびに調べ直した索引で照合する
         const referenceSearch: ReferenceSearch = options.shouldReuseReferenceIndex === true ? this.sync.referenceSearch() : { paths: new Map() };
         const limits = ability.referenceLimits;
-        // 参照動画・音声の1件ごとの上限はモデルごとの合計上限 (15秒 / MAGI-2 は30秒) に合わせる
+        // 参照動画・音声の1件ごとの上限はモデルごとの合計上限に合わせる
         const maxSingleVideoSec = limits.videoTotalSec > 0 ? limits.videoTotalSec : 15;
         const maxSingleAudioSec = limits.audioTotalSec > 0 ? limits.audioTotalSec : 15;
         for (const reference of input.references) {
@@ -445,12 +456,13 @@ export class Operations {
         if (!ability.allowsAudioOnlyReferences && counts.audio > 0 && counts.image + counts.video === 0) throw new Error('音声の参照には画像か動画も追加してください。');
         // 参照の形式の検証と課金上の参照トークンの計算はモデルが受け持つ (本生成は下書きの見積もりを引き継ぐ)
         const { referenceTokens } = !sourceDraft && model.inspectReferences ? await model.inspectReferences(probes, input.engine) : { referenceTokens: 0 };
-        const format = referenceFormatter(input.engine.engineId);
+        const format = model.formatReference ?? referenceFormatter(input.engine.engineId);
         const blocks: PromptBlock[] = sourceDraft ? session.versions.find((item) => item.version === sourceDraft!.version)?.blocks ?? [] : [];
         const sentPrompt = sourceDraft?.sentPrompt ?? expandPrompt(input, blocks, format);
         const characterCount = countPromptCharacters(sentPrompt);
         // 本生成は下書きで送った全文をそのまま使うため、提供元の API が求めるプロンプトの必須条件は新しい入力にだけ掛ける
         if (!sourceDraft && ability.requiresPrompt && !sentPrompt.trim()) throw new Error('プロンプトを入力してください。');
+        if (!sourceDraft) model.validatePrompt?.(sentPrompt);
         if (ability.promptMaxChars !== null && characterCount > ability.promptMaxChars) throw new Error(`プロンプトは展開後${ability.promptMaxChars}文字以内にしてください。現在は${characterCount}文字です。`);
         const fx = await readExchangeRate(this.dataDirectory, this.config.budget.defaultUsdJpy);
         return { composition: input, blocks, sentPrompt, characterCount, capabilities: ability, cost: estimateCost({ engine: input.engine, referenceVideoSeconds: videoSeconds, imageCount: counts.image, referenceTokens, promptCharacters: characterCount }, fx) };
@@ -471,7 +483,7 @@ export class Operations {
         if (engine.draft && !ability.supportsDraft) throw new Error('このモデルは下書きの生成に対応していません。');
         // 生成時に適用できない音声設定は、承認前の見積もりで案内する
         if (ability.kind === 'video' && engine.generateAudio && !ability.supportsAudio) throw new Error(`${ability.modelLabel} では音声生成を選べません。音声の設定をオフにしてください。`);
-        // H3 系には音声を無効にする設定がないため、音声ありの設定を承認前に確認する
+        // 音声が必須のモデルでは承認前に設定を確認する
         if (ability.isAudioAlwaysOn && !engine.generateAudio) throw new Error(`${ability.modelLabel} は音声付きで生成します。音声の設定をオンにしてください。`);
         return ability;
     }
@@ -566,7 +578,7 @@ export class Operations {
                 const previous = (await this.listGenerationTakes()).find(({ take }) => take.clientRequestId === options.clientRequestId);
                 if (previous) return previous.take;
             }
-            const quote = await this.estimateGeneration(projectID, sessionID, options.composition, options.draftTakeID);
+            const quote = await this.estimateGeneration(projectID, sessionID, options.composition, options.draftTakeID, undefined, { finalResolution: options.finalResolution });
             if (!quote.capabilities.isConnected) throw new Error(quote.capabilities.unavailableReason);
             // 自律生成では見積もりそのものを承認額として扱い、月の上限だけを確かめる
             if (mode === 'approved') await this.checkGenerationBudget(quote.cost.estimatedJpy, options.approvedEstimateJpy, quote.capabilities.isBillable);
@@ -649,7 +661,7 @@ export class Operations {
             const quote = await this.estimateGeneration(projectID, sessionID, {
                 engine: entry.take.engine!, references: entry.take.sentReferences ?? [],
                 prompt: { segments: [{ type: 'text', paragraphs: [[{ type: 'text', text: entry.take.sentPrompt ?? '' }]] }] },
-            }, entry.take.draftOf);
+            }, entry.take.draftOf, undefined, { finalResolution: entry.take.draftOf ? selectedEngine?.resolution : undefined });
             const hasPriceChanged = entry.take.cost.estimatedJpy !== quote.cost.estimatedJpy;
             await this.changeSession(projectID, sessionID, (session) => {
                 const take = this.selectTakes(session, [approvalTakeID])[0];

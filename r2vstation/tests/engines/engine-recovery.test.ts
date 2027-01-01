@@ -72,8 +72,8 @@ afterEach(() => {
 
 describe('予算と予約', () => {
     // 実績額のない完了分は全課金エンジンで残り、実績額があれば二重計上にならない
-    it.each(['kling', 'fal', 'modelark'] as const)('%s の実績額のない完了分は確保額として残り、実績額が付けば二重に数えない', async (engineId) => {
-        const take = { id: randomUUID(), createdAt: new Date().toISOString(), engine: { ...engine, engineId, model: engineId === 'fal' ? engine.model : engineId === 'kling' ? 'kling-4.5-preview' : 'seedance-2.5' }, status: 'completed', cost: { estimatedJpy: 600 }, job: { completedAt: new Date().toISOString() } } as Take;
+    it.each(['wavespeed', 'fal', 'modelark'] as const)('%s の実績額のない完了分は確保額として残り、実績額が付けば二重に数えない', async (engineId) => {
+        const take = { id: randomUUID(), createdAt: new Date().toISOString(), engine: { ...engine, engineId, model: engineId === 'fal' ? engine.model : engineId === 'wavespeed' ? 'kwaivgi/kling-v4.5-preview/reference-to-video' : 'seedance-2.5' }, status: 'completed', cost: { estimatedJpy: 600 }, job: { completedAt: new Date().toISOString() } } as Take;
         // 正本を走査せず、指定したテイクだけを返す操作層を作る
         const operations = Object.create(Operations.prototype) as Mutable<Operations>;
         operations.config = { budget: { monthlyLimitJpy: 1000 } } as Config;

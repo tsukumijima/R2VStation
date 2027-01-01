@@ -3,11 +3,12 @@ import { waveSpeedModels } from '~/.server/engines/providers/wavespeed/models';
 
 import type { ProviderDefinition } from '~/.server/engines/providers/types';
 
-/** WaveSpeedAI (MAGI-2 R2V) */
+/** WaveSpeedAI (MAGI・Kling の R2V) */
 export const waveSpeedProvider: ProviderDefinition = {
     id: 'wavespeed',
     label: 'WaveSpeedAI',
     isBillable: true,
     models: waveSpeedModels,
+    formatReference: (kind, number) => `@${kind}_${number}`,
     createAdapter: (context) => new WaveSpeedAdapter(context),
 };

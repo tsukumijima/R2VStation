@@ -105,7 +105,7 @@ export async function startModelArkMock(directory: string, options: { taskDelay?
             const draft = body.content?.find((item) => item.type === 'draft_task');
             if (draft) {
                 const source = tasks.get(draft.draft_task?.id ?? '');
-                if (source?.status !== 'succeeded' || source.request.draft !== true || Object.keys(body).some((key) => !['model', 'content', 'resolution'].includes(key)) || body.resolution !== '1080p') {
+                if (source?.status !== 'succeeded' || source.request.draft !== true || Object.keys(body).some((key) => !['model', 'content', 'resolution'].includes(key)) || !['1080p', '4k'].includes(body.resolution ?? '')) {
                     return sendJson(response, 400, { error: 'Invalid draft task' });
                 }
             }

@@ -63,7 +63,11 @@ export class GoogleImageAdapter extends ImageAPIAdapter {
         const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(300000)]);
         const body = JSON.stringify({
             model: engine.model, input: [{ type: 'text', text: take.sentPrompt ?? '' }, ...references.map((ref) => ({ type: 'image', data: ref.bytes.toString('base64'), mime_type: ref.mime }))],
-            response_format: { type: 'image', mime_type: 'image/jpeg', aspect_ratio: engine.ratio, image_size: engine.resolution },
+            // Nano Banana 3 は背景に合わせて透過 PNG と JPEG を自動選択する
+            response_format: {
+                type: 'image', aspect_ratio: engine.ratio, image_size: engine.resolution,
+                ...(engine.model === 'gemini-nano-banana-3' ? {} : { mime_type: 'image/jpeg' }),
+            },
             background: true, store: true,
         });
         // 参照の合計が上限を超える場合は、生成リクエストを送る前に素材の変更を案内する

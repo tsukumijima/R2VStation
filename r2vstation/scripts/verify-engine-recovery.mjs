@@ -63,8 +63,8 @@ function record(name, details) {
 
 try {
     // 実績額のない完了分は全課金エンジンで残り、実績額があれば二重計上にならない
-    for (const engineId of ['kling', 'fal', 'modelark']) {
-        const take = { id: randomUUID(), createdAt: new Date().toISOString(), engine: { ...engine, engineId, model: engineId === 'fal' ? engine.model : engineId === 'kling' ? 'kling-4.5-preview' : 'seedance-2.5' }, status: 'completed', cost: { estimatedJpy: 600 }, job: { completedAt: new Date().toISOString() } };
+    for (const engineId of ['wavespeed', 'fal', 'modelark']) {
+        const take = { id: randomUUID(), createdAt: new Date().toISOString(), engine: { ...engine, engineId, model: engineId === 'fal' ? engine.model : engineId === 'wavespeed' ? 'kwaivgi/kling-v4.5-preview/reference-to-video' : 'seedance-2.5' }, status: 'completed', cost: { estimatedJpy: 600 }, job: { completedAt: new Date().toISOString() } };
         const operations = Object.create(Operations.prototype);
         operations.config = { budget: { monthlyLimitJpy: 1000 } };
         operations.dataDirectory = path.join(directory, 'budget-data', engineId);

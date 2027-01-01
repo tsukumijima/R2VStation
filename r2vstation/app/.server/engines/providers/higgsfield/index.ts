@@ -3,7 +3,7 @@ import { higgsfieldModels } from '~/.server/engines/providers/higgsfield/models'
 
 import type { ProviderDefinition } from '~/.server/engines/providers/types';
 
-/** Higgsfield (MAGI-2 R2V) */
+/** Higgsfield (MAGI R2V) */
 export const higgsfieldProvider: ProviderDefinition = {
     id: 'higgsfield',
     label: 'Higgsfield',

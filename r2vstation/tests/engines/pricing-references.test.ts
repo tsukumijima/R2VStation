@@ -238,15 +238,20 @@ describe('操作層とアダプタを通した見積もりと参照の変換', (
         expect(estimate.cost.note).toMatch(/公式の 16:9 の例から補間/);
     });
 
-    it('動画と音声は別々に15秒まで許可し、それぞれが超えた場合は画面とサーバーの両方で止める', async () => {
+    it('動画と音声は別々にモデルごとの合計秒数まで許可し、超えた場合は画面とサーバーの両方で止める', async () => {
         const audioPath = path.join(referenceDirectory, 'audio-15.wav');
         await createTestAudio(audioPath, 15);
         const videoPath = path.join(referenceDirectory, 'video-24-15-15.mp4');
-        const mixed = [
+        const pair = [
             { refId: randomUUID(), kind: 'video', path: path.relative(projectsRoot, videoPath), identity: await identify(videoPath), durationSec: 15 },
             { refId: randomUUID(), kind: 'audio', path: path.relative(projectsRoot, audioPath), identity: await identify(audioPath), durationSec: 15 },
         ] as const;
-        for (const [engineId, model] of [['modelark', 'seedance-2.0'], ['modelark', 'seedance-2.5'], ['fal', 'minimax/h3-max/reference-to-video']] as const) {
+        for (const [engineId, model, seconds] of [
+            ['modelark', 'seedance-2.0', 15], ['modelark', 'seedance-2.5', 30], ['modelark', 'seedance-2.5-flash', 30],
+            ['fal', 'minimax/h3-max/reference-to-video', 15],
+        ] as const) {
+            // 15秒の素材を2件ずつ添えて、動画と音声を同時に30秒まで使う
+            const mixed = seconds === 30 ? [...pair, ...pair.map(item => ({ ...item, refId: randomUUID() }))] : pair;
             const settings = { ...engine, engineId, model } as EngineSettings;
             const composition = { engine: settings, references: [...mixed], prompt: samplePrompt } as Composition;
             const limits = capabilities(settings).referenceLimits;
@@ -257,7 +262,7 @@ describe('操作層とアダプタを通した見積もりと参照の変換', (
             for (const kind of ['video', 'audio'] as const) {
                 const extra = { ...mixed.find((reference) => reference.kind === kind)!, refId: randomUUID() };
                 expect(getReferenceLimitProblems(toItems([...mixed, extra]), limits)).toHaveLength(1);
-                await expect(operations.estimateGeneration(project.id, session.id, { ...composition, references: [...mixed, extra] } as Composition)).rejects.toThrow(/それぞれ合計15秒/);
+                await expect(operations.estimateGeneration(project.id, session.id, { ...composition, references: [...mixed, extra] } as Composition)).rejects.toThrow(`それぞれ合計${seconds}秒`);
             }
         }
     });

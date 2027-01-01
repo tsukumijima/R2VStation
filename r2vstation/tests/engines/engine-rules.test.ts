@@ -73,6 +73,7 @@ describe('プロンプトの展開', () => {
 
     it('参照の並び順で番号を振り、提供元の表記で出力する', () => {
         expect(expandPrompt(input, [block])).toBe('Subject @Image 2\nBlock @Image 1');
+        expect(expandPrompt(input, [block], referenceFormatter('wavespeed'))).toBe('Subject @image_2\nBlock @image_1');
         expect(expandPrompt(input, [block], referenceFormatter('modelark'))).toBe('Subject @Image2\nBlock @Image1');
     });
 

@@ -15,7 +15,10 @@ import type { Composition, Take } from '~/.server/schema';
 
 const submissionSchema = z.object({ request_id: z.string().min(1) });
 const statusSchema = z.object({ status: z.enum(['IN_QUEUE', 'IN_PROGRESS', 'COMPLETED']), queue_position: z.number().int().nonnegative().nullish(), error: z.string().nullish() });
-const resultSchema = z.object({ video: z.object({ url: z.string().url() }) });
+const resultSchema = z.object({
+    video: z.object({ url: z.string().url() }),
+    draft_id: z.string().nullish(), draft_expires_at: z.number().int().nullish(),
+});
 // data URI を含む JSON のメモリ使用量を抑えるため、ModelArk と同じ64MBの送信上限を使う
 // https://fal.ai/docs/documentation/model-apis/fal-cdn#data-uris
 export const falRequestMaxBytes = 64 * 1024 * 1024;
@@ -57,7 +60,7 @@ export class FalAdapter implements EngineAdapter {
     /** 承認済みの入力をモデルのキューへ投入する。
      * @param take 固定した入力
      * @param references data URI にした参照
-     * @param draftTaskID 下書きのタスク ID (fal は未対応)
+     * @param draftTaskID 本生成に使う下書き ID
      * @param signal 終了通知
      * @param startSubmission 課金リクエストの直前に正本へ記録する処理
      * @returns 再起動後も状態確認に使えるタスクのパス
@@ -67,18 +70,21 @@ export class FalAdapter implements EngineAdapter {
         if (!engine || engine.engineId !== this.id) throw new Error('fal のエンジン設定がありません。');
         const model = falModels.find((item) => item.id === engine.model);
         if (!model) throw new Error('fal ではこのモデルを使えません。');
-        if (engine.draft || draftTaskID) throw new Error('fal は下書きの生成に対応していません。');
+        if ((engine.draft || draftTaskID) && !model.draftEndpoint) throw new Error('このモデルは下書きの生成に対応していません。');
+        if (!draftTaskID && model.capabilities.requiresReference && !references.length) throw new Error('参照画像を選んでください。');
         const limits = model.capabilities.referenceLimits;
         const counts = { image: 0, video: 0, audio: 0 };
         for (const reference of references) counts[reference.kind]++;
         if (references.length > limits.total || Object.entries(counts).some(([kind, count]) => count > limits[kind as PreparedReference['kind']])) throw new Error('このモデルの参照の上限を超えています。参照を減らしてください。');
-        const serialized = JSON.stringify(model.buildRequest(engine, take.sentPrompt ?? '', references));
+        // 本生成は下書き ID だけを送り、元のプロンプトや画像を再送しない
+        const endpoint = draftTaskID ? model.draftEndpoint : model.id;
+        const serialized = JSON.stringify(draftTaskID ? { draft_id: draftTaskID } : model.buildRequest(engine, take.sentPrompt ?? '', references));
         const bytes = Buffer.byteLength(serialized);
         if (bytes > falRequestMaxBytes) throw new Error('参照のファイルが大きすぎます。参照を減らすか圧縮して、送信データを64MB以下にしてください。');
         // 毎秒128KiBのアップロード時間に応答待ち30秒を加え、送信量に応じた待ち時間を確保する
         const timeoutMs = 30000 + Math.ceil(bytes / (128 * 1024)) * 1000;
         await startSubmission?.();
-        const result = await this.request('/' + engine.model, { method: 'POST', body: serialized, signal }, submissionSchema, timeoutMs);
+        const result = await this.request('/' + endpoint, { method: 'POST', body: serialized, signal }, submissionSchema, timeoutMs);
         // 公式 JS クライアントと同じく、状態と結果はサブパスを外したモデルのルートで取得する
         // https://github.com/fal-ai/fal-js/blob/main/libs/client/src/queue.ts
         return { engineJobId: engine.model.split('/').slice(0, 2).join('/') + '/requests/' + encodeURIComponent(result.request_id) };
@@ -95,7 +101,10 @@ export class FalAdapter implements EngineAdapter {
         if (task.status === 'IN_PROGRESS') return { status: 'running' };
         if (task.error) return { status: 'failed', error: task.error };
         const result = await this.request('/' + engineJobId, { signal }, resultSchema);
-        return { status: 'succeeded', videoUrl: result.video.url };
+        return {
+            status: 'succeeded', videoUrl: result.video.url,
+            draftVideoID: result.draft_id ?? undefined, draftExpiresAt: result.draft_expires_at ?? undefined,
+        };
     }
 
     /** 結果を一時ファイルへストリームで保存する。

@@ -166,7 +166,7 @@ export const takeSchema = z.object({
         sha256: z.string().regex(/^[0-9a-f]{64}$/), size: z.number().int().positive(),
     }).optional(),
     job: z.object({
-        engineJobId: z.string().optional(), draftVideoID: z.string().optional(), submittedAt: z.string().optional(), completedAt: z.string().optional(),
+        engineJobId: z.string().optional(), draftVideoID: z.string().optional(), draftExpiresAt: z.number().int().optional(), submittedAt: z.string().optional(), completedAt: z.string().optional(),
         providerCompletedAt: z.string().optional(), resultAvailableAt: z.string().optional(),
         connection: z.object({ baseUrl: z.string().url(), apiKeyFingerprint: z.string().regex(/^[0-9a-f]{64}$/) }).optional(),
         isChargeUncertain: z.boolean().optional(),

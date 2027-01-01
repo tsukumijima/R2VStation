@@ -159,7 +159,7 @@ describe('保存済みの下書きと版の復元', () => {
 
     it('Kling の 480p を下書きとして保存し、尺を変更しても維持する', async () => {
         const f = await createFixture('kling-draft');
-        const settings = { ...engine, engineId: 'kling', model: 'kling-4.5-preview', resolution: '480p' };
+        const settings = { ...engine, engineId: 'fal', model: 'kling/v4.5-preview/reference-to-video', resolution: '480p' };
         await f.operations.savePromptDraft(f.project.id, f.session.id, undefined, undefined, settings);
         const saved = (await sessionJSON(f.sessionPath)).draft.engine;
         expect(saved).toEqual({ ...settings, draft: true });

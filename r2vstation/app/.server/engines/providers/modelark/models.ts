@@ -1,3 +1,5 @@
+import dayjs from 'dayjs';
+
 import { seedanceReferenceLimits, videoCapabilities } from '~/.server/engines/providers/shared';
 
 import type { EngineSettings, ModelDefinition, PriceBreakdown, PricingInput } from '~/.server/engines/providers/types';
@@ -8,6 +10,11 @@ export interface ModelArkModel extends ModelDefinition {
     readonly apiModel: string;
 }
 
+// Seedance 2.5 系と 2.6 系は通常モデルと Flash でそれぞれ同じ上限を使う
+// https://docs.byteplus.com/en/docs/modelark/seedance-2-6
+const standardLimits = { image: 30, video: 10, audio: 10, total: 50, videoTotalSec: 30, audioTotalSec: 30 };
+const flashLimits = { image: 10, video: 5, audio: 5, total: 20, videoTotalSec: 30, audioTotalSec: 30 };
+
 // 出力の解像度と縦横比ごとの寸法。課金トークンは寸法から計算する
 // https://docs.byteplus.com/en/docs/modelark/model-pricing
 const dimensions: Record<string, Record<string, [number, number]>> = {
@@ -16,6 +23,18 @@ const dimensions: Record<string, Record<string, [number, number]>> = {
     '4K': { '16:9': [3840, 2160], '4:3': [3326, 2494], '1:1': [2880, 2880], '3:4': [2494, 3326], '9:16': [2160, 3840], '21:9': [4398, 1886] },
     '1080p': { '16:9': [1920, 1080], '4:3': [1664, 1248], '1:1': [1440, 1440], '3:4': [1248, 1664], '9:16': [1080, 1920], '21:9': [2206, 946] },
 };
+
+/**
+ * Seedance 2.5 の下書きタスクの作成時刻から本生成の期限を求める。
+ * @param createdAt タスクの作成時刻 (Unix ミリ秒)
+ * @returns 本生成の期限 (Unix ミリ秒)
+ */
+export function seedanceDraftExpiresAt(createdAt: number): number {
+    // ModelArk の期限延長は切り替え時刻以降に発行された ID にだけ適用される
+    // https://docs.byteplus.com/en/docs/modelark/seedance-2-6
+    const retentionDays = createdAt >= dayjs('2026-10-28T10:00:00+08:00').valueOf() ? 14 : 7;
+    return dayjs(createdAt).add(retentionDays * 24, 'hour').valueOf();
+}
 
 /**
  * Seedance のモデル定義を作る
@@ -49,7 +68,7 @@ function seedance(options: {
             resolutions: options.resolutions, durations: { min: 4, max: options.maxDuration ?? 15 }, supportsDraft: options.supportsDraft,
             referenceLimits: options.referenceLimits ?? seedanceReferenceLimits, allowsAudioOnlyReferences: options.allowsAudioOnlyReferences ?? false,
         }),
-        ...(options.supportsDraft ? { draftRetentionDays: 7 } : {}),
+        ...(options.supportsDraft ? { draftExpiresAt: seedanceDraftExpiresAt } : {}),
         /**
          * 公開された料金計算式と参照動画の最低トークン数で見積もる
          * @param input 出力設定と参照の集計
@@ -84,13 +103,13 @@ export const modelArkModels: ModelArkModel[] = [
     seedance({
         id: 'seedance-2.6', label: 'Seedance 2.6', fileLabel: 'Seedance2.6', apiModel: 'dreamina-seedance-2-6-261215',
         resolutions: ['720p', '1080p', '4K'], supportsDraft: false, maxDuration: 30, allowsAudioOnlyReferences: true,
-        referenceLimits: { image: 30, video: 10, audio: 10, total: 50, videoTotalSec: 30, audioTotalSec: 30 },
+        referenceLimits: standardLimits,
         tokenPrice: (resolution, hasVideo) => ({ '720p': [11.7, 7], '1080p': [12.8, 7.7], '4K': [5.2, 3.2] })[resolution]![hasVideo ? 1 : 0],
     }),
     seedance({
         id: 'seedance-2.6-flash', label: 'Seedance 2.6 Flash', fileLabel: 'Seedance2.6Flash', apiModel: 'dreamina-seedance-2-6-flash-261215',
         resolutions: ['480p', '720p', '1080p'], supportsDraft: false, maxDuration: 30, allowsAudioOnlyReferences: true,
-        referenceLimits: { image: 10, video: 5, audio: 5, total: 20, videoTotalSec: 30, audioTotalSec: 30 },
+        referenceLimits: flashLimits,
         tokenPrice: (resolution, hasVideo) => ({ '480p': [5.2, 3.2], '720p': [4.7, 2.8], '1080p': [4.2, 2.5] })[resolution]![hasVideo ? 1 : 0],
         promotion: {
             startsAt: '2026-12-22T21:00:00+08:00', endsAt: '2027-01-15T00:00:00+08:00', discount: 0.8,
@@ -98,13 +117,14 @@ export const modelArkModels: ModelArkModel[] = [
         },
     }),
     seedance({
-        id: 'seedance-2.5', label: 'Seedance 2.5', fileLabel: 'Seedance2.5', apiModel: 'dreamina-seedance-2-5-260628', resolutions: ['480p', '720p', '1080p'], supportsDraft: true,
-        allowsAudioOnlyReferences: true,
-        tokenPrice: (resolution, hasVideo) => hasVideo ? (resolution === '1080p' ? 7 : 6.4) : (resolution === '1080p' ? 11.7 : 10.7),
+        id: 'seedance-2.5', label: 'Seedance 2.5', fileLabel: 'Seedance2.5', apiModel: 'dreamina-seedance-2-5-260628',
+        resolutions: ['480p', '720p', '1080p', '4K'], supportsDraft: true, maxDuration: 30, allowsAudioOnlyReferences: true,
+        referenceLimits: standardLimits,
+        tokenPrice: (resolution, hasVideo) => ({ '480p': [10.7, 6.4], '720p': [10.7, 6.4], '1080p': [11.7, 7], '4K': [4.7, 2.9] })[resolution]![hasVideo ? 1 : 0],
     }),
     seedance({
         id: 'seedance-2.5-flash', label: 'Seedance 2.5 Flash', fileLabel: 'Seedance2.5Flash', apiModel: 'dreamina-seedance-2-5-flash-261115', resolutions: ['480p', '720p'], supportsDraft: false,
-        allowsAudioOnlyReferences: true,
+        allowsAudioOnlyReferences: true, maxDuration: 30, referenceLimits: flashLimits,
         tokenPrice: (_resolution, hasVideo) => hasVideo ? 4.3 : 7,
     }),
     seedance({

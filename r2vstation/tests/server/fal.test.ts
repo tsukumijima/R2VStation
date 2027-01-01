@@ -91,7 +91,7 @@ beforeAll(async () => {
     await mkdir(path.join(dataDirectory, 'cache'), { recursive: true });
     await mkdir(projectsRoot);
     fal = await startFalMock(directory);
-    config = { projectsRoot, worker: { url: 'http://127.0.0.1:9' }, modelark: { apiKey: 'mock-only', baseUrl: 'http://127.0.0.1:9/api/v3' }, fal: { apiKey: 'mock-only', baseUrl: fal.url }, budget: { monthlyLimitJpy: 1000, defaultUsdJpy: 150 } };
+    config = { projectsRoot, worker: { url: 'http://127.0.0.1:9' }, modelark: { apiKey: 'mock-only', baseUrl: 'http://127.0.0.1:9/api/v3' }, fal: { apiKey: 'mock-only', baseUrl: fal.url }, wavespeed: { apiKey: 'mock-only', baseUrl: 'http://127.0.0.1:9' }, budget: { monthlyLimitJpy: 1000, defaultUsdJpy: 150 } };
     await writeFile(path.join(dataDirectory, 'config.json'), JSON.stringify(config));
     await writeFile(path.join(dataDirectory, 'cache/usd-jpy.json'), JSON.stringify({ rate: 150, date: dayjs().format('YYYY-MM-DD'), checkedOn: dayjs().format('YYYY-MM-DD') }));
     await startServer('server');
@@ -138,7 +138,7 @@ describe('fal の H3 R2V', () => {
         for (const [kind, file] of [['image', imagePath], ['video', videoPath], ['audio', audioPath]] as const) {
             references.push({ kind, refId: randomUUID(), path: path.relative(projectsRoot, file).split(path.sep).join('/'), identity: await identify(file) });
         }
-        abilities = (await client.loader<SessionLoaderData>(route)).generation.capabilities.filter((entry) => entry.engineId === 'fal');
+        abilities = (await client.loader<SessionLoaderData>(route)).generation.capabilities.filter((entry) => entry.engineId === 'fal' && entry.model.startsWith('minimax/'));
         expect(abilities.map((entry) => entry.model)).toEqual(models);
         for (const ability of abilities) {
             expect(ability.engineLabel).toBe('fal.ai');
@@ -255,19 +255,34 @@ describe('fal の H3 R2V', () => {
         // 4K を選べるのは Seedance 2.6 なので、復元先を確認してから切り替える
         await chooseSetting(target, 'モデル', 'Seedance 2.6');
         await chooseSetting(target, '解像度', '4K');
-        await chooseSetting(target, 'エンジン', 'Kling');
+        await chooseSetting(target, 'エンジン', 'fal.ai');
+        await chooseSetting(target, 'モデル', 'Kling 4.5 Preview');
+        await target.getByText(formatEstimate(185, 1.23), { exact: true }).waitFor();
         await target.getByRole('button', { name: '解像度: 1080p', exact: true }).waitFor();
         const draftButton = target.getByRole('button', { name: 'Draft', exact: true });
         await draftButton.click();
         await waitFor('Kling Draft', async () => {
             const saved = JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).draft.engine;
-            return saved.engineId === 'kling' && saved.draft && saved.resolution === '480p';
+            return saved.engineId === 'fal' && saved.draft && saved.resolution === '480p';
         });
+        await target.getByText(formatEstimate(50, 0.33), { exact: true }).waitFor();
+        await target.screenshot({ path: path.join(directory, 'kling-fal.png') });
         await draftButton.click();
         await waitFor('Kling 1080p', async () => {
             const saved = JSON.parse(await readFile(path.join(sessionPath, 'Session.json'), 'utf8')).draft.engine;
-            return saved.engineId === 'kling' && !saved.draft && saved.resolution === '1080p';
+            return saved.engineId === 'fal' && !saved.draft && saved.resolution === '1080p';
         });
+        await chooseSetting(target, 'エンジン', 'WaveSpeedAI');
+        await chooseSetting(target, 'モデル', 'Kling 4.5 Preview');
+        await target.getByText(formatEstimate(176, 1.1685), { exact: true }).waitFor();
+        await chooseSetting(target, '解像度', '480p');
+        await target.getByText(formatEstimate(48, 0.3135), { exact: true }).waitFor();
+        expect(await draftButton.count()).toBe(0);
+        await target.screenshot({ path: path.join(directory, 'kling-wavespeed.png') });
+        await gotoApp(target, server.base + '/settings');
+        await target.getByText('WaveSpeedAI', { exact: true }).first().scrollIntoViewIfNeeded();
+        expect(await target.getByText('Kling', { exact: true }).count()).toBe(0);
+        await target.screenshot({ path: path.join(directory, 'kling-settings.png') });
     });
 
     // 3モデルの選択を実際のドロップダウンで行い、能力の選択肢と見積もりを確認する

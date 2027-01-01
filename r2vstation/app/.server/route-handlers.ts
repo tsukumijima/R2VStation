@@ -288,17 +288,32 @@ export async function operationsAction({ context, params, request }: ActionFunct
                 result = await operations.materials.save(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.jobID), z.string().optional().parse(body.name)); message = '処理した素材を入力の隣に保存しました。'; break;
             case 'discardMaterial':
                 result = await operations.materials.discard(z.string().uuid().parse(body.projectID ?? projectID), z.string().uuid().parse(body.jobID)); message = '処理した素材の一時結果を破棄しました。'; break;
+            case 'estimateFinalizations': {
+                // 同じ下書きの本生成候補をまとめて返し、解像度を選ぶ前に料金を比較できるようにする
+                const draftTakeID = z.string().uuid().parse(body.draftTakeID);
+                const quote = await operations.estimateGeneration(projectID, sessionID, undefined, draftTakeID);
+                const quotes = [quote];
+                if (quote.capabilities.resolutions.includes('4K')) {
+                    quotes.push(await operations.estimateGeneration(projectID, sessionID, undefined, draftTakeID, undefined, { finalResolution: '4K' }));
+                }
+                result = quotes.map(item => ({
+                    resolution: item.composition.engine.resolution, estimateJpy: item.cost.estimatedJpy,
+                    estimateUsd: item.cost.usd ?? null, isBillable: item.capabilities.isBillable,
+                }));
+                message = '本生成の料金を見積もりました。';
+                break;
+            }
             case 'estimateGeneration':
             case 'generate':
             case 'reserveGeneration': {
                 const options = z.object({
                     composition: compositionSchema.optional(), approvedEstimateJpy: z.number().nonnegative().optional(),
-                    draftTakeID: z.string().uuid().optional(), clientRequestId: z.string().uuid().optional(),
+                    draftTakeID: z.string().uuid().optional(), finalResolution: z.enum(['1080p', '4K']).optional(), clientRequestId: z.string().uuid().optional(),
                 }).parse(body);
                 const targetProjectID = z.string().uuid().parse(body.projectID ?? projectID);
                 const targetSessionID = z.string().uuid().parse(body.sessionID ?? sessionID);
                 if (intent === 'estimateGeneration') {
-                    result = await operations.estimateGeneration(targetProjectID, targetSessionID, options.composition, options.draftTakeID); message = '現在の入力で見積もりました。';
+                    result = await operations.estimateGeneration(targetProjectID, targetSessionID, options.composition, options.draftTakeID, undefined, { finalResolution: options.finalResolution }); message = '現在の入力で見積もりました。';
                 } else if (intent === 'generate') {
                     result = await operations.generate(targetProjectID, targetSessionID, options); message = '生成を待ち行列に追加しました。';
                 } else {

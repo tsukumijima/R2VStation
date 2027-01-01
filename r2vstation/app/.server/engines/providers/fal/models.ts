@@ -1,12 +1,15 @@
+import dayjs from 'dayjs';
 import sharp from 'sharp';
 
-import { seedanceReferenceLimits, videoCapabilities, videoRatios } from '~/.server/engines/providers/shared';
+import { klingPreview, seedanceReferenceLimits, videoCapabilities, videoRatios } from '~/.server/engines/providers/shared';
 
 import type { PreparedReference } from '~/.server/engines/adapter';
 import type { EngineSettings, ModelDefinition, PriceBreakdown, PricingInput, ReferenceProbe } from '~/.server/engines/providers/types';
 
 /** fal のモデル。キューに投入する本文をモデルごとに組み立てる */
 export interface FalModel extends ModelDefinition {
+    /** 下書き ID から本生成するモデルの送信先 */
+    readonly draftEndpoint?: string;
     /**
      * キューに投入する本文を組み立てる
      * @param engine 出力設定
@@ -20,7 +23,8 @@ export interface FalModel extends ModelDefinition {
 // fal の公開 OpenAPI に合わせ、アプリ共通の上限より厳しい制限を使う
 // https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max/reference-to-video
 const falReferenceLimits = { ...seedanceReferenceLimits, total: 12 };
-const falNotes = ['H3 系は常に音声付きで生成します。', '実際の請求額を自動取得できないため、完了後も見積もり額を今月の予算に計上します。'];
+const falBillingNote = '実際の請求額を自動取得できないため、完了後も見積もり額を今月の予算に計上します。';
+const falNotes = ['H3 系は常に音声付きで生成します。', falBillingNote];
 
 // fal H3 Max R2V の16:9の公式例。列はフレーム数、480p、768p/1080p の参照トークン数
 // https://fal.ai/models/minimax/h3-max/reference-to-video#pricing
@@ -144,8 +148,57 @@ export const falModels: FalModel[] = [
     },
     // 展開済みのプロンプトをそのまま送り、サービス側の書き換えを無効にする
     h3Max({ id: 'minimax/h3-max/reference-to-video', label: 'H3 Max', fileLabel: 'H3Max', referenceUsdPer1000: 0.02, promptExpansionMode: 'disabled' }),
-    // Turbo は参照トークンの超過単価が H3 Max より20%低い。プロンプトの書き換えは公式の既定値 balanced で送る
+    // プロンプトの書き換えは公式の既定値 balanced で送る
     // https://fal.ai/models/minimax/h3-max-turbo/reference-to-video
     // https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max-turbo/reference-to-video
-    h3Max({ id: 'minimax/h3-max-turbo/reference-to-video', label: 'H3 Max Turbo', fileLabel: 'H3MaxTurbo', referenceUsdPer1000: 0.016, promptExpansionMode: 'balanced' }),
+    h3Max({ id: 'minimax/h3-max-turbo/reference-to-video', label: 'H3 Max Turbo', fileLabel: 'H3MaxTurbo', referenceUsdPer1000: 0.02, promptExpansionMode: 'balanced' }),
+    {
+        ...klingPreview,
+        id: 'kling/v4.5-preview/reference-to-video',
+        draftEndpoint: 'kling/v4.5-preview/draft-to-video',
+        draftExpiresAt: completedAt => dayjs(completedAt).add(14, 'day').valueOf(),
+        capabilities: { ...klingPreview.capabilities, supportsDraft: true, promptMaxChars: 52000 },
+        // https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=kling/v4.5-preview/reference-to-video
+        /**
+         * 英文とその他の文字の上限を比率で合算する。
+         * @param prompt 展開後のプロンプト
+         */
+        validatePrompt(prompt) {
+            const asciiCount = prompt.match(/[\x20-\x7E\r\n\t]/g)?.length ?? 0;
+            const otherCount = Array.from(prompt).length - asciiCount;
+            // 上限ちょうどの入力を浮動小数点の誤差で拒否しないよう整数で比較する
+            if (asciiCount * 22 + otherCount * 52 > 52000 * 22) {
+                throw new Error('Kling のプロンプトは半角英数字・記号だけなら52,000文字、日本語だけなら22,000文字までです。混在する場合は割合に応じて短くしてください。');
+            }
+        },
+        /**
+         * 画像の最小寸法と縦横比を確認する。
+         * @param references 参照画像
+         * @returns 画像は枚数によらず追加料金なし
+         */
+        async inspectReferences(references) {
+            // 上限を超えた画像の縮小は fal 共通の送信処理で行う
+            for (const reference of references) {
+                const { width, height } = await sharp(reference.filePath).metadata();
+                if (Math.min(width, height) < 300 || width / height < 0.4 || width / height > 2.5) {
+                    throw new Error('Kling の参照画像は幅・高さともに300px以上、縦横比は 2:5〜5:2 にしてください。');
+                }
+            }
+            return { referenceTokens: 0 };
+        },
+        /**
+         * https://fal.ai/models/kling/v4.5-preview/reference-to-video
+         * @param input 出力設定
+         * @returns 指定した解像度と尺に応じた料金
+         */
+        price({ engine }) {
+            const notes = [falBillingNote];
+            if (engine.resolution === '480p') notes.push('下書きは14日以内に別料金で 1080p に変換できます。');
+            return { usd: engine.duration * (engine.resolution === '480p' ? 0.066 : 0.246), notes };
+        },
+        buildRequest: (engine, prompt, references) => ({
+            prompt, image_urls: references.map((reference) => reference.url),
+            duration: engine.duration, resolution: engine.resolution, aspect_ratio: engine.ratio.toLowerCase(),
+        }),
+    },
 ];

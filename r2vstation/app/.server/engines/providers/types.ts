@@ -74,10 +74,20 @@ export interface ModelDefinition {
     /** テイクのファイル名に入れる名前 (Take01_<fileLabel>.mp4) */
     readonly fileLabel: string;
     readonly capabilities: ModelCapabilities;
+    /** 提供元の標準と異なる参照表記 */
+    readonly formatReference?: ProviderDefinition['formatReference'];
+    /**
+     * 文字数だけでは判定できない入力制限を検証する。
+     * @param prompt 参照チップと定型文を展開した送信全文
+     */
+    validatePrompt?(prompt: string): void;
     /** 指定した場合は提供元の割引に優先する */
     readonly promotion?: PricingPromotion;
-    /** 下書きを本生成に使える日数 (下書きに対応しないモデルは省略) */
-    readonly draftRetentionDays?: number;
+    /** 期限が記録されていない下書きの本生成期限を求める。
+     * @param startedAt 提供元ごとの起算時刻 (Unix ミリ秒)
+     * @returns 本生成の期限 (Unix ミリ秒)
+     */
+    readonly draftExpiresAt?: (startedAt: number) => number;
     /**
      * 参照の形式を検証し、課金に使う参照トークン数を求める
      * @param references 見積もりのために読み取った参照

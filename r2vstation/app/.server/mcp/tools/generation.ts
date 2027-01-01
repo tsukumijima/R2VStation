@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 import { evaluateAutoPolicy } from '~/.server/auto-policy';
 import { readOnly, sessionInput, strictInput, textResult, uuidString, type McpToolContext } from '~/.server/mcp/shared';
 
@@ -5,7 +7,10 @@ import { readOnly, sessionInput, strictInput, textResult, uuidString, type McpTo
 // composition を直接受け取ると PromptDoc と参照の身元のスキーマがツール定義を大きくするため、受け取らない
 // 古い手順の composition を黙って捨てると、意図と違う保存済みの下書きで課金のある投入へ進むため、知らない引数は断る
 const draftHint = 'composition は廃止しました。save_prompt_draft と edit_session_references で下書きを保存してから呼び出してください。';
-const generationShape = { ...sessionInput, draftTakeID: uuidString.optional().describe('本生成する下書きテイク') };
+const generationShape = {
+    ...sessionInput, draftTakeID: uuidString.optional().describe('本生成元 (既定 1080p)'),
+    finalResolution: z.enum(['1080p', '4K']).optional(),
+};
 const submissionInput = strictInput({ ...generationShape, clientRequestId: uuidString.optional().describe('再送用の同一 ID') }, draftHint);
 
 /** 生成の見積もり・予約・投入・取り消しと、自律生成ポリシーのツールを登録する。
@@ -13,12 +18,12 @@ const submissionInput = strictInput({ ...generationShape, clientRequestId: uuidS
  */
 export function registerGenerationTools({ server, operations }: McpToolContext): void {
     server.registerTool('estimate_generation', {
-        description: '保存済みの下書きの見積もり (円)・送信する全文・自律生成枠の判定・能力表を返します。',
+        description: '下書きの見積額・送信全文・自律生成枠・能力表を返します。',
         inputSchema: strictInput(generationShape, draftHint), annotations: readOnly,
-    }, async ({ projectID, sessionID, draftTakeID }) => {
+    }, async ({ projectID, sessionID, draftTakeID, finalResolution }) => {
         const session = (await operations.openProject(projectID, { includeTileMetadata: false })).sessions.find((item) => item.id === sessionID);
         if (!session) throw new Error('セッションが見つかりません。');
-        const quote = await operations.estimateGeneration(projectID, sessionID, undefined, draftTakeID, session);
+        const quote = await operations.estimateGeneration(projectID, sessionID, undefined, draftTakeID, session, { finalResolution });
         const size = session.kind === 'image' ? quote.composition.engine.imageCount ?? 1 : 1;
         const decision = evaluateAutoPolicy(session, quote.composition.engine.engineId, { takes: size, credits: quote.cost.credits ?? 0, jpy: quote.cost.estimatedJpy }, quote.capabilities.engineLabel);
         return textResult({
@@ -31,19 +36,19 @@ export function registerGenerationTools({ server, operations }: McpToolContext):
     });
 
     server.registerTool('reserve_generation', {
-        description: '保存済みの下書きを承認待ちに予約します。投入は人が画面で行います。',
+        description: '下書きを予約します。投入には人の承認が必要です。',
         inputSchema: submissionInput,
-    }, async ({ projectID, sessionID, draftTakeID, clientRequestId }) => {
-        const take = await operations.reserveGeneration(projectID, sessionID, { draftTakeID, clientRequestId });
+    }, async ({ projectID, sessionID, draftTakeID, finalResolution, clientRequestId }) => {
+        const take = await operations.reserveGeneration(projectID, sessionID, { draftTakeID, finalResolution, clientRequestId });
         return textResult({ message: '承認待ちに予約しました。人が画面で確認して投入してください。', takeID: take.id, groupID: take.groupID, groupSize: take.groupSize, status: take.status, cost: take.cost });
     });
 
     server.registerTool('submit_generation', {
-        description: '自律生成ポリシーの枠内で保存済みの下書きを投入します。枠外なら理由と残りの枠を返します。',
+        description: '自律生成枠内で下書きを投入し、枠外なら理由と残量を返します。',
         inputSchema: submissionInput,
-    }, async ({ projectID, sessionID, draftTakeID, clientRequestId }) => {
+    }, async ({ projectID, sessionID, draftTakeID, finalResolution, clientRequestId }) => {
         try {
-            const take = await operations.submitAutonomousGeneration(projectID, sessionID, { draftTakeID, clientRequestId, via: 'mcp' });
+            const take = await operations.submitAutonomousGeneration(projectID, sessionID, { draftTakeID, finalResolution, clientRequestId, via: 'mcp' });
             return textResult({ message: '自律生成ポリシーの枠内で、生成を待ち行列に追加しました。', takeID: take.id, groupID: take.groupID, groupSize: take.groupSize, status: take.status, cost: take.cost });
         } catch (error) {
             // ポリシーの枠を超えたときは、残りの枠を読める形で返す
@@ -54,7 +59,7 @@ export function registerGenerationTools({ server, operations }: McpToolContext):
     });
 
     server.registerTool('cancel_generation', {
-        description: '予約と自律生成で入れた未投入のテイクを取り消します。人の承認分は取り消せません。',
+        description: '投入前の予約・自律生成を取り消します。人の承認分は対象外です。',
         inputSchema: { ...sessionInput, takeID: uuidString },
     }, async ({ projectID, sessionID, takeID }) => {
         await operations.cancelGeneration(projectID, sessionID, takeID, (take) => {
@@ -66,7 +71,7 @@ export function registerGenerationTools({ server, operations }: McpToolContext):
     });
 
     server.registerTool('get_session_auto_policy', {
-        description: '自律生成ポリシーと消費量・残りの枠を返します。変更は人が画面で行います。',
+        description: '自律生成ポリシーと消費量・残量を返します。変更は画面限定です。',
         inputSchema: sessionInput, annotations: readOnly,
     }, async ({ projectID, sessionID }) => textResult(await operations.readSessionAutoPolicy(projectID, sessionID)));
 }

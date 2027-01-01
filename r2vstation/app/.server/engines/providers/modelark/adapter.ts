@@ -7,11 +7,11 @@ import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 
 import { SubmissionUnknownError, TransientPollError } from '~/.server/engines/adapter';
-import { modelArkModels } from '~/.server/engines/providers/modelark/models';
+import { modelArkModels, seedanceDraftExpiresAt } from '~/.server/engines/providers/modelark/models';
 import { mapReferences, prepareReferenceImage, probeVideoStreams, readDataUri, referenceCacheDirectory, transcodeReference } from '~/.server/engines/references';
 import { transfer } from '~/.server/transfer';
 
-import type { EngineAdapter, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
+import type { EngineAdapter, GenerationConnection, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
 import type { ProviderContext } from '~/.server/engines/providers/types';
 import type { ReferenceDelivery } from '~/.server/engines/references';
 import type { Composition, Take } from '~/.server/schema';
@@ -21,7 +21,7 @@ const taskSchema = z.object({
     content: z.object({ video_url: z.string().url().optional() }).optional(),
     usage: z.object({ completion_tokens: z.number().nonnegative().optional() }).optional(),
     error: z.object({ message: z.string() }).optional(),
-    updated_at: z.number().optional(),
+    created_at: z.number().optional(), updated_at: z.number().optional(),
 });
 
 /** ModelArk のタスク API を呼ぶ。実行先は設定の baseUrl だけで決まる。 */
@@ -103,7 +103,7 @@ export class ModelArkAdapter implements EngineAdapter {
         const content: Record<string, unknown>[] = [{ type: 'text', text: take.sentPrompt ?? '' }];
         for (const reference of references) content.push({ type: `${reference.kind}_url`, [`${reference.kind}_url`]: { url: reference.url }, role: `reference_${reference.kind}` });
         // 本生成では下書きのタスクだけを指定し、変更できない入力項目を再送しない
-        const body = draftTaskID ? { model: modelId, content: [{ type: 'draft_task', draft_task: { id: draftTaskID } }], resolution: '1080p' } : {
+        const body = draftTaskID ? { model: modelId, content: [{ type: 'draft_task', draft_task: { id: draftTaskID } }], resolution: take.engine.resolution.toLowerCase() } : {
             model: modelId, content, resolution: take.engine.draft ? '480p' : take.engine.resolution.toLowerCase(),
             ratio: take.engine.ratio, duration: take.engine.duration, generate_audio: take.engine.generateAudio, draft: take.engine.draft || undefined,
         };
@@ -117,14 +117,18 @@ export class ModelArkAdapter implements EngineAdapter {
     /** タスクの現在の状態と結果 URL を取得する。
      * @param engineJobId タスク ID
      * @param signal 終了通知
+     * @param _connection 接続情報 (ModelArk では未使用)
+     * @param take 下書きかどうかを判定するテイク
      * @returns 正規化した状態と実績トークン数
      */
-    async poll(engineJobId: string, signal: AbortSignal): Promise<PollResult> {
+    async poll(engineJobId: string, signal: AbortSignal, _connection?: GenerationConnection, take?: Take): Promise<PollResult> {
         const task = await this.request('/' + encodeURIComponent(engineJobId), { signal });
         const status = task.status === 'queued' || task.status === 'running' || task.status === 'succeeded' ? task.status :
             ['failed', 'cancelled'].includes(task.status ?? '') ? 'failed' : 'unknown';
         const providerCompletedAt = status === 'succeeded' && task.updated_at ? new Date(task.updated_at * 1000).toISOString() : undefined;
-        return { status, providerCompletedAt, videoUrl: task.content?.video_url, tokens: task.usage?.completion_tokens, error: task.error?.message ?? (status === 'failed' ? `タスクの状態: ${task.status}` : undefined) };
+        // ローカルの投入時刻とタスク作成時刻が期限延長の境界をまたぐ場合も、提供元の作成時刻を優先する
+        const draftExpiresAt = take?.engine?.draft && task.created_at !== undefined ? seedanceDraftExpiresAt(task.created_at * 1000) : undefined;
+        return { status, providerCompletedAt, draftExpiresAt, videoUrl: task.content?.video_url, tokens: task.usage?.completion_tokens, error: task.error?.message ?? (status === 'failed' ? `タスクの状態: ${task.status}` : undefined) };
     }
 
     /** 結果をメモリへ全量保持せず、一時ファイルへ保存する。
@@ -142,12 +146,15 @@ export class ModelArkAdapter implements EngineAdapter {
      * @returns 検証済みのタスク
      */
     private async request(suffix: string, init: RequestInit) {
+        const timeout = init.method === 'POST' && typeof init.body === 'string'
+            ? 30000 + Math.ceil(Buffer.byteLength(init.body) / (128 * 1024)) * 1000
+            : 30000;
         let response: Response;
         // 受付前の拒否と、受付後に応答だけを失った可能性のある失敗を区別する
         try {
             response = await fetch(this.context.config.modelark.baseUrl.replace(/\/$/, '') + '/contents/generations/tasks' + suffix, {
                 ...init, headers: { Authorization: `Bearer ${this.context.config.modelark.apiKey}`, 'Content-Type': 'application/json' },
-                signal: AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(30000)]),
+                signal: AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(timeout)]),
             });
         } catch (error) {
             if (init.method === 'POST') throw new SubmissionUnknownError('投入できたか確認できません。エンジン側の履歴を確認してください。自動で再投入は行いません。', { cause: error });

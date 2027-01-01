@@ -1,8 +1,8 @@
 import { formatReference } from '~/.server/engines/prompt';
+import { alibabaProvider } from '~/.server/engines/providers/alibaba';
 import { falProvider } from '~/.server/engines/providers/fal';
 import { googleProvider } from '~/.server/engines/providers/google';
 import { higgsfieldProvider } from '~/.server/engines/providers/higgsfield';
-import { klingProvider } from '~/.server/engines/providers/kling';
 import { modelArkProvider } from '~/.server/engines/providers/modelark';
 import { openAIProvider } from '~/.server/engines/providers/openai';
 import { waveSpeedProvider } from '~/.server/engines/providers/wavespeed';
@@ -16,7 +16,7 @@ import type { EngineSettings, ModelDefinition, ProviderContext, ProviderDefiniti
  */
 export const providers: readonly ProviderDefinition[] = [
     modelArkProvider,
-    klingProvider,
+    alibabaProvider,
     falProvider,
     waveSpeedProvider,
     higgsfieldProvider,
