@@ -258,7 +258,37 @@ export function ReferencePanel({
                 </div>
             ) : (
                 <div className={`${styles['reference-panel__items']} scrollbar-thin`} style={layout === 'grid' && heightPx !== undefined ? { height: heightPx } : undefined}>
-                    {/* 参照が多くて欄がスクロールしても押せるように、追加は格子の先頭に置く */}
+                    <DndContext
+                        sensors={sensors}
+                        collisionDetection={closestCenter}
+                        accessibility={sortableAccessibility(id => references.find(reference => reference.refId === id)?.name ?? '参照')}
+                        onDragEnd={handleDragEnd}
+                    >
+                        <SortableContext
+                            items={orderedReferences.value.map(reference => reference.refId)}
+                            strategy={layout === 'grid' ? rectSortingStrategy : horizontalListSortingStrategy}
+                        >
+                            {orderedReferences.value.map(reference => (
+                                <ReferenceTile
+                                    key={reference.refId}
+                                    reference={reference}
+                                    label={labels.value.get(reference.refId) ?? ''}
+                                    onPreview={() => {
+                                        if (reference.isMissing !== true) {
+                                            setLightboxRef(reference.refId);
+                                        }
+                                    }}
+                                    onToggleIncludeAudio={onToggleIncludeAudio !== undefined
+                                        ? () => onToggleIncludeAudio(reference.refId, reference.includeAudio === false)
+                                        : undefined}
+                                    onOpenMenu={(position) => {
+                                        menu.value = { refId: reference.refId, position };
+                                    }}
+                                />
+                            ))}
+                        </SortableContext>
+                    </DndContext>
+                    {/* 追加ボタンは最後の参照の右側に置き、行が埋まったら次の行の先頭に折り返す */}
                     {usesReferences === true && (
                         <Dropdown placement="bottom-start">
                             <DropdownTrigger>
@@ -290,36 +320,6 @@ export function ReferencePanel({
                             </DropdownMenu>
                         </Dropdown>
                     )}
-                    <DndContext
-                        sensors={sensors}
-                        collisionDetection={closestCenter}
-                        accessibility={sortableAccessibility(id => references.find(reference => reference.refId === id)?.name ?? '参照')}
-                        onDragEnd={handleDragEnd}
-                    >
-                        <SortableContext
-                            items={orderedReferences.value.map(reference => reference.refId)}
-                            strategy={layout === 'grid' ? rectSortingStrategy : horizontalListSortingStrategy}
-                        >
-                            {orderedReferences.value.map(reference => (
-                                <ReferenceTile
-                                    key={reference.refId}
-                                    reference={reference}
-                                    label={labels.value.get(reference.refId) ?? ''}
-                                    onPreview={() => {
-                                        if (reference.isMissing !== true) {
-                                            setLightboxRef(reference.refId);
-                                        }
-                                    }}
-                                    onToggleIncludeAudio={onToggleIncludeAudio !== undefined
-                                        ? () => onToggleIncludeAudio(reference.refId, reference.includeAudio === false)
-                                        : undefined}
-                                    onOpenMenu={(position) => {
-                                        menu.value = { refId: reference.refId, position };
-                                    }}
-                                />
-                            ))}
-                        </SortableContext>
-                    </DndContext>
                     <input
                         ref={fileInputRef}
                         type="file"

@@ -32,7 +32,7 @@ const PROJECT_SECTIONS: NavEntry[] = [
     { key: 'sessions', label: 'セッション', icon: 'solar:clapperboard-play-linear' },
     // { key: 'vcon', label: 'Vコンテ', icon: 'solar:clapperboard-edit-linear' },
     { key: 'previs', label: 'プリビズ', icon: 'solar:camera-linear' },
-    { key: 'materials', label: '素材', icon: 'solar:magic-stick-3-linear' },
+    { key: 'materials', label: '素材', icon: 'solar:gallery-wide-linear' },
 ];
 
 /** 作品をまたぐグローバルセクション (作品の切り替え・管理は各画面左上の作品ボタンとモーダルで行う) */

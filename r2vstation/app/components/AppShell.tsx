@@ -166,7 +166,7 @@ export function AppShell({
                         widthPx={effectiveFormWidth}
                         minWidthPx={FORM_PANE_MIN_PX}
                         restMinWidthPx={MAIN_PANE_MIN_PX}
-                        ariaLabel="フォームと結果の流れの幅を調整"
+                        ariaLabel="フォームとテイク一覧の幅を調整"
                         onDraggingChange={(dragging) => {
                             isResizing.value = dragging;
                         }}

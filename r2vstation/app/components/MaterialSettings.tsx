@@ -39,12 +39,12 @@ const ANIME_DEHALO_PRESETS: {
 export const MATERIAL_TOOLS: { id: MaterialToolId; label: string; kind: 'image' | 'video'; icon: string; runLabel: string; description: string }[] = [
     { id: 'image-ben3', label: 'BEN3', kind: 'image', icon: 'solar:scissors-square-linear', runLabel: '背景を除去', description: '前景を切り抜いて、透過 PNG を作ります。' },
     { id: 'image-rmbg', label: 'RMBG 2.0', kind: 'image', icon: 'solar:scissors-square-linear', runLabel: '背景を除去', description: '前景を切り抜いて、透過 PNG を作ります。' },
-    { id: 'image-anime-matte', label: 'アニメ', kind: 'image', icon: 'solar:pen-linear', runLabel: '背景を除去', description: 'アニメ調の画像で、細い主線や毛先を残しつつ、髪の輪の内側のような背景も抜いて透過 PNG を作ります。' },
+    { id: 'image-anime-matte', label: 'アニメ', kind: 'image', icon: 'solar:scissors-square-linear', runLabel: '背景を除去', description: 'アニメ調の画像で、細い主線や毛先を残しつつ、髪の輪の内側のような背景も抜いて透過 PNG を作ります。' },
     { id: 'image-color-deburn', label: '色ムラ', kind: 'image', icon: 'solar:paint-roller-linear', runLabel: '色ムラを除去', description: '生成画像の塗りに出る色ムラや縞模様を均します。主線・瞳・頬の赤みと透明度はそのまま残します。' },
-    { id: 'image-anime-dehalo', label: '撮影馴染み', kind: 'image', icon: 'solar:sun-2-linear', runLabel: '撮影馴染みを適用', description: '瞳や実写背景を壊さずに輪郭の白い硬さ (ハロー) を抑え、暗沈みと彩度低下を自然に復元します。' },
+    { id: 'image-anime-dehalo', label: '撮影馴染み', kind: 'image', icon: 'solar:stars-minimalistic-linear', runLabel: '撮影馴染みを適用', description: '瞳や実写背景を壊さずに輪郭の白い硬さ (ハロー) を抑え、暗沈みと彩度低下を自然に復元します。' },
     { id: 'video-ben3', label: 'BEN3', kind: 'video', icon: 'solar:scissors-square-linear', runLabel: '背景を除去', description: 'フレームごとに背景を除去し、ちらつきを抑えます。' },
     { id: 'video-rmbg', label: 'RMBG 2.0', kind: 'video', icon: 'solar:scissors-square-linear', runLabel: '背景を除去', description: 'フレームごとに背景を除去し、ちらつきを抑えます。' },
-    { id: 'video-anime-dehalo', label: '撮影馴染み', kind: 'video', icon: 'solar:sun-2-linear', runLabel: '撮影馴染みを適用', description: '人物マスクの内側だけで輪郭の白い硬さを抑え、実写背景を守りながら明るさと彩度を復元します。' },
+    { id: 'video-anime-dehalo', label: '撮影馴染み', kind: 'video', icon: 'solar:stars-minimalistic-linear', runLabel: '撮影馴染みを適用', description: '人物マスクの内側だけで輪郭の白い硬さを抑え、実写背景を守りながら明るさと彩度を復元します。' },
     { id: 'matanyone2', label: 'MatAnyone2', kind: 'video', icon: 'solar:layers-linear', runLabel: 'マットを作る', description: '髪の毛のような細かい輪郭まで追いかけて切り抜きます。' },
     { id: 'sam3', label: 'SAM 3.1', kind: 'video', icon: 'solar:magic-stick-3-linear', runLabel: '切り抜く', description: '説明文 (英語) で指定した対象を追いかけて切り抜きます。' },
 ];

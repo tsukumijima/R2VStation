@@ -21,6 +21,7 @@
     // 設定の並び。狭い画面では折り返して、すべての項目を見せる
     // 枠線のある項目どうしが接して見えないよう、間を 4px 空ける
     &__settings {
+        container: generation-settings / inline-size;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -38,6 +39,39 @@
         color: rgb(var(--text-light));
         font-size: 13px;
         white-space: nowrap;
+    }
+
+    &__draft-description {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+    }
+
+    // フォームの幅に合わせて、本生成の解像度はツールチップで確認できるようにする
+    @container generation-settings (max-width: 760px) {
+        &__draft-description {
+            display: none;
+        }
+
+        .generate-bar__settings &__chip {
+            min-width: 0;
+            gap: 4px;
+            padding: 0 8px;
+        }
+
+        &__chip--select > iconify-icon:last-of-type {
+            display: none;
+        }
+    }
+
+    // フォームが狭くても、詳細設定だけが次の行へ折り返さないようにする
+    @container generation-settings (max-width: 400px) {
+        .generate-bar__settings &__chip,
+        &__draft-resolution {
+            gap: 2px;
+            padding: 0 4px;
+            font-size: 12px;
+        }
     }
 
     // 狭い画面では、見積もりと生成ボタンを次の行へ送る (エンジンとモデルの名前を潰さない)
@@ -79,6 +113,7 @@
         display: flex;
         align-items: center;
         flex: 1 0 auto;
+        max-width: 100%;
         justify-content: flex-end;
         gap: 2px;
     }
@@ -129,18 +164,27 @@
     // スマホでは設定を少ない行に収める
     // 選べることは枠線と薄い背景で分かるので、末尾の下向き矢印を外して幅を詰める
     @media (max-width: 767px) {
+        .generate-bar__submit &__estimate {
+            padding: 0;
+        }
+
+        // 料金を含む確定ボタンの幅を確保し、見積もりと並べても画面内に収める
+        .generate-bar__submit &__generate {
+            padding: 0 4px;
+        }
+
         &__settings,
         &__main {
             gap: 4px;
         }
 
         // HeroUI のボタンの余白 (px-4) より優先させるため、親のクラスを付けて詳細度を上げる
-        .generate-bar &__chip {
+        .generate-bar__main &__chip {
             gap: 4px;
             padding: 0 8px;
         }
 
-        .generate-bar &__chip--select > iconify-icon:last-of-type {
+        .generate-bar__main &__chip--select > iconify-icon:last-of-type {
             display: none;
         }
     }

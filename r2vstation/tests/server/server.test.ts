@@ -358,8 +358,8 @@ describe('開発サーバーの loader・action と素材ツール', () => {
             });
             try {
                 await gotoApp(page, `${server.base}${cutRoute}`);
-                // 格子で両方のテイクを選んでから、カット一覧へ切り替える
-                await page.getByRole('button', { name: /^格子/ }).click();
+                // グリッドで両方のテイクを選んでから、カット一覧へ切り替える
+                await page.getByRole('button', { name: /^グリッド/ }).click();
                 await page.locator(`[data-grid-take-id="${take.id}"]`).click();
                 await page.locator(`[data-grid-take-id="${copy.id}"]`).click({ modifiers: ['Control'] });
                 await page.getByRole('button', { name: /^カット一覧/ }).click();
@@ -384,7 +384,7 @@ describe('開発サーバーの loader・action と素材ツール', () => {
                 await page.keyboard.press('Digit0');
                 await waitFor('cut rating cleared by key', async () => (await analyzedTake('three-cuts.mp4')).cuts[2].rating === null || undefined);
 
-                // カット一覧のメニューは、格子の選択ではなく選んだカットのテイクにだけかけ、項目にテイクの名前を出す
+                // カット一覧のメニューは、グリッドの選択ではなく選んだカットのテイクにだけかけ、項目にテイクの名前を出す
                 await row(take.id, 2).click({ button: 'right' });
                 const menu = page.getByRole('menu');
                 await menu.getByRole('menuitem', { name: `Take${numberOf(take.id)} を不採用にする` }).click();
@@ -742,4 +742,44 @@ describe('開発サーバーの loader・action と素材ツール', () => {
             expect(materialEvents.count).toBeGreaterThan(0);
         });
     });
+});
+
+it('生成バーの設定が1段に収まり、詳細設定で続けてオフにした音声と余白カットが再読み込み後も残る', async () => {
+    const project = await client.action('/', { intent: 'createProject', name: 'Generation Settings' });
+    const projectPath = `/projects/${project.id}`;
+    const session = await client.action(projectPath, { intent: 'createSession', name: 'Video' });
+    const browser = await launchBrowser();
+    try {
+        const page = await openIsolatedPage(browser, { width: 1200, height: 750 });
+        await gotoApp(page, `${server.base}${projectPath}/sessions/${session.id}`);
+        const trigger = page.getByRole('button', { name: /^詳細設定/ });
+        await trigger.waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        // 下書きと本生成のどちらでも、設定欄の全項目が同じ高さに並ぶ
+        for (const isDraft of [true, false]) {
+            const draft = page.getByRole('button', { name: 'Draft', exact: true });
+            if (await draft.getAttribute('aria-pressed') !== String(isDraft)) await draft.click();
+            const centers = await trigger.evaluate(button => Array.from(button.parentElement!.children, item => {
+                const bounds = item.getBoundingClientRect();
+                return bounds.y + bounds.height / 2;
+            }));
+            expect(Math.max(...centers) - Math.min(...centers)).toBeLessThan(1);
+        }
+        await trigger.click();
+        const audio = page.getByRole('menuitemcheckbox', { name: /^音声を生成/ });
+        const trim = page.getByRole('menuitemcheckbox', { name: /^参照画像の余白カット/ });
+        await audio.click();
+        expect(await trim.getAttribute('aria-checked')).toBe('true');
+        await trim.click();
+        await expect.poll(async () => {
+            const saved = JSON.parse(await readFile(path.join(projectsRoot, session.path, 'Session.json'), 'utf8'));
+            return saved.draft.engine;
+        }).toMatchObject({ generateAudio: false, shouldTrimReferenceMargins: false });
+        await page.reload();
+        await trigger.click();
+        expect(await audio.getAttribute('aria-checked')).toBe('false');
+        expect(await trim.getAttribute('aria-checked')).toBe('false');
+    } finally {
+        await browser.close();
+    }
 });

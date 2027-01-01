@@ -56,9 +56,9 @@ const UNRATED_SCOPES: Record<UnratedScope, { label: string; summary: string }> =
  * label はボタンに出す短い名前、name は読み上げに使う正式な名前 (表示の名前で始める)。
  */
 const FEED_VIEWS: { key: FeedView; label: string; name: string; description: string; icon: string; isVideoOnly?: boolean }[] = [
-    { key: 'flow', label: '流れ', name: '流れ', description: '生成ごとのカードを縦に並べます', icon: 'solar:hamburger-menu-linear' },
-    { key: 'grid', label: '格子', name: '格子', description: '縮小画像を並べます', icon: 'solar:widget-4-linear' },
-    { key: 'cuts', label: 'カット', name: 'カット一覧', description: '条件に合うカットを並べ、まとめて書き出します', icon: 'solar:scissors-linear', isVideoOnly: true },
+    { key: 'flow', label: 'リスト', name: 'リスト', description: 'テイクごとのカードを縦に並べて確認できます', icon: 'material-symbols:view-agenda-outline' },
+    { key: 'grid', label: 'グリッド', name: 'グリッド', description: '縮小サムネイルを一覧で並べて見比べられます', icon: 'solar:widget-4-linear' },
+    { key: 'cuts', label: 'カット', name: 'カット一覧', description: '条件に合うカットを並べてまとめて書き出せます', icon: 'solar:clapperboard-open-linear', isVideoOnly: true },
 ];
 
 /** モデルの絞り込みで、手で追加したテイク (生成の記録がない) をまとめる名前 */
@@ -81,7 +81,7 @@ const KEYBOARD_SHORTCUT_GROUPS: { title: string; icon: string; items: { keys: st
         items: [
             { keys: ['↑', '↓'], description: '前後のカードへ移動 (←→ も可・Shift で範囲選択)' },
             { keys: ['[', ']'], description: '前後のカットへ移動 (ループ時はその区間を再生)' },
-            { keys: ['Enter'], description: 'カット一覧で選んだカットを流れ表示で開く' },
+            { keys: ['Enter'], description: 'カット一覧で選んだカットをリスト表示で開く' },
             { keys: ['Space'], description: 'カット一覧で選んだカットをクイックルックで再生 (開いたまま ↑↓ で切り替え)' },
             { keys: ['Ctrl', 'A'], description: '表示中のテイク・カットをすべて選択' },
         ],
@@ -137,7 +137,7 @@ const IMAGE_KEYBOARD_SHORTCUT_GROUPS: { title: string; icon: string; items: { ke
 /** 選んでいないカードに渡す本生成の選択肢 (毎回同じ配列を渡し、カードを描き直さないため) */
 const NO_FINALIZE_OPTIONS: FinalizeOption[] = [];
 
-/** 結果の流れの1枚のカード (動画は1本、画像は同時に作った組) */
+/** テイク一覧の1枚のカード (動画は1本、画像は同時に作った組) */
 interface Card {
     /** カードの識別子 (先頭のテイク) */
     id: string;
@@ -155,7 +155,7 @@ interface TakePanelProps {
     initialTakeId: string | null;
     /** 選んでいるテイクが変わったことを伝える (isExplicit は利用者が選んだか。URL を移すのは呼び出し側) */
     onCurrentTakeChange: (takeId: string, isExplicit: boolean) => void;
-    /** 'desktop' は右端に地図を置き、'mobile' は結果の流れだけを画面いっぱいに出す */
+    /** 'desktop' は右端に地図を置き、'mobile' はテイク一覧だけを画面いっぱいに出す */
     layout: 'desktop' | 'mobile';
     /** 承認待ちと待ち行列のテイクの送る内容と見積もり */
     approvals: ApprovalItem[];
@@ -318,7 +318,7 @@ function matchesCut(take: TakeItem, cut: TakeCutItem, rating: RatingFilter, unra
 }
 
 /**
- * 番号の順に並んだテイクを、結果の流れのカードにまとめる (画像は同時に作った組ごと)
+ * 番号の順に並んだテイクを、テイク一覧のカードにまとめる (画像は同時に作った組ごと)
  *
  * @param takes 番号と組の中の順で並べたテイク
  * @param kind セッションの種類
@@ -348,7 +348,7 @@ function toCards(takes: readonly TakeItem[], kind: SessionKind): Card[] {
 
 
 /**
- * 結果の流れ: 生成ごとのカードを縦に積み (新しいものが下)、上部に絞り込み、右端に番号付きの地図を置く
+ * テイク一覧: 生成ごとのカードを縦に積み (新しいものが下)、上部に絞り込み、右端に番号付きの地図を置く
  *
  * 開いたときと自分で生成したときは一番下 (最新) を見せ、上へ戻ったら「最新へ」を出す。
  * 選択は Finder と同じモデル (EntryListSelection) で、複数選択中の評価と不採用は選択の全件にかかる。
@@ -379,7 +379,7 @@ export function TakePanel(props: TakePanelProps) {
     const menu = useSignal<{ takeId: string; position: ContextMenuPosition; targetIds?: string[] } | null>(null);
     // テイクごとに繰り返し再生するカット (カットを押して選んだときだけ。再生位置に合わせた自動の選択では繰り返さない)
     const loopCutIds = useSignal<ReadonlyMap<string, string>>(new Map());
-    // 画像のセッションで、画面に見えている要素 (流れはカード、格子はテイク) と見え始めた時刻
+    // 画像のセッションで、画面に見えている要素 (リストはカード、グリッドはテイク) と見え始めた時刻
     const imageVisibleIds = useSignal<ReadonlySet<string>>(new Set());
     const imageVisibleSinceRef = useRef(new Map<string, number>());
     // 情報のダイアログで見ているテイク (閉じているときは null)
@@ -492,7 +492,7 @@ export function TakePanel(props: TakePanelProps) {
     const cardOf = (takeId: string | null) => takeId === null ? undefined : cards.value.find(card => card.takes.some(take => take.takeId === takeId));
 
     /**
-     * 結果の流れを一番下 (最新) へ送る
+     * テイク一覧を一番下 (最新) へ送る
      *
      * @param behavior スクロールの動き方
      */
@@ -506,7 +506,7 @@ export function TakePanel(props: TakePanelProps) {
     };
 
     /**
-     * カードを結果の流れの中央に寄せる (格子の表示では見える位置まで送る)
+     * カードをテイク一覧の中央に寄せる (グリッドの表示では見える位置まで送る)
      *
      * @param takeId カードに含まれるテイク
      * @param behavior スクロールの動き方
@@ -730,7 +730,7 @@ export function TakePanel(props: TakePanelProps) {
     };
 
     /**
-     * 結果の流れのカードでカットを選び、そのカットの先頭へ移る (押して選んだカットは、ループ再生中にその区間だけを繰り返す)
+     * テイク一覧のカードでカットを選び、そのカットの先頭へ移る (押して選んだカットは、ループ再生中にその区間だけを繰り返す)
      *
      * @param cardId カード
      * @param take カットを含むテイク
@@ -753,7 +753,7 @@ export function TakePanel(props: TakePanelProps) {
     /**
      * 前後のカットへ移る ([ と ] のキー)
      *
-     * 流れの表示ではカードのプレイヤーをそのカットの先頭へ移し、格子の表示では再生中の動画だけを移す。
+     * リスト表示ではカードのプレイヤーをそのカットの先頭へ移し、グリッドの表示では再生中の動画だけを移す。
      *
      * @param takeId 対象のテイク
      * @param step 1 なら次、-1 なら前
@@ -795,7 +795,7 @@ export function TakePanel(props: TakePanelProps) {
         cutAnchorIndex.value = result.anchorIndex;
         currentCutKey.value = result.currentUUID;
         const entry = result.currentUUID !== null ? cutEntries.value.find(item => item.key === result.currentUUID) : undefined;
-        // 流れの表示へ戻ったときにも同じカットを選んでいるよう、テイクごとの選んでいるカットにも記録する
+        // リスト表示へ戻ったときにも同じカットを選んでいるよう、テイクごとの選んでいるカットにも記録する
         if (entry !== undefined) {
             selectCut(entry.take.takeId, entry.cut.cutId);
         }
@@ -856,7 +856,7 @@ export function TakePanel(props: TakePanelProps) {
     };
 
     /**
-     * カット一覧のカットを、流れの表示で開いてそのカットの先頭へ移る
+     * カット一覧のカットを、リスト表示で開いてそのカットの先頭へ移る
      *
      * @param entry 開くカット
      */
@@ -921,7 +921,7 @@ export function TakePanel(props: TakePanelProps) {
      *
      * @param step 1 なら次、-1 なら前
      * @param isExtending Shift を押しているなら範囲を選ぶ
-     * @param unit 'take' は1件ずつ、'card' はカードごと (画像の組)、'row' は格子の1行ずつ
+     * @param unit 'take' は1件ずつ、'card' はカードごと (画像の組)、'row' はグリッドの1行ずつ
      */
     const move = (step: 1 | -1, isExtending: boolean, unit: 'take' | 'card' | 'row') => {
         const ids = visibleIds.value;
@@ -947,7 +947,7 @@ export function TakePanel(props: TakePanelProps) {
     };
 
     /**
-     * 格子の表示の列の数を読む
+     * グリッドの表示の列の数を読む
      *
      * @returns 列の数
      */
@@ -1160,7 +1160,7 @@ export function TakePanel(props: TakePanelProps) {
     }, [cardIdsKey, view, visibleRatios, nearCardIds]);
 
     // 画像のセッションでは、画面に見えている要素を見張る (クリックや拡大をしなくても、見たカードを確認済みにするため)
-    // 格子は画像を1枚ずつ並べるので、組の中の並びが変わったときも見張り直す
+    // グリッドは画像を1枚ずつ並べるので、組の中の並びが変わったときも見張り直す
     const visibleIdsKey = visibleIds.value.join(',');
     useEffect(() => {
         const scroller = scrollerRef.current;
@@ -1474,7 +1474,7 @@ export function TakePanel(props: TakePanelProps) {
         : `${[...filter.value.models].join('・')} のテイクだけを出しています`;
     const visibleFeedViews = FEED_VIEWS.filter(item => item.isVideoOnly !== true || kind === 'video');
     const currentFeedView = visibleFeedViews.find(item => item.key === view) ?? visibleFeedViews[0];
-    // 補助メニューに入れる操作 (カットのメモの一括展開は動画の流れの表示だけ、キーの一覧はキーボードのある PC だけ)
+    // 補助メニューに入れる操作 (カットのメモの一括展開は動画のリスト表示だけ、キーの一覧はキーボードのある PC だけ)
     const canExpandAllCutMemos = kind === 'video' && view === 'flow';
     const canShowShortcuts = layout === 'desktop';
 
@@ -1922,14 +1922,14 @@ export function TakePanel(props: TakePanelProps) {
                         }}
                         loopCut={loopCutId !== undefined ? take.cuts?.find(cut => cut.cutId === loopCutId) ?? null : null}
                         onTimeChange={take.cuts !== null && take.status === 'completed' ? (seconds) => {
-                            // 格子でも再生位置が属するカットを選び、数字キーの評価の対象にする
+                            // グリッドでも再生位置が属するカットを選び、数字キーの評価の対象にする
                             const cut = findCutAt(take.cuts ?? [], seconds);
                             if (cut !== undefined) {
                                 selectCut(take.takeId, cut.cutId);
                             }
                         } : undefined}
                         onLoopExit={() => setLoopCut(take.takeId, null)}
-                        // 2回押すと、流れの表示に戻ってそのカードを中央に出す
+                        // 2回押すと、リスト表示に戻ってそのカードを中央に出す
                         onOpen={() => {
                             gridPlayingId.value = null;
                             updateFilter({ view: 'flow' });
@@ -1991,7 +1991,7 @@ export function TakePanel(props: TakePanelProps) {
                         if (selectedCutKeys.value.has(entry.key) === false) {
                             applyCutSelection(EntryListSelection.selectSingle(cutEntryKeys.value, cutSnapshot(), entry.key), false);
                         }
-                        // テイクの操作は、格子や流れの選択ではなく、いま選んでいるカットを含むテイクにかける
+                        // テイクの操作は、グリッドやリストの選択ではなく、いま選んでいるカットを含むテイクにかける
                         const targetIds = [...new Set(cutTargetsFor(entry.key).map(target => target.take.takeId))];
                         menu.value = { takeId: entry.take.takeId, position: { x: event.clientX, y: event.clientY }, targetIds };
                     }}
@@ -2139,7 +2139,7 @@ export function TakePanel(props: TakePanelProps) {
 }
 
 
-// ***** 格子の表示 *****
+// ***** グリッドの表示 *****
 
 interface GridItemProps {
     take: TakeItem;
@@ -2166,7 +2166,7 @@ interface GridItemProps {
 }
 
 /**
- * 格子の表示の1件 (タイルモード時はタイル画像、プレイヤーモード時は代表サムネイルを出し、再生ボタンまたは Space キーで同時に1本だけ消音再生できる)
+ * グリッドの表示の1件 (タイルモード時はタイル画像、プレイヤーモード時は代表サムネイルを出し、再生ボタンまたは Space キーで同時に1本だけ消音再生できる)
  */
 function GridItem({ take, kind, displayMode, isPlaying, isOnScreen, now, isSelected, isCurrent, onClick, onTogglePlay, onOpen, onRate, onToggleRejected, onOpenMenu, onMarkViewed, loopCut, onTimeChange, onLoopExit }: GridItemProps) {
     const longPressHandlers = useLongPress(onOpenMenu);

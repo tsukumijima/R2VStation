@@ -83,7 +83,7 @@ const PROVIDER_SPECS: ProviderSpec[] = [
         key: 'alibaba',
         title: 'Alibaba Cloud',
         subtitle: 'HappyWan / HappyWan Prime',
-        icon: 'solar:cloud-linear',
+        icon: 'solar:clapperboard-play-linear',
         apiKeyLabel: 'API キー',
         apiKeyPlaceholder: 'API キーを入力',
         apiKeyHint: 'Model Studio で発行した API キーと同じワークスペースの Base URL を入力してください。',

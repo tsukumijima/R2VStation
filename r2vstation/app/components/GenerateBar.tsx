@@ -127,26 +127,64 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
             onSelect={modelId => update({ model: modelId as EngineSettings['model'] })}
         />
     );
-    const trimMarginsButton = (
-        <Tooltip className="pointer-events-none" content={
-            <div className="leading-[1.65]">
-                参照画像の単色や透明の余白を省き、<br />
-                被写体を大きく見せられます。<br />
-                額縁を残す場合はオフにしてください。
-            </div>
-        }>
-            <Button
-                size="md"
-                variant="light"
-                className={[styles['generate-bar__chip'], 'control', value.shouldTrimReferenceMargins !== false ? 'control--active' : ''].join(' ')}
-                aria-pressed={value.shouldTrimReferenceMargins !== false}
-                startContent={<Icon icon="solar:crop-linear" width="18" />}
-                onPress={() => update({ shouldTrimReferenceMargins: value.shouldTrimReferenceMargins === false })}
+
+    const hasAudioSetting = !isImage && (model.isAudioAlwaysOn || model.supportsAudio);
+    const isAudioEnabled = model.isAudioAlwaysOn || value.generateAudio;
+    const shouldTrimReferenceMargins = value.shouldTrimReferenceMargins !== false;
+    const hasCustomSettings = (hasAudioSetting && !isAudioEnabled) || !shouldTrimReferenceMargins;
+    const audioStatus = model.isAudioAlwaysOn ? 'オン（固定）' : isAudioEnabled ? 'オン' : 'オフ';
+    const detailedSettings = (
+        <Dropdown placement="top-start" closeOnSelect={false} classNames={{ content: 'max-w-[calc(100vw-32px)]' }}>
+            <DropdownTrigger>
+                <Button
+                    size="md"
+                    variant="light"
+                    className={[styles['generate-bar__chip'], styles['generate-bar__chip--select'], 'control', hasCustomSettings ? 'control--active' : ''].join(' ')}
+                    aria-label={`詳細設定: ${hasAudioSetting ? `音声${audioStatus}、` : ''}参照画像の余白カット${shouldTrimReferenceMargins ? 'オン' : 'オフ'}`}
+                    startContent={<Icon icon="solar:tuning-2-linear" width="18" />}
+                    endContent={<Icon icon="solar:alt-arrow-down-linear" width="14" className="text-app-placeholder" />}
+                >
+                    詳細設定
+                </Button>
+            </DropdownTrigger>
+            <DropdownMenu
+                aria-label="詳細設定"
+                selectionMode="multiple"
+                selectedKeys={[
+                    ...(hasAudioSetting && isAudioEnabled ? ['audio'] : []),
+                    ...(shouldTrimReferenceMargins ? ['trim'] : []),
+                ]}
+                disabledKeys={model.isAudioAlwaysOn ? ['audio'] : []}
+                className="max-w-[340px]"
+                itemClasses={{ description: 'whitespace-normal leading-[1.6]' }}
+                onAction={key => {
+                    if (key === 'audio') update({ generateAudio: !isAudioEnabled });
+                    if (key === 'trim') update({ shouldTrimReferenceMargins: !shouldTrimReferenceMargins });
+                }}
             >
-                余白カット
-            </Button>
-        </Tooltip>
+                {hasAudioSetting ? (
+                    <DropdownItem
+                        key="audio"
+                        startContent={<Icon icon={isAudioEnabled ? 'solar:volume-loud-linear' : 'solar:volume-cross-linear'} width="18" />}
+                        endContent={model.isAudioAlwaysOn ? <Icon icon="solar:lock-keyhole-minimalistic-linear" width="16" /> : undefined}
+                        description={model.isAudioAlwaysOn
+                            ? <>このモデルは音声付きで生成されます。<br />オフにはできません。</>
+                            : <>オフにすると映像のみを生成できます。<br />多くのモデルでは料金は変わりません。</>}
+                    >
+                        {model.isAudioAlwaysOn ? '音声を生成（固定）' : '音声を生成'}
+                    </DropdownItem>
+                ) : null}
+                <DropdownItem
+                    key="trim"
+                    startContent={<Icon icon="solar:crop-linear" width="18" />}
+                    description={<>単色や透明の余白を自動で省き、<br />被写体を大きく扱えます。<br />額縁を残したい場合はオフにしてください。</>}
+                >
+                    参照画像の余白カット
+                </DropdownItem>
+            </DropdownMenu>
+        </Dropdown>
     );
+    const finalResolution = model.resolutions.includes('4K') ? '1080p / 4K' : '1080p';
     const generateButton = (
         <TwoStepButton
             isTwoStep={engine.isBillable}
@@ -183,7 +221,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                     <span>{reasons.map(reason => reason.replace(/。$/, '')).join('。')}。</span>
                 </div>
             )}
-            {/* 画像のモデルは尺・音・Draft を持たないので、枚数・縦横比・解像度・品質だけを並べる */}
+            {/* 画像のモデルでは尺・Draft の代わりに枚数・品質を選ぶ */}
             {isImage === true ? (
                 <div className={styles['generate-bar__settings']}>
                     <SettingDropdown
@@ -201,7 +239,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                     />
                     <SettingDropdown
                         ariaLabel="縦横比"
-                        icon="solar:crop-linear"
+                        icon="material-symbols:aspect-ratio-outline"
                         value={value.ratio}
                         options={model.ratios.map(ratio => ({ key: ratio, label: ratio }))}
                         onSelect={ratio => update({ ratio })}
@@ -216,25 +254,28 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                     {model.qualities.length > 0 && value.quality !== undefined && (
                         <SettingDropdown
                             ariaLabel="品質"
-                            icon="solar:magic-stick-3-linear"
+                            icon="solar:medal-ribbon-star-linear"
                             value={value.quality}
                             valueLabel={IMAGE_QUALITY_LABELS[value.quality] ?? value.quality}
                             options={model.qualities.map(quality => ({ key: quality, label: IMAGE_QUALITY_LABELS[quality] ?? quality }))}
                             onSelect={quality => update({ quality: quality as ImageQuality })}
                         />
                     )}
-                    {trimMarginsButton}
+                    {detailedSettings}
                 </div>
             ) : (
                 <div className={styles['generate-bar__settings']}>
                     {/* Draft のときは選んだ解像度ではなく 480p の下書きを作るので、そのことを解像度の欄に出す */}
                     {value.draft === true ? (
-                        <Tooltip content="480p の下書きを作り、気に入ったテイクだけを高解像度で本生成できます。" placement="top">
+                        <Tooltip className="pointer-events-none" content={`480p の下書きを作り、気に入ったテイクだけを ${finalResolution} で本生成できます。`} placement="top">
                             <span className={styles['generate-bar__draft-resolution']} tabIndex={0}>
                                 <Icon icon="solar:high-quality-linear" width="18" />
-                            480p 下書き
-                                <Icon icon="solar:arrow-right-linear" width="14" className="text-app-placeholder" />
-                            本生成 {model.resolutions.includes('4K') ? '1080p / 4K' : '1080p'}
+                                480p
+                                <span className={styles['generate-bar__draft-description']}>
+                                    下書き
+                                    <Icon icon="solar:arrow-right-linear" width="14" className="text-app-placeholder" />
+                                    本生成 {finalResolution}
+                                </span>
                             </span>
                         </Tooltip>
                     ) : (
@@ -248,7 +289,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                     )}
                     <SettingDropdown
                         ariaLabel="縦横比"
-                        icon="solar:crop-linear"
+                        icon="material-symbols:aspect-ratio-outline"
                         value={value.ratio}
                         options={model.ratios.map(ratio => ({ key: ratio, label: ratio }))}
                         onSelect={ratio => update({ ratio })}
@@ -261,30 +302,6 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                         options={durations.map(duration => ({ key: String(duration), label: `${duration} 秒` }))}
                         onSelect={duration => update({ duration: Number(duration) })}
                     />
-                    {/* 音声を切る設定がないモデルは切り替えを出さず、音声つきに固定であることを理由とともに出す */}
-                    {model.isAudioAlwaysOn === true ? (
-                        <Tooltip content="このモデルは必ず音声つきで生成します。音声を切る設定はありません">
-                            <span className={`${styles['generate-bar__draft-resolution']} text-primary`} tabIndex={0} aria-label="音声: 必ず音声つき">
-                                <Icon icon="solar:volume-loud-linear" width="18" />
-                            音声
-                                <Icon icon="solar:lock-keyhole-minimalistic-linear" width="14" className="text-app-placeholder" />
-                            </span>
-                        </Tooltip>
-                    ) : model.supportsAudio === true && (
-                        // 切り替えは、切っているときも枠と面のある標準コントロールにして、押せることを示す (入れているときは主色のティント)
-                        <Tooltip content={value.generateAudio === true ? '音声も生成します。押すと映像だけにします' : '映像だけを生成します。押すと音声も生成します'}>
-                            <Button
-                                size="md"
-                                variant="light"
-                                className={[styles['generate-bar__chip'], 'control', value.generateAudio === true ? 'control--active' : ''].join(' ')}
-                                aria-pressed={value.generateAudio}
-                                startContent={<Icon icon={value.generateAudio === true ? 'solar:volume-loud-linear' : 'solar:volume-cross-linear'} width="18" />}
-                                onPress={() => update({ generateAudio: !value.generateAudio })}
-                            >
-                            音声
-                            </Button>
-                        </Tooltip>
-                    )}
                     {model.supportsDraft === true && (
                         <Tooltip content={value.draft === true ? '安く速い下書きで生成します。良いテイクだけを後で本生成します' : '最初から本生成します。押すと下書き (Draft) にします'}>
                             <Button
@@ -301,13 +318,13 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                             </Button>
                         </Tooltip>
                     )}
-                    {trimMarginsButton}
+                    {detailedSettings}
                 </div>
             )}
             <div className={styles['generate-bar__main']}>
                 <SettingDropdown
                     ariaLabel="エンジン"
-                    icon="solar:cpu-bolt-linear"
+                    icon="solar:server-square-linear"
                     value={engine.engineId}
                     valueLabel={engine.label}
                     // 投入の処理がないエンジンは選択肢に出したうえで、理由を添えて選べなくする

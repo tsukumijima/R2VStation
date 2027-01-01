@@ -134,7 +134,7 @@ export function MaterialCompare({ input, resultState, resultFiles, resultLabel, 
                                             key={file.name}
                                             color={file.name === shown?.name ? 'primary' : 'default'}
                                             aria-pressed={file.name === shown?.name}
-                                            startContent={<Icon icon={file.name === 'mask.png' ? 'solar:mask-happly-linear' : 'solar:gallery-linear'} width="14" />}
+                                            startContent={<Icon icon={(file.name === 'mask.png' || file.name === 'initial_mask.png') ? 'material-symbols:contrast' : 'solar:gallery-linear'} width="14" />}
                                             onPress={() => {
                                                 shownName.value = file.name;
                                             }}

@@ -84,8 +84,8 @@ const SHEET_PEEK_PX = 124;
 /**
  * 生成画面 (作品のホーム・セッション・テイクの route で使う)
  *
- * PC は左からセッションの一覧・フォーム (参照・プロンプト・生成バー)・結果の流れと地図を並べる。
- * スマホは結果の流れを画面いっぱいに出し、下端から引き出すシートにフォームを置く。
+ * PC は左からセッションの一覧・フォーム (参照・プロンプト・生成バー)・テイク一覧と地図を並べる。
+ * スマホはテイク一覧を画面いっぱいに出し、下端から引き出すシートにフォームを置く。
  * サーバーからの変化の通知を受けて loader を読み直し、エクスプローラーでの操作をすぐ映す。
  */
 export function SessionScreen() {
@@ -349,7 +349,7 @@ interface PendingFrame {
 
 
 /**
- * 開いているセッションのフォームと結果の流れ
+ * 開いているセッションのフォームとテイク一覧
  *
  * 下書き (参照・プロンプト・生成の設定) は手元に持って即座に描き、少し待ってからまとめて保存する。
  * 読み直した下書きが手元の保存済みの内容と違うとき (エクスプローラーや MCP での変更) だけ、手元を置き換える。
@@ -395,7 +395,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
         }
     }, [shellLayout.referenceHeightPx, referenceHeight]);
     const isAutoPolicyOpen = useSignal(false);
-    // 結果の流れの上部の帯の直下に、事前検品要件の引き出しを開いているか
+    // テイク一覧の上部の帯の直下に、事前検品要件の引き出しを開いているか
     const isQcCriteriaOpen = useSignal(false);
     const isDesignIntentOpen = useSignal(false);
     const isVersionDiffOpen = useSignal(false);
@@ -444,7 +444,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     const previewRefId = useSignal<string | null>(null);
     // スマホのフォームのシートを引き出しているか
     const isSheetOpen = useSignal(false);
-    // 自分で生成したときに結果の流れを一番下へ送り、そのテイクを選ぶ合図
+    // 自分で生成したときにテイク一覧を一番下へ送り、そのテイクを選ぶ合図
     const revealRequest = useSignal<{ takeId: string; key: number } | null>(null);
     // 評価・不採用を押した直後に見た目を先に変えるための上書き (読み直したら捨てる)
     const takeOverrides = useSignal<ReadonlyMap<string, Partial<TakeItem>>>(new Map());
@@ -726,7 +726,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     const takes = sessionTakes
         .filter(take => take.status !== 'deleted')
         .map(take => ({ ...toTakeItem(take, sessionTakes, generation?.capabilities ?? [], data.estimatedDurationSeconds?.[take.id] ?? null), ...takeOverrides.value.get(take.id) }));
-    // 承認待ちと待ち行列のテイクは、結果の流れのカードの中で内容と見積もりを見て投入する (画像の組は先頭が見積もりを持つ)
+    // 承認待ちと待ち行列のテイクは、テイク一覧のカードの中で内容と見積もりを見て投入する (画像の組は先頭が見積もりを持つ)
     const approvals = sessionTakes
         .filter(take => (take.status === 'reserved' || take.status === 'queued') && (take.groupIndex ?? 1) === 1)
         .map(take => toApprovalItem(take, { projectName: project.name, sessionName: session.name }, generation?.capabilities ?? []));
@@ -835,7 +835,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
         const price = isBillable === true ? `${formatEstimate(estimateJpy, estimateUsd)} で` : '';
         // 画像の組は、何枚を同時に作るかも添える
         const count = (take.groupSize ?? 1) > 1 ? ` (${take.groupSize}枚)` : '';
-        return `${formatTakeName({ number: take.number })}${count} を${price}待ち行列に積みました。順番が来たら投入し、届いたら結果の流れの一番下に並びます。`;
+        return `${formatTakeName({ number: take.number })}${count} を${price}待ち行列に積みました。順番が来たら投入し、届いたらテイク一覧の一番下に並びます。`;
     };
 
     /**
@@ -851,7 +851,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
         if (isSucceeded(result) === false) {
             return;
         }
-        // 生成したら結果の流れの一番下へ送り、スマホではシートを畳んで結果が入るのを見せる
+        // 生成したらテイク一覧の一番下へ送り、スマホではシートを畳んで結果が入るのを見せる
         revealRequest.value = { takeId: result.result.id, key: (revealRequest.value?.key ?? 0) + 1 };
         isSheetOpen.value = false;
         void showSnackbar('success', queuedMessage(result.result, quote.cost.estimatedJpy, quote.cost.usd));
@@ -1570,7 +1570,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     //     });
     // };
 
-    // ***** 結果の流れ *****
+    // ***** テイク一覧 *****
 
     const isCollapsed = resolveSessionPaneCollapsed(isSessionPaneCollapsed.value, windowWidth);
     // const hasLinkedCuts = session.linkedCutIds !== undefined && session.linkedCutIds.length > 0;
@@ -1690,8 +1690,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
             */}
         </div>
     );
-    // 事前検品要件の引き出し: PC はフォームの上端 (セッションバーの直下) に開き、結果の流れとプレイヤーを押し下げずに見比べながら編集できるようにする
-    // スマホは見出しの検品要件ボタンの直下 (結果の流れの上部の帯の下) に開く
+    // 事前検品要件の引き出し: PC はフォームの上端 (セッションバーの直下) に開き、テイク一覧とプレイヤーを押し下げずに見比べながら編集できるようにする
+    // スマホは見出しの検品要件ボタンの直下 (テイク一覧の上部の帯の下) に開く
     const qcCriteriaDrawer = session.kind === 'video' ? (
         <QcCriteriaDrawer
             isOpen={isQcCriteriaOpen.value}
