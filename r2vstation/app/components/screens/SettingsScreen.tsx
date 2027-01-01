@@ -93,7 +93,7 @@ const PROVIDER_SPECS: ProviderSpec[] = [
     {
         key: 'fal',
         title: 'fal.ai',
-        subtitle: 'H3 / H3 Max / H3 Max Turbo / Kling 4.5 Preview',
+        subtitle: 'H3 / Max / Max Turbo / Kling 4.5 Preview / HappyWan / Prime',
         icon: 'solar:clapperboard-play-linear',
         apiKeyLabel: 'API キー (KEY_ID:KEY_SECRET)',
         apiKeyPlaceholder: 'your-key-id:your-key-secret',
@@ -103,7 +103,7 @@ const PROVIDER_SPECS: ProviderSpec[] = [
     {
         key: 'wavespeed',
         title: 'WaveSpeedAI',
-        subtitle: 'MAGI-2.5 $0.10/秒・2 $0.08/秒 / Kling 4.5 Preview',
+        subtitle: 'MAGI-2.5 / 2 / Kling 4.5 Preview / HappyWan / Prime',
         icon: 'solar:clapperboard-play-linear',
         apiKeyLabel: 'API キー',
         apiKeyPlaceholder: 'API キーを入力',
@@ -113,7 +113,7 @@ const PROVIDER_SPECS: ProviderSpec[] = [
     {
         key: 'higgsfield',
         title: 'Higgsfield',
-        subtitle: 'MAGI-2.5 / 2 (定価 $0.08/秒)',
+        subtitle: 'MAGI-2.5 / 2 / Kling 4.5 Preview / HappyWan / Prime',
         icon: 'solar:clapperboard-play-linear',
         apiKeyLabel: 'API キー (KEY_ID:KEY_SECRET)',
         apiKeyPlaceholder: 'your-key-id:your-key-secret',

@@ -98,6 +98,7 @@ export interface EngineSettings {
     ratio: string;
     duration: number;
     generateAudio: boolean;
+    shouldTrimReferenceMargins?: boolean;
     draft: boolean;
     /** 画像のセッションで1回に作る枚数 (動画では持たない) */
     imageCount?: ImageCount;

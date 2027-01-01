@@ -4,7 +4,7 @@ import dayjs from 'dayjs';
 
 import { IMAGE_QUALITY_LABELS } from '~/components/GenerateViewModels';
 import { TwoStepButton } from '~/components/TwoStepButton';
-import { normalizeDraftSettings } from '~/utils/EngineSettings';
+import { klingDraftModels, normalizeDraftSettings } from '~/utils/EngineSettings';
 import { formatEstimate, formatJpy } from '~/utils/PromptDoc';
 
 import styles from './GenerateBar.module.scss';
@@ -127,6 +127,26 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
             onSelect={modelId => update({ model: modelId as EngineSettings['model'] })}
         />
     );
+    const trimMarginsButton = (
+        <Tooltip className="pointer-events-none" content={
+            <div className="leading-[1.65]">
+                参照画像の単色や透明の余白を省き、<br />
+                被写体を大きく見せられます。<br />
+                額縁を残す場合はオフにしてください。
+            </div>
+        }>
+            <Button
+                size="md"
+                variant="light"
+                className={[styles['generate-bar__chip'], 'control', value.shouldTrimReferenceMargins !== false ? 'control--active' : ''].join(' ')}
+                aria-pressed={value.shouldTrimReferenceMargins !== false}
+                startContent={<Icon icon="solar:crop-linear" width="18" />}
+                onPress={() => update({ shouldTrimReferenceMargins: value.shouldTrimReferenceMargins === false })}
+            >
+                余白カット
+            </Button>
+        </Tooltip>
+    );
     const generateButton = (
         <TwoStepButton
             isTwoStep={engine.isBillable}
@@ -203,6 +223,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                             onSelect={quality => update({ quality: quality as ImageQuality })}
                         />
                     )}
+                    {trimMarginsButton}
                 </div>
             ) : (
                 <div className={styles['generate-bar__settings']}>
@@ -272,7 +293,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                                 className={[styles['generate-bar__chip'], 'control', value.draft === true ? 'control--active' : ''].join(' ')}
                                 aria-pressed={value.draft}
                                 startContent={<Icon icon="solar:pen-2-linear" width="18" />}
-                                onPress={() => update(model.model === 'kling/v4.5-preview/reference-to-video' && value.draft
+                                onPress={() => update(klingDraftModels.includes(model.model) && value.draft
                                     ? { draft: false, resolution: '1080p' }
                                     : { draft: !value.draft })}
                             >
@@ -280,6 +301,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                             </Button>
                         </Tooltip>
                     )}
+                    {trimMarginsButton}
                 </div>
             )}
             <div className={styles['generate-bar__main']}>

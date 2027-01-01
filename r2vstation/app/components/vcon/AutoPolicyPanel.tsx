@@ -20,10 +20,10 @@ export interface SessionAutoPolicy {
 
 const PROVIDER_META: { key: string; label: string }[] = [
     { key: 'modelark', label: 'ModelArk (Seedance)' },
-    { key: 'alibaba', label: 'Alibaba Cloud' },
-    { key: 'fal', label: 'fal.ai (H3 / Kling 4.5 Preview)' },
-    { key: 'wavespeed', label: 'WaveSpeedAI (MAGI-2.5 / 2 / Kling 4.5 Preview)' },
-    { key: 'higgsfield', label: 'Higgsfield (MAGI-2.5 / 2)' },
+    { key: 'alibaba', label: 'Alibaba Cloud (HappyWan)' },
+    { key: 'fal', label: 'fal.ai (H3/Kling/HappyWan)' },
+    { key: 'wavespeed', label: 'WaveSpeedAI (MAGI/Kling/HappyWan)' },
+    { key: 'higgsfield', label: 'Higgsfield (MAGI/Kling/HappyWan)' },
     { key: 'openai', label: 'OpenAI (GPT Image)' },
     { key: 'google', label: 'Google (Nano Banana)' },
 ];
