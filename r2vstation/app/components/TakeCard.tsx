@@ -1128,6 +1128,7 @@ function CardActionBar({ kind, focusTake: take, mode, finalizeOptions, layout, i
                         size="sm"
                         className="rounded-l-none"
                         // 判定できないときは課金ありとして2段階にする
+                        key={finalizeOption.resolution}
                         isTwoStep={finalizeOption.isBillable}
                         label="このテイクを本生成"
                         armedLabel={`${formatEstimate(finalizeOption.estimateJpy, finalizeOption.estimateUsd)} で本生成`}

@@ -54,10 +54,10 @@ import { createUUID } from '~/utils/uuid';
 import styles from './SessionScreen.module.scss';
 
 import type { ReactNode } from 'react';
-import type { CutRatingValue, EngineSettings, PromptDoc, QcCriteriaInput, RatingAxis, RatingValue, ReferenceItem, SessionKind, TakeItem } from '~/components/GenerateViewModels';
+import type { CutRatingValue, EngineSettings, FinalizeOption, PromptDoc, QcCriteriaInput, RatingAxis, RatingValue, ReferenceItem, SessionKind, TakeItem } from '~/components/GenerateViewModels';
 import type { PromptEditorHandle } from '~/components/PromptEditor';
 import type { PromptVersionEntry } from '~/components/PromptVersionDiffModal';
-import type { DraftReference, GenerationData, GenerationEstimate, ReferenceView, SessionDetailView, TakeView } from '~/components/screens/viewModels';
+import type { DraftReference, GenerationData, ReferenceView, SessionDetailView, TakeView } from '~/components/screens/viewModels';
 import type { SessionAutoPolicy } from '~/components/vcon/AutoPolicyPanel';
 import type { OperationResult } from '~/hooks/useOperation';
 import type { ProjectLoaderData } from '~/routes/projects.$projectId._index';
@@ -450,7 +450,7 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
     const takeOverrides = useSignal<ReadonlyMap<string, Partial<TakeItem>>>(new Map());
     const currentTakeId = useSignal<string | null>(data.take?.id ?? null);
     // 下書きのテイクごとの本生成の見積もり (選んだときに1回だけ問い合わせる)
-    const finalizeQuotes = useSignal<ReadonlyMap<string, GenerationEstimate | null>>(new Map());
+    const finalizeQuotes = useSignal<ReadonlyMap<string, FinalizeOption[]>>(new Map());
 
     const saveTimerRef = useRef<number | null>(null);
     const isSavingRef = useRef(false);
@@ -866,8 +866,8 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
             return;
         }
         const takeId = currentTake.id;
-        finalizeQuotes.value = new Map(finalizeQuotes.peek()).set(takeId, null);
-        void finalizeEstimateOperation.run<GenerationEstimate>({ intent: 'estimateGeneration', draftTakeID: takeId }).then((result) => {
+        finalizeQuotes.value = new Map(finalizeQuotes.peek()).set(takeId, []);
+        void finalizeEstimateOperation.run<FinalizeOption[]>({ intent: 'estimateFinalizations', draftTakeID: takeId }).then((result) => {
             // 見積もれない下書き (有効期限切れなど) は本生成を出さず、理由を伝える
             if (result.ok === false) {
                 void showSnackbar('warning', `${formatTakeName({ number: currentTake.number })} は本生成できません。${result.error}`);
@@ -876,7 +876,6 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
             finalizeQuotes.value = new Map(finalizeQuotes.peek()).set(takeId, result.result);
         });
     }, [canFinalize, currentTake, finalizeQuotes, finalizeEstimateOperation]);
-    const finalizeQuote = currentTake !== undefined ? finalizeQuotes.value.get(currentTake.id) ?? null : null;
 
     // ***** フォーム *****
 
@@ -1884,27 +1883,22 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                     void showSnackbar('success', field === 'memo' ? '人間の感想を保存しました。' : 'エージェントの感想を保存しました。');
                 }
             }}
-            // 本生成の解像度はサーバーが決める (いまは 1080p) ので、見積もった1件だけを出す
-            finalizeOptions={canFinalize === true && finalizeQuote !== null ? [{
-                resolution: finalizeQuote.composition.engine.resolution,
-                estimateJpy: finalizeQuote.cost.estimatedJpy,
-                estimateUsd: finalizeQuote.cost.usd ?? null,
-                // 課金は本生成で実際に投入するエンジン (下書きのテイクのエンジン) で決める。編集中のエンジンの設定では決めない
-                isBillable: finalizeQuote.capabilities.isBillable,
-            }] : []}
-            onFinalize={async (takeId) => {
-                if (finalizeQuote === null) {
+            // スクロールで選択が移っても、開いている本生成メニューは元の下書きの見積もりを使う
+            finalizeOptions={finalizeQuotes.value}
+            onFinalize={async (takeId, resolution) => {
+                const finalizeQuote = finalizeQuotes.peek().get(takeId)?.find(quote => quote.resolution === resolution);
+                if (finalizeQuote === undefined) {
                     return;
                 }
                 const source = sessionTakes.find(take => take.id === takeId);
                 const result = await approveGeneration<TakeView>({
-                    intent: 'generate', projectID: project.id, sessionID: session.id, draftTakeID: takeId, approvedEstimateJpy: finalizeQuote.cost.estimatedJpy,
+                    intent: 'generate', projectID: project.id, sessionID: session.id, draftTakeID: takeId, finalResolution: resolution, approvedEstimateJpy: finalizeQuote.estimateJpy,
                 });
                 if (isSucceeded(result) === false) {
                     return;
                 }
                 revealRequest.value = { takeId: result.result.id, key: (revealRequest.value?.key ?? 0) + 1 };
-                void showSnackbar('success', `${source !== undefined ? formatTakeName({ number: source.number }) : '下書き'} を ${finalizeQuote.composition.engine.resolution} で本生成します。${queuedMessage(result.result, finalizeQuote.cost.estimatedJpy, finalizeQuote.cost.usd)}`);
+                void showSnackbar('success', `${source !== undefined ? formatTakeName({ number: source.number }) : '下書き'} を ${resolution} で本生成します。${queuedMessage(result.result, finalizeQuote.estimateJpy, finalizeQuote.estimateUsd ?? undefined)}`);
             }}
             onRestorePrompt={restoreFromTake}
             onRecoverGeneration={(takeId) => {

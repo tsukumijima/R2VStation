@@ -169,8 +169,8 @@ interface TakePanelProps {
     /** 直前の評価・不採用・メモの操作を元に戻す (Ctrl/Cmd+Z) */
     onUndo: () => void;
     onMemoChange: (takeId: string, memo: string, field: 'memo' | 'agentMemo') => void;
-    /** 選んでいる下書きのテイクの本生成で選べる解像度と見積もり */
-    finalizeOptions: FinalizeOption[];
+    /** 下書きのテイクごとに本生成で選べる解像度と見積もり */
+    finalizeOptions: ReadonlyMap<string, FinalizeOption[]>;
     onFinalize: (takeId: string, resolution: string) => void | Promise<void>;
     /** セッションのプロンプトと参照を、このテイクを送ったときの版に戻す */
     onRestorePrompt: (takeId: string) => void;
@@ -1819,7 +1819,7 @@ export function TakePanel(props: TakePanelProps) {
                         now={card.takes.some(isRunning) === true ? now.value : 0}
                         approval={approvalsById.get(card.takes[0].takeId) ?? null}
                         budget={budget}
-                        finalizeOptions={isCurrent === true ? props.finalizeOptions : NO_FINALIZE_OPTIONS}
+                        finalizeOptions={props.finalizeOptions.get(focusTake.takeId) ?? NO_FINALIZE_OPTIONS}
                         layout={layout}
                         onSelect={(event, takeId) => handleSelect(event, takeId, false)}
                         onModeChange={(mode, seekTarget) => setCardMode(card.id, mode, seekTarget)}

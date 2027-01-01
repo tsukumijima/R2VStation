@@ -208,12 +208,12 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                 <div className={styles['generate-bar__settings']}>
                     {/* Draft のときは選んだ解像度ではなく 480p の下書きを作るので、そのことを解像度の欄に出す */}
                     {value.draft === true ? (
-                        <Tooltip content="Draft のときは 480p の下書きを作ります。良いテイクは、テイクの「本生成」で 1080p にします。" placement="top">
+                        <Tooltip content="480p の下書きを作り、気に入ったテイクだけを高解像度で本生成できます。" placement="top">
                             <span className={styles['generate-bar__draft-resolution']} tabIndex={0}>
                                 <Icon icon="solar:high-quality-linear" width="18" />
                             480p 下書き
                                 <Icon icon="solar:arrow-right-linear" width="14" className="text-app-placeholder" />
-                            本生成 1080p
+                            本生成 {model.resolutions.includes('4K') ? '1080p / 4K' : '1080p'}
                             </span>
                         </Tooltip>
                     ) : (
@@ -222,7 +222,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                             icon="solar:high-quality-linear"
                             value={value.resolution}
                             options={model.resolutions.map(resolution => ({ key: resolution, label: resolution }))}
-                            onSelect={resolution => update(engine.engineId === 'kling' ? { resolution, draft: resolution === '480p' } : { resolution })}
+                            onSelect={resolution => update({ resolution })}
                         />
                     )}
                     <SettingDropdown
@@ -272,7 +272,7 @@ export function GenerateBar({ engines, value, onChange, estimate, budget, blocke
                                 className={[styles['generate-bar__chip'], 'control', value.draft === true ? 'control--active' : ''].join(' ')}
                                 aria-pressed={value.draft}
                                 startContent={<Icon icon="solar:pen-2-linear" width="18" />}
-                                onPress={() => update(engine.engineId === 'kling' && value.draft
+                                onPress={() => update(model.model === 'kling/v4.5-preview/reference-to-video' && value.draft
                                     ? { draft: false, resolution: '1080p' }
                                     : { draft: !value.draft })}
                             >

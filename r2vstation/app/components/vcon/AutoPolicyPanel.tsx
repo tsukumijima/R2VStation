@@ -20,10 +20,10 @@ export interface SessionAutoPolicy {
 
 const PROVIDER_META: { key: string; label: string }[] = [
     { key: 'modelark', label: 'ModelArk (Seedance)' },
-    { key: 'kling', label: 'Kling' },
-    { key: 'fal', label: 'fal.ai (H3)' },
-    { key: 'wavespeed', label: 'WaveSpeedAI (MAGI-2)' },
-    { key: 'higgsfield', label: 'Higgsfield (MAGI-2)' },
+    { key: 'alibaba', label: 'Alibaba Cloud' },
+    { key: 'fal', label: 'fal.ai (H3 / Kling 4.5 Preview)' },
+    { key: 'wavespeed', label: 'WaveSpeedAI (MAGI-2.5 / 2 / Kling 4.5 Preview)' },
+    { key: 'higgsfield', label: 'Higgsfield (MAGI-2.5 / 2)' },
     { key: 'openai', label: 'OpenAI (GPT Image)' },
     { key: 'google', label: 'Google (Nano Banana)' },
 ];
@@ -37,7 +37,7 @@ export function defaultSessionAutoPolicy(): SessionAutoPolicy {
     return {
         enabled: true,
         providers: {
-            kling: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 1000 },
+            alibaba: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 1000 },
             modelark: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 1000 },
             fal: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 500 },
             wavespeed: { enabled: false, maxTakes: 3, maxCredits: null, maxJpy: 500 },

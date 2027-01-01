@@ -16,12 +16,12 @@ import type { SettingsLoaderData } from '~/routes/settings';
 
 
 type EditableConfig = SettingsLoaderData['config'];
-type ProviderKey = 'modelark' | 'kling' | 'fal' | 'wavespeed' | 'higgsfield' | 'openai' | 'google';
+type ProviderKey = 'modelark' | 'alibaba' | 'fal' | 'wavespeed' | 'higgsfield' | 'openai' | 'google';
 type RestartRequiredField = SettingsLoaderData['pendingRestartFields'][number];
 
 interface ConfigPatch {
     projectsRoot?: string;
-    kling?: { apiKey?: string; baseUrl?: string };
+    alibaba?: { apiKey?: string; baseUrl?: string };
     modelark?: { apiKey?: string; baseUrl?: string };
     fal?: { apiKey?: string; baseUrl?: string };
     wavespeed?: { apiKey?: string; baseUrl?: string };
@@ -42,6 +42,7 @@ interface ProviderSpec {
     apiKeyPlaceholder: string;
     apiKeyHint: string;
     defaultBaseUrl: string;
+    baseURLPlaceholder?: string;
 }
 
 const DEFAULT_CLOUDFLARED_PATH = 'cloudflared';
@@ -79,19 +80,20 @@ const PROVIDER_SPECS: ProviderSpec[] = [
         defaultBaseUrl: 'https://ark.ap-southeast.bytepluses.com/api/v3',
     },
     {
-        key: 'kling',
-        title: 'Kling',
-        subtitle: 'Kling 4.5 Preview',
-        icon: 'solar:clapperboard-play-linear',
+        key: 'alibaba',
+        title: 'Alibaba Cloud',
+        subtitle: 'HappyWan / HappyWan Prime',
+        icon: 'solar:cloud-linear',
         apiKeyLabel: 'API キー',
         apiKeyPlaceholder: 'API キーを入力',
-        apiKeyHint: 'Kling AI で発行した API キーを入力します',
-        defaultBaseUrl: 'https://api-singapore.klingai.com',
+        apiKeyHint: 'Model Studio で発行した API キーと同じワークスペースの Base URL を入力してください。',
+        defaultBaseUrl: '',
+        baseURLPlaceholder: 'https://<WorkspaceId>.ap-northeast-1.maas.aliyuncs.com',
     },
     {
         key: 'fal',
         title: 'fal.ai',
-        subtitle: 'H3 / H3 Max / H3 Max Turbo',
+        subtitle: 'H3 / H3 Max / H3 Max Turbo / Kling 4.5 Preview',
         icon: 'solar:clapperboard-play-linear',
         apiKeyLabel: 'API キー (KEY_ID:KEY_SECRET)',
         apiKeyPlaceholder: 'your-key-id:your-key-secret',
@@ -101,7 +103,7 @@ const PROVIDER_SPECS: ProviderSpec[] = [
     {
         key: 'wavespeed',
         title: 'WaveSpeedAI',
-        subtitle: 'MAGI-2 (1080p・$0.08/秒)',
+        subtitle: 'MAGI-2.5 $0.10/秒・2 $0.08/秒 / Kling 4.5 Preview',
         icon: 'solar:clapperboard-play-linear',
         apiKeyLabel: 'API キー',
         apiKeyPlaceholder: 'API キーを入力',
@@ -111,7 +113,7 @@ const PROVIDER_SPECS: ProviderSpec[] = [
     {
         key: 'higgsfield',
         title: 'Higgsfield',
-        subtitle: 'MAGI-2 (1080p・$0.08/秒)',
+        subtitle: 'MAGI-2.5 / 2 (定価 $0.08/秒)',
         icon: 'solar:clapperboard-play-linear',
         apiKeyLabel: 'API キー (KEY_ID:KEY_SECRET)',
         apiKeyPlaceholder: 'your-key-id:your-key-secret',
@@ -131,7 +133,7 @@ const PROVIDER_SPECS: ProviderSpec[] = [
     {
         key: 'google',
         title: 'Google',
-        subtitle: 'Nano Banana 2.1 / Nano Banana 2 Lite',
+        subtitle: 'Nano Banana 3 / 2.1 / 2 Lite',
         icon: 'solar:gallery-linear',
         apiKeyLabel: 'API キー',
         apiKeyPlaceholder: 'AIza...',
@@ -154,7 +156,7 @@ function mergePatch(base: ConfigPatch, next: ConfigPatch): ConfigPatch {
     if (next.cloudflaredPath !== undefined) merged.cloudflaredPath = next.cloudflaredPath;
     if (next.worker !== undefined) merged.worker = { ...base.worker, ...next.worker };
     if (next.budget !== undefined) merged.budget = { ...base.budget, ...next.budget };
-    for (const key of ['modelark', 'kling', 'fal', 'wavespeed', 'higgsfield', 'openai', 'google'] as const) {
+    for (const key of ['modelark', 'alibaba', 'fal', 'wavespeed', 'higgsfield', 'openai', 'google'] as const) {
         if (next[key] !== undefined) {
             merged[key] = { ...base[key], ...next[key] };
         }
@@ -173,9 +175,9 @@ function mergePatch(base: ConfigPatch, next: ConfigPatch): ConfigPatch {
 function mergeIncomingConfig(current: EditableConfig, incoming: EditableConfig, dirtyFields: ReadonlySet<string>): EditableConfig {
     return {
         projectsRoot: dirtyFields.has('projectsRoot') === true ? current.projectsRoot : incoming.projectsRoot,
-        kling: {
-            apiKey: dirtyFields.has('kling.apiKey') ? current.kling.apiKey : incoming.kling.apiKey,
-            baseUrl: dirtyFields.has('kling.baseUrl') ? current.kling.baseUrl : incoming.kling.baseUrl,
+        alibaba: {
+            apiKey: dirtyFields.has('alibaba.apiKey') ? current.alibaba.apiKey : incoming.alibaba.apiKey,
+            baseUrl: dirtyFields.has('alibaba.baseUrl') ? current.alibaba.baseUrl : incoming.alibaba.baseUrl,
         },
         modelark: {
             apiKey: dirtyFields.has('modelark.apiKey') === true ? current.modelark.apiKey : incoming.modelark.apiKey,
@@ -546,9 +548,9 @@ export function SettingsScreen() {
                         <div className={styles['settings-grid']}>
                             {PROVIDER_SPECS.map((spec) => {
                                 const providerConfig = current[spec.key];
-                                const hasKey = providerConfig.apiKey.trim() !== '';
+                                const isConfigured = providerConfig.apiKey.trim() !== '' && providerConfig.baseUrl.trim() !== '';
                                 const isRevealed = revealedKeys.value[spec.key] === true;
-                                const isCustomBaseUrl = providerConfig.baseUrl !== spec.defaultBaseUrl;
+                                const isCustomBaseUrl = spec.defaultBaseUrl !== '' && providerConfig.baseUrl !== spec.defaultBaseUrl;
                                 return (
                                     <article key={spec.key} className={styles['provider-card']}>
                                         <div className={styles['provider-card__head']}>
@@ -559,8 +561,8 @@ export function SettingsScreen() {
                                                     <p className={styles['provider-card__subtitle']}>{spec.subtitle}</p>
                                                 </div>
                                             </div>
-                                            <span className={hasKey === true ? styles['status-pill--configured'] : styles['status-pill--empty']}>
-                                                {hasKey === true ? '設定済み' : '未設定'}
+                                            <span className={isConfigured === true ? styles['status-pill--configured'] : styles['status-pill--empty']}>
+                                                {isConfigured === true ? '設定済み' : '未設定'}
                                             </span>
                                         </div>
 
@@ -602,7 +604,7 @@ export function SettingsScreen() {
                                                     classNames={SETTINGS_INPUT_CLASS_NAMES}
                                                     label="Base URL"
                                                     labelPlacement="outside"
-                                                    placeholder={spec.defaultBaseUrl}
+                                                    placeholder={spec.baseURLPlaceholder ?? spec.defaultBaseUrl}
                                                     autoComplete="off"
                                                     value={providerConfig.baseUrl}
                                                     onValueChange={value => updateProviderField(spec.key, 'baseUrl', value)}
