@@ -4,7 +4,6 @@ import argparse
 import gc
 import importlib
 import json
-import os
 import re
 import sys
 import threading
@@ -14,13 +13,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
-from huggingface_hub.constants import HF_HUB_CACHE
 from PIL import Image
 
 from app.services.processes import ProcessManager
-
-
-MATANYONE2_FOLDER = Path(__file__).resolve().parents[2] / 'tools' / 'MatAnyone2'
 
 
 def ForwardLine(line: str) -> None:
@@ -196,37 +191,33 @@ def CreateVideoMasks(
                 shot_folder.mkdir()
                 for local_index, frame_path in enumerate(frame_paths[matting_start:end]):
                     (shot_folder / f'{local_index:08d}.png').symlink_to(frame_path.resolve())
-            # 公式スクリプトは連番画像の入力に対応しているため、動画への再エンコードを挟まずに渡す
+            # MatAnyone2 の推論ランナーは連番画像の入力に対応しているため、動画への再エンコードを挟まずに渡す
             with Image.open(frame_paths[start]) as image:
                 effective_max_size = max_size if 0 < max_size < min(image.size) else -1
             matting_folder = output_folder / f'matting_{shot_index:04d}'
-            env = os.environ.copy()
-            env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(MATANYONE2_FOLDER), env.get('PYTHONPATH')]))
-            # 重みのダウンロードは公式スクリプトに任せ、モデルのキャッシュへ保存する
-            checkpoint_folder = Path(HF_HUB_CACHE) / 'matanyone2'
-            checkpoint_folder.mkdir(parents=True, exist_ok=True)
             processes.run(
                 [
                     sys.executable,
-                    str(MATANYONE2_FOLDER / 'inference_matanyone2.py'),
-                    '-i',
-                    str(shot_folder.resolve()),
+                    '-u',
                     '-m',
+                    'app.services.matanyone2',
+                    '--input',
+                    str(shot_folder.resolve()),
+                    '--mask',
                     str(initial_mask_path.resolve()),
-                    '-o',
+                    '--output',
                     str(matting_folder.resolve()),
-                    '-w',
+                    '--warmup',
                     '10',
-                    '-e',
+                    '--erode-kernel',
                     '0',
-                    '-d',
+                    '--dilate-kernel',
                     '0',
-                    '--save_image',
-                    '--max_size',
+                    '--save-image',
+                    '--max-size',
                     str(effective_max_size),
                 ],
-                cwd=checkpoint_folder,
-                env=env,
+                cwd=Path(__file__).resolve().parents[2],
                 on_line=ForwardLine,
                 is_new_session=False,
             )

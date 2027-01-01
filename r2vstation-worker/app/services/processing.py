@@ -1,6 +1,5 @@
 """素材ツールの処理を実行し、結果を一時ファイルへ書き出す。"""
 
-import os
 import re
 import shutil
 import sys
@@ -11,7 +10,6 @@ from typing import Annotated
 import av
 import cv2
 import numpy as np
-from huggingface_hub.constants import HF_HUB_CACHE
 from numpy.typing import NDArray
 from PIL import Image
 from pydantic import BaseModel, Field
@@ -36,7 +34,6 @@ from app.services.models import BEN3Model, RMBGModel
 from app.services.processes import ProcessingCancelled, ProcessManager
 
 
-MATANYONE2_FOLDER = Path(__file__).resolve().parents[2] / 'tools' / 'MatAnyone2'
 BACKGROUND_COLORS = {
     'BB (Blue Background)': (0, 0, 255),
     'GB (Green Background)': (0, 255, 0),
@@ -281,10 +278,6 @@ class MaterialProcessor:
             Path: アルファマスクの保存先
         """
 
-        checkpoint_folder = Path(HF_HUB_CACHE) / 'matanyone2'
-        checkpoint_folder.mkdir(parents=True, exist_ok=True)
-        env = os.environ.copy()
-        env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(MATANYONE2_FOLDER), env.get('PYTHONPATH')]))
         with Image.open(mask) as image:
             max_size = options.max_size if 0 < options.max_size < min(image.size) else -1
         erode_kernel = options.erode_kernel
@@ -302,27 +295,27 @@ class MaterialProcessor:
             [
                 sys.executable,
                 '-u',
-                str(MATANYONE2_FOLDER / 'inference_matanyone2.py'),
-                '-i',
-                str(frames),
                 '-m',
+                'app.services.matanyone2',
+                '--input',
+                str(frames),
+                '--mask',
                 str(mask),
-                '-o',
+                '--output',
                 str(output),
-                '-w',
+                '--warmup',
                 str(options.warmup_frames),
-                '-e',
+                '--erode-kernel',
                 str(erode_kernel),
-                '-d',
+                '--dilate-kernel',
                 str(dilate_kernel),
                 '--suffix',
                 'matanyone2',
-                '--save_image',
-                '--max_size',
+                '--save-image',
+                '--max-size',
                 str(max_size),
             ],
-            cwd=checkpoint_folder,
-            env=env,
+            cwd=Path(__file__).resolve().parents[2],
         )
         return next(output.glob('*/pha'))
 

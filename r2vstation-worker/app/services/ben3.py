@@ -1,6 +1,6 @@
 """
 公開版 BEN3 の DINOv3 エンコーダーと DPT デコーダーでアルファマスクを推論する。
-モデル定義は PramaLLC/BEN3 と ComfyUI-BEN3 に基づく。ライセンスは tools/BEN3/ を参照。
+モデル定義は PramaLLC/BEN3 と ComfyUI-BEN3 に基づく。ライセンスは licenses/BEN3/ を参照。
 """
 
 import cv2

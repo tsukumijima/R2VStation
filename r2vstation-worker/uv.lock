@@ -55,13 +55,8 @@ wheels = [
 [[package]]
 name = "antlr4-python3-runtime"
 version = "4.9.3"
-source = { path = "tools/wheels/antlr4_python3_runtime-4.9.3-py3-none-any.whl" }
-wheels = [
-    { filename = "antlr4_python3_runtime-4.9.3-py3-none-any.whl", hash = "sha256:66036422b62db30faf85c6ed378957fe6032f43ccb362f91de3a7703043f594b" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "typing", marker = "python_full_version < '3.5'" }]
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/3e/38/7859ff46355f76f8d19459005ca000b6e7012f2f1ca597746cbcd1fbfe5e/antlr4-python3-runtime-4.9.3.tar.gz", hash = "sha256:f224469b4168294902bb1efa80a8bf7855f24c99aef99cbefc1bcd3cce77881b", size = 117034, upload-time = "2021-11-06T17:52:23.524Z" }
 
 [[package]]
 name = "anyio"
@@ -457,25 +452,13 @@ wheels = [
 [[package]]
 name = "iopath"
 version = "0.1.10"
-source = { path = "tools/wheels/iopath-0.1.10-py3-none-any.whl" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "portalocker" },
     { name = "tqdm" },
     { name = "typing-extensions" },
 ]
-wheels = [
-    { filename = "iopath-0.1.10-py3-none-any.whl", hash = "sha256:b92d45807094f96428309ffec54d323df30ede0ffbbb4ddbdaf4c3025ebf4dd4" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "boto3", marker = "extra == 'aws'" },
-    { name = "dataclasses", marker = "python_full_version < '3.7'" },
-    { name = "portalocker" },
-    { name = "tqdm" },
-    { name = "typing-extensions" },
-]
-provides-extras = ["aws"]
+sdist = { url = "https://files.pythonhosted.org/packages/72/73/b3d451dfc523756cf177d3ebb0af76dc7751b341c60e2a21871be400ae29/iopath-0.1.10.tar.gz", hash = "sha256:3311c16a4d9137223e20f141655759933e1eda24f8bff166af834af3c645ef01", size = 42226, upload-time = "2022-07-09T19:00:50.866Z" }
 
 [[package]]
 name = "jinja2"
@@ -573,6 +556,31 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/4a/85/c43776625428f3bb4a61e8633940400e3efe6409e3c6f5bff26de5e45618/markupsafe-3.0.4-cp313-cp313-win32.whl", hash = "sha256:672d207103e6b16ca098611b0f9efad6bc00afd47c03d6ef62186495ca677dc0", size = 14118, upload-time = "2026-10-02T23:05:27.716Z" },
     { url = "https://files.pythonhosted.org/packages/6f/36/163da64de88a13db79214ef75fa041be7fa13bdb42261cf5b7484de14bfb/markupsafe-3.0.4-cp313-cp313-win_amd64.whl", hash = "sha256:1f1f9477e174582b0a1b583d60b66e1f2cf5d3fe12cee985e4aedf44766600e5", size = 14313, upload-time = "2026-10-02T23:05:28.749Z" },
     { url = "https://files.pythonhosted.org/packages/9f/a8/9b662783ffaa1149221432a923cee562f78b9cbbb8baa3df9b3753e63e1e/markupsafe-3.0.4-cp313-cp313-win_arm64.whl", hash = "sha256:06de8ef6331f6e822c28d577dc8bf43fe398800477c49498f38fc38b67ff33fc", size = 14189, upload-time = "2026-10-02T23:05:29.917Z" },
+]
+
+[[package]]
+name = "matanyone2"
+version = "1.0.0"
+source = { git = "https://github.com/tsukumijima/MatAnyone2.git?rev=78235bf65ff02f2ba5201cb6bdaab7eafaf48177#78235bf65ff02f2ba5201cb6bdaab7eafaf48177" }
+dependencies = [
+    { name = "av" },
+    { name = "huggingface-hub" },
+    { name = "hydra-core" },
+    { name = "imageio" },
+    { name = "imageio-ffmpeg" },
+    { name = "numpy" },
+    { name = "omegaconf" },
+    { name = "opencv-python" },
+    { name = "pillow" },
+    { name = "requests" },
+    { name = "torch", version = "2.8.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
+    { name = "torch", version = "2.8.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'win32'" },
+    { name = "torch", version = "2.8.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "sys_platform == 'linux'" },
+    { name = "torchvision", version = "0.23.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
+    { name = "torchvision", version = "0.23.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'win32'" },
+    { name = "torchvision", version = "0.23.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "sys_platform == 'linux'" },
+    { name = "tqdm" },
+    { name = "typer" },
 ]
 
 [[package]]
@@ -1057,6 +1065,7 @@ dependencies = [
     { name = "imageio-ffmpeg" },
     { name = "iopath" },
     { name = "kornia" },
+    { name = "matanyone2" },
     { name = "numpy" },
     { name = "opencv-python" },
     { name = "pillow" },
@@ -1096,7 +1105,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "accelerate", specifier = "==1.9.0" },
-    { name = "antlr4-python3-runtime", path = "tools/wheels/antlr4_python3_runtime-4.9.3-py3-none-any.whl" },
+    { name = "antlr4-python3-runtime", specifier = "==4.9.3" },
     { name = "av", specifier = "==17.1.0" },
     { name = "easydict", specifier = ">=1.13" },
     { name = "einops", specifier = ">=0.6" },
@@ -1107,8 +1116,9 @@ requires-dist = [
     { name = "hydra-core", specifier = ">=1.3.2" },
     { name = "imageio", specifier = ">=2.37.0" },
     { name = "imageio-ffmpeg", specifier = ">=0.6.0" },
-    { name = "iopath", path = "tools/wheels/iopath-0.1.10-py3-none-any.whl" },
+    { name = "iopath", specifier = "==0.1.10" },
     { name = "kornia", specifier = "==0.8.1" },
+    { name = "matanyone2", git = "https://github.com/tsukumijima/MatAnyone2.git?rev=78235bf65ff02f2ba5201cb6bdaab7eafaf48177" },
     { name = "numpy", specifier = "==2.2.6" },
     { name = "opencv-python", specifier = ">=4.11" },
     { name = "pillow", specifier = ">=11.0" },
@@ -1118,7 +1128,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.5.2,<2.6.0" },
     { name = "python-multipart", specifier = ">=0.0.20" },
     { name = "safetensors", specifier = ">=0.8.0" },
-    { name = "sam3", marker = "sys_platform == 'linux'", path = "tools/wheels/sam3-0.1.0-py3-none-any.whl" },
+    { name = "sam3", marker = "sys_platform == 'linux'", git = "https://github.com/facebookresearch/sam3.git?rev=7f473cfd983d5eb43040ff608f66bff0d7bdcb53" },
     { name = "scikit-image", specifier = ">=0.25" },
     { name = "scipy", specifier = ">=1.7" },
     { name = "setuptools", specifier = "<81" },
@@ -1254,7 +1264,7 @@ wheels = [
 [[package]]
 name = "sam3"
 version = "0.1.0"
-source = { path = "tools/wheels/sam3-0.1.0-py3-none-any.whl" }
+source = { git = "https://github.com/facebookresearch/sam3.git?rev=7f473cfd983d5eb43040ff608f66bff0d7bdcb53#7f473cfd983d5eb43040ff608f66bff0d7bdcb53" }
 dependencies = [
     { name = "ftfy" },
     { name = "huggingface-hub" },
@@ -1265,57 +1275,6 @@ dependencies = [
     { name = "tqdm" },
     { name = "typing-extensions" },
 ]
-wheels = [
-    { filename = "sam3-0.1.0-py3-none-any.whl", hash = "sha256:7ceaeb86d7f0e2a52d3c3d8e0a303304ac6e0f76488ecbfb1d5b79f41b7e952f" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "black", marker = "extra == 'dev'", specifier = "==24.2.0" },
-    { name = "decord", marker = "extra == 'notebooks'" },
-    { name = "einops", marker = "extra == 'notebooks'" },
-    { name = "fairscale", marker = "extra == 'train'" },
-    { name = "ftfy", specifier = "==6.1.1" },
-    { name = "fvcore", marker = "extra == 'train'" },
-    { name = "gitpython", marker = "extra == 'dev'", specifier = "==3.1.31" },
-    { name = "huggingface-hub" },
-    { name = "hydra-core", marker = "extra == 'train'" },
-    { name = "iopath", specifier = ">=0.1.10" },
-    { name = "ipycanvas", marker = "extra == 'notebooks'" },
-    { name = "ipympl", marker = "extra == 'notebooks'" },
-    { name = "ipywidgets", marker = "extra == 'notebooks'" },
-    { name = "jupyter", marker = "extra == 'notebooks'" },
-    { name = "matplotlib", marker = "extra == 'notebooks'" },
-    { name = "notebook", marker = "extra == 'notebooks'" },
-    { name = "numba", marker = "extra == 'dev'" },
-    { name = "numpy", specifier = ">=1.26,<2" },
-    { name = "opencv-python", marker = "extra == 'dev'" },
-    { name = "opencv-python", marker = "extra == 'notebooks'" },
-    { name = "pandas", marker = "extra == 'dev'" },
-    { name = "pycocotools", marker = "extra == 'dev'" },
-    { name = "pycocotools", marker = "extra == 'notebooks'" },
-    { name = "pytest", marker = "extra == 'dev'" },
-    { name = "pytest-cov", marker = "extra == 'dev'" },
-    { name = "python-rapidjson", marker = "extra == 'dev'" },
-    { name = "regex" },
-    { name = "ruff-api", marker = "extra == 'dev'", specifier = "==0.1.0" },
-    { name = "scikit-image", marker = "extra == 'notebooks'" },
-    { name = "scikit-image", marker = "extra == 'train'" },
-    { name = "scikit-learn", marker = "extra == 'notebooks'" },
-    { name = "scikit-learn", marker = "extra == 'train'" },
-    { name = "scipy", marker = "extra == 'train'" },
-    { name = "submitit", marker = "extra == 'train'" },
-    { name = "tensorboard", marker = "extra == 'train'" },
-    { name = "timm", specifier = ">=1.0.17" },
-    { name = "torchmetrics", marker = "extra == 'train'" },
-    { name = "tqdm" },
-    { name = "typing-extensions" },
-    { name = "ufmt", marker = "extra == 'dev'", specifier = "==2.8.0" },
-    { name = "usort", marker = "extra == 'dev'", specifier = "==1.0.2" },
-    { name = "yt-dlp", marker = "extra == 'dev'" },
-    { name = "zstandard", marker = "extra == 'train'" },
-]
-provides-extras = ["dev", "notebooks", "train"]
 
 [[package]]
 name = "scikit-image"
