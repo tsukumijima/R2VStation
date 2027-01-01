@@ -20,10 +20,10 @@ const taskSchema = z.object({
 
 /**
  * @param engine 出力設定
- * @returns 割引期間中の出力1秒あたりのドル単価
+ * @returns 出力1秒あたりの定価 (USD)
  */
 export function pricePerSecond(engine: EngineSettings): number {
-    return engine.draft || engine.resolution === '480p' ? 0.049 : 0.197;
+    return engine.draft || engine.resolution === '480p' ? 0.066 : 0.246;
 }
 
 /** マルチ画像生成と下書きからの本生成を Kling のタスク API で扱う。 */
@@ -101,9 +101,16 @@ export class KlingAdapter implements EngineAdapter {
         if (!video) throw new TransientPollError('Kling の出力動画を取得できませんでした。');
         const cash = task.billing?.filter((item) => item.charge_type === 'cash' && item.currency === 'USD');
         const engine = take?.engine;
+        // API の請求額には割引を重ねない
+        let actualUsd = cash?.length ? cash.reduce((sum, item) => sum + item.amount, 0) : undefined;
         // パッケージ決済や請求情報の省略時は、出力秒数からドル相当額を計上する
-        const actualUsd = cash?.length ? cash.reduce((sum, item) => sum + item.amount, 0)
-            : engine ? (task.usage?.output_duration || engine.duration) * pricePerSecond(engine) : undefined;
+        if (actualUsd === undefined && engine) {
+            // 料金計算が提供元一覧を読み込むため、アダプターの初期化後に参照する
+            const { applyPromotion } = await import('~/.server/engines/pricing');
+            const duration = task.usage?.output_duration || engine.duration;
+            const submittedAt = take?.job?.submittedAt;
+            actualUsd = applyPromotion({ ...engine, duration }, duration * pricePerSecond(engine), submittedAt ? new Date(submittedAt) : new Date()).usd;
+        }
         return {
             status: 'succeeded', videoUrl: video.url, draftVideoID: engine?.draft ? video.id : undefined, actualUsd, usage: task.usage ?? undefined,
             providerCompletedAt: task.update_time ? new Date(task.update_time).toISOString() : undefined,

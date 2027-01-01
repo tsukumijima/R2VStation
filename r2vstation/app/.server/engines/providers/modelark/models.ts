@@ -32,7 +32,7 @@ function seedance(options: {
     allowsAudioOnlyReferences?: boolean;
     referenceLimits?: typeof seedanceReferenceLimits;
     maxDuration?: number;
-    discountNote?: string;
+    promotion?: ModelDefinition['promotion'];
 }): ModelArkModel {
     /**
      * 100万トークンあたりの単価を返す
@@ -43,6 +43,7 @@ function seedance(options: {
     const unitPrice = (engine: EngineSettings, hasVideo: boolean): number => options.tokenPrice(engine.draft ? '480p' : engine.resolution, hasVideo);
     return {
         id: options.id, label: options.label, fileLabel: options.fileLabel, apiModel: options.apiModel,
+        promotion: options.promotion,
         // ModelArk の固定の文字数上限は未確認のため、null で表す
         capabilities: videoCapabilities({
             resolutions: options.resolutions, durations: { min: 4, max: options.maxDuration ?? 15 }, supportsDraft: options.supportsDraft,
@@ -55,7 +56,7 @@ function seedance(options: {
          * @returns 価格の内訳
          */
         price({ engine, referenceVideoSeconds }: PricingInput): PriceBreakdown {
-            const notes = options.discountNote ? [options.discountNote] : [];
+            const notes: string[] = [];
             const resolution = engine.draft ? '480p' : engine.resolution;
             const [width, height] = (resolution === '480p' ? options.dimensions480?.[engine.ratio] : undefined) ?? dimensions[resolution][engine.ratio];
             // 参照動画がある場合は、出力尺の3分の2を切り上げた秒数を課金上の最低秒数として扱う
@@ -91,7 +92,10 @@ export const modelArkModels: ModelArkModel[] = [
         resolutions: ['480p', '720p', '1080p'], supportsDraft: false, maxDuration: 30, allowsAudioOnlyReferences: true,
         referenceLimits: { image: 10, video: 5, audio: 5, total: 20, videoTotalSec: 30, audioTotalSec: 30 },
         tokenPrice: (resolution, hasVideo) => ({ '480p': [5.2, 3.2], '720p': [4.7, 2.8], '1080p': [4.2, 2.5] })[resolution]![hasVideo ? 1 : 0],
-        discountNote: '定価での見積もりです。期間限定割引の対象期間中は 20% 引きで請求されます。',
+        promotion: {
+            startsAt: '2026-12-22T21:00:00+08:00', endsAt: '2027-01-15T00:00:00+08:00', discount: 0.8,
+            note: '個人アカウント向けの 20% 割引を適用しています。対象期間は日本時間の 2026/12/22 22:00 から 2027/01/15 01:00 までです。',
+        },
     }),
     seedance({
         id: 'seedance-2.5', label: 'Seedance 2.5', fileLabel: 'Seedance2.5', apiModel: 'dreamina-seedance-2-5-260628', resolutions: ['480p', '720p', '1080p'], supportsDraft: true,

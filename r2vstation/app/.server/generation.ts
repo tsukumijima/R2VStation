@@ -8,6 +8,7 @@ import sharp from 'sharp';
 
 import { SubmissionUnknownError, TransientPollError } from '~/.server/engines/adapter';
 import { capabilities, isImageEngine } from '~/.server/engines/capabilities';
+import { priceFromUsage } from '~/.server/engines/pricing';
 import { resolveModel } from '~/.server/engines/providers';
 import { ReferenceDelivery } from '~/.server/engines/references';
 import { drainFileOperations, identify, resolveInside } from '~/.server/fs';
@@ -345,7 +346,8 @@ export class GenerationRunner {
                     if (target.cost && result.tokens !== undefined) {
                         target.cost.tokens = result.tokens;
                         // 使用量から実績額を求められるモデルだけ、見積もり額を実績額で置き換える
-                        const usd = resolveModel(target.engine!).model.priceFromUsage?.(target.engine!, result.tokens, target.cost.referenceVideoSeconds ?? 0);
+                        const submittedAt = target.job?.submittedAt;
+                        const usd = priceFromUsage(target.engine!, result.tokens, target.cost.referenceVideoSeconds ?? 0, submittedAt ? new Date(submittedAt) : undefined)?.usd;
                         if (usd !== undefined) {
                             target.cost.usd = usd;
                             target.cost.actualJpy = usd * target.cost.fxRate;

@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { resolveModel } from '~/.server/engines/providers';
 import { readJSON, serialize, writeJSON } from '~/.server/fs';
 
-import type { PricingInput } from '~/.server/engines/providers/types';
+import type { EngineSettings, PricingInput } from '~/.server/engines/providers/types';
 import type { Take } from '~/.server/schema';
 
 const exchangeSchema = z.object({ rate: z.number().positive(), date: z.string(), checkedOn: z.string(), fetchedOn: z.string().optional() });
@@ -42,17 +42,53 @@ export async function readExchangeRate(dataDirectory: string, defaultRate: numbe
     });
 }
 
+/** モデル固有の割引がある場合は、提供元の割引と重ねずにその期間だけ適用する。
+ * @param engine 出力設定
+ * @param regularUSD 割引前の金額
+ * @param at 見積もり時刻または投入時刻
+ * @param definition 提供元とモデルの定義
+ * @returns 適用後の金額と割引の注記
+ */
+export function applyPromotion(engine: EngineSettings, regularUSD: number, at: Date, definition = resolveModel(engine)): { usd: number; note?: string } {
+    const promotion = definition.model.promotion ?? definition.provider.promotion;
+    const time = dayjs(at);
+    // 開始時刻から終了時刻の直前までを割引対象とする
+    if (!promotion || (promotion.startsAt && time.isBefore(promotion.startsAt)) || (promotion.endsAt && !time.isBefore(promotion.endsAt))) {
+        return { usd: regularUSD };
+    }
+    const { discount, note } = promotion;
+    return { usd: typeof discount === 'number' ? regularUSD * discount : discount(regularUSD, engine), note };
+}
+
+/** 提供元が返したトークン数を投入時の料金で換算する。
+ * @param engine 出力設定
+ * @param tokens 実績のトークン数
+ * @param referenceVideoSeconds 参照動画の合計秒数
+ * @param at 投入時刻
+ * @returns 割引適用後の実績額と注記。換算できない場合は undefined
+ */
+export function priceFromUsage(engine: EngineSettings, tokens: number, referenceVideoSeconds: number, at = new Date()) {
+    const definition = resolveModel(engine);
+    const regularUSD = definition.model.priceFromUsage?.(engine, tokens, referenceVideoSeconds);
+    // トークン単価がないモデルでは見積もりを維持する
+    if (regularUSD !== undefined) return applyPromotion(engine, regularUSD, at, definition);
+}
+
 /** モデルの価格計算で USD を求め、相場で円に換算した見積もりにする。
  * @param input 出力設定と参照の集計
  * @param fx 円換算に使う相場
+ * @param at 見積もり時刻
  * @returns テイクへ保存する見積もり
  */
-export function estimateCost(input: PricingInput, fx: ExchangeRate): NonNullable<Take['cost']> {
-    const { model } = resolveModel(input.engine);
-    const breakdown = model.price(input);
+export function estimateCost(input: PricingInput, fx: ExchangeRate, at = new Date()): NonNullable<Take['cost']> {
+    const definition = resolveModel(input.engine);
+    const breakdown = definition.model.price(input);
+    const price = applyPromotion(input.engine, breakdown.usd, at, definition);
     const notes = [...breakdown.notes];
+    // 割引の対象期間だけ見積もりに適用条件を添える
+    if (price.note) notes.push(price.note);
     // 小数の計算誤差だけで円換算が1円切り上がることを防ぐ
-    const usd = Math.round(breakdown.usd * 100_000_000) / 100_000_000;
+    const usd = Math.round(price.usd * 100_000_000) / 100_000_000;
     if (fx.source === 'cache') notes.push(`保存済みの相場で換算しています (相場の日付: ${fx.date}${fx.fetchedOn ? `、取得日: ${fx.fetchedOn}` : ''})。`);
     if (fx.source === 'default') notes.push('相場を取得できないため設定の既定値で換算しています。');
     return {

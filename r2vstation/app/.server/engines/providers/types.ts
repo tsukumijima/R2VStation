@@ -51,7 +51,18 @@ export type PricingInput = {
     promptCharacters: number;
 };
 
-/** モデルが返す価格の内訳。円換算と相場の注記は共通処理が付ける */
+/** 提供元またはモデルの期間限定割引。日時はタイムゾーン付き ISO 8601 で指定する */
+export type PricingPromotion = {
+    /** 開始日時を含む。省略時は開始済み */
+    startsAt?: string;
+    /** 終了日時を含まない。終了日が未公表なら省略する */
+    endsAt?: string;
+    note: string;
+    /** 定価に掛ける倍率、または出力設定に応じて割引後の USD を返す関数 */
+    discount: number | ((regularUSD: number, engine: EngineSettings) => number);
+};
+
+/** モデルが返す定価の内訳。割引・円換算とその注記は共通処理が付ける */
 export type PriceBreakdown = { usd: number; tokens?: number; notes: string[] };
 
 /** 1つのモデルの定義。能力・参照の検証・価格計算をこの中に閉じ込める */
@@ -63,6 +74,8 @@ export interface ModelDefinition {
     /** テイクのファイル名に入れる名前 (Take01_<fileLabel>.mp4) */
     readonly fileLabel: string;
     readonly capabilities: ModelCapabilities;
+    /** 指定した場合は提供元の割引に優先する */
+    readonly promotion?: PricingPromotion;
     /** 下書きを本生成に使える日数 (下書きに対応しないモデルは省略) */
     readonly draftRetentionDays?: number;
     /**
@@ -73,13 +86,13 @@ export interface ModelDefinition {
      */
     inspectReferences?(references: readonly ReferenceProbe[], engine: EngineSettings): Promise<{ referenceTokens: number }>;
     /**
-     * 公開された料金で見積もる
+     * 定価で見積もる
      * @param input 出力設定と参照の集計
      * @returns USD・クレジット・トークン数と注記
      */
     price(input: PricingInput): PriceBreakdown;
     /**
-     * 完了後に提供元が返した使用量から実績額を求める
+     * 完了後に提供元が返した使用量から割引前の実績額を求める
      * @param engine 出力設定
      * @param tokens 実績のトークン数
      * @param referenceVideoSeconds 参照動画の合計秒数
@@ -98,6 +111,7 @@ export interface ProviderDefinition<Model extends ModelDefinition = ModelDefinit
     readonly label: string;
     /** 従量課金か (課金ありは2段階の承認を経て投入する) */
     readonly isBillable: boolean;
+    readonly promotion?: PricingPromotion;
     readonly models: readonly Model[];
     /** 提供を終えたモデル。過去のテイクを読めるようにだけ残し、画面の選択肢には出さない */
     readonly retiredModels?: readonly string[];
