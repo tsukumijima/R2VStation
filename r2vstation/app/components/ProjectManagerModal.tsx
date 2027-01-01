@@ -306,7 +306,6 @@ export function ProjectManagerModal({
                     }
                     onOpenChange(nextOpen);
                 }}
-                backdrop="blur"
                 size={isDesktop === true ? '5xl' : 'lg'}
                 scrollBehavior="inside"
                 classNames={isDesktop === true ? {

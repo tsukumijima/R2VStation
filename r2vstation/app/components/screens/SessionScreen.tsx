@@ -1523,7 +1523,6 @@ function SessionWorkspace({ data, sessionPane, shellLayout, onRememberUpload, on
                     isAutoPolicyOpen.value = isOpen;
                 }}
                 size="2xl"
-                backdrop="blur"
             >
                 <ModalContent>
                     <ModalHeader className="flex items-center gap-2">

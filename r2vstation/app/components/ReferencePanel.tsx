@@ -427,7 +427,6 @@ export function ReferencePanel({
                     }
                 }}
                 size="4xl"
-                backdrop="blur"
                 classNames={{ base: styles['reference-lightbox'] }}
             >
                 <ModalContent>

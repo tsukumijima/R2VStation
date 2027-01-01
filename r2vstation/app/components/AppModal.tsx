@@ -30,7 +30,7 @@ const SHEET_MOTION_PROPS: ModalProps['motionProps'] = {
     },
 };
 
-interface AppModalProps extends ModalProps {
+interface AppModalProps extends Omit<ModalProps, 'backdrop'> {
     /**
      * ボトムシートの高さの決め方
      *
@@ -44,19 +44,20 @@ interface AppModalProps extends ModalProps {
  * PC では中央のダイアログ、スマホでは下端から出るボトムシートとして表示するモーダル
  *
  * スマホ幅では HeroUI の Modal を、上端に背景が少し透ける高さ・上端だけの角丸・つまみ・safe-area 分の下余白を持つシートへ揃え、
- * 本文は常にシートの中でスクロールさせる。PC 幅では受け取った props をそのまま HeroUI の Modal へ渡す。
+ * 本文は常にシートの中でスクロールさせる。どちらの幅でも背景はぼかさず、暗くするだけにする。
  */
 export function AppModal({ sheetHeight = 'auto', classNames, ...props }: AppModalProps) {
     const isSheet = useMediaQuery(SHEET_MEDIA_QUERY);
 
     // PC 幅では従来どおり中央に出すダイアログのまま使う
     if (isSheet === false) {
-        return <Modal {...props} classNames={classNames} />;
+        return <Modal {...props} backdrop="opaque" classNames={classNames} />;
     }
 
     return (
         <Modal
             {...props}
+            backdrop="opaque"
             as={AppModalSheet}
             placement="bottom"
             radius="none"

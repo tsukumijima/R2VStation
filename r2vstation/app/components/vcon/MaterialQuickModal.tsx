@@ -87,7 +87,7 @@ export function MaterialQuickModal({
 
     return (
         <AppModal
-            isOpen={isOpen} isDismissable={isSubmitting.value === false} size="lg" backdrop="blur"
+            isOpen={isOpen} isDismissable={isSubmitting.value === false} size="lg"
             onOpenChange={(open) => { if (open === false && isSubmitting.value === false) onClose(); }}
         >
             <ModalContent>

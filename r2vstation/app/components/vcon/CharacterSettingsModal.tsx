@@ -122,7 +122,7 @@ export function CharacterSettingsModal({
 
     return (
         <AppModal
-            isOpen={isOpen} isDismissable={isSaving.value === false} size="2xl" backdrop="blur"
+            isOpen={isOpen} isDismissable={isSaving.value === false} size="2xl"
             onOpenChange={(open) => { if (open === false && isSaving.value === false) onClose(); }}
         >
             <ModalContent>

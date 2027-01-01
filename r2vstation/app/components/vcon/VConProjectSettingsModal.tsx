@@ -75,7 +75,6 @@ export function VConProjectSettingsModal({
                 }
             }}
             size="lg"
-            backdrop="blur"
         >
             <ModalContent>
                 <ModalHeader className="flex items-center gap-2">

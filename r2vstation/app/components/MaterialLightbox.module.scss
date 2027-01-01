@@ -24,7 +24,6 @@
     &--dialog {
         // アプリの画面がもともと暗いので、暗幕を濃くすると後ろが見えなくなる。一覧のタイルの並びが分かる濃さに留める
         background: rgb(14 10 11 / 0.5);
-        backdrop-filter: blur(4px);
 
         .material-lightbox__frame {
             inset: 20px;
