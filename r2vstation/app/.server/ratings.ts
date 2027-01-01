@@ -1,3 +1,4 @@
+import { activeCutReviews } from '~/utils/activeCutReviews';
 import { computeOverallVideoRating } from '~/utils/overallVideoRating';
 
 import type { AgentCutReviewEntry, CutRating, Ratings, Session, Take, UndoEntry } from '~/.server/schema';
@@ -5,41 +6,24 @@ import type { AgentCutReviewEntry, CutRating, Ratings, Session, Take, UndoEntry 
 /** 評価済みのカット評価 (1〜4) */
 type RatedCut = Exclude<CutRating, null>;
 
-/** カット内の AI レビュアー記録から、合議の計算に使う最新の検品基準版に属する記録だけを抽出する。
- * 基準版が記録された採点がある場合は最大の版番号のものだけを揃え、異なる基準で付けた点数が混ざるのを防ぐ。
- * @param agentReviews カットの AI レビュアーの記録
- * @returns 合議の計算対象となる記録
- */
-function activeCriteriaReviews(agentReviews: readonly AgentCutReviewEntry[]): readonly AgentCutReviewEntry[] {
-    const versions = agentReviews.map((review) => review.qcCriteriaVersion).filter((version): version is number => version !== undefined);
-    if (versions.length === 0) return agentReviews;
-    const latestVersion = Math.max(...versions);
-    return agentReviews.filter((review) => review.qcCriteriaVersion === latestVersion);
-}
-
-/** AI レビュアーの記録から、1カットの AI の合議評価を算出する。
- * Sol は機械的な要件検査だけを担い、審美の採点は Opus と Neon の保守的な最小値を取る。
- * 同じレビュアーの記録が複数ある場合は、検品し直した最新の記録として配列の最後のものを使う。
- * @param agentReviews カットの AI レビュアーの記録
- * @param options 計算の前提 (全カットが Sol で致命的違反となり第2段を省いたか)
- * @returns 合議評価と、Opus と Neon の採点が2段階以上割れているか
+/** 最新の検品基準で採点したモデルのうち、最も低い評価を採用する。
+ * @param agentReviews カットの検品記録
+ * @param options 全カットが致命的違反で審美の採点を省略したか
+ * @returns 合議評価と、採点が2段階以上割れているか
  */
 export function computeAgentCutConsensus(
     agentReviews: readonly AgentCutReviewEntry[],
     options?: { isAllCutsFatal?: boolean },
 ): { agentRating: CutRating; hasAgentSplit: boolean } {
-    const scopedReviews = activeCriteriaReviews(agentReviews);
-    const latestRating = (reviewer: AgentCutReviewEntry['reviewer']) => scopedReviews.filter((review) => review.reviewer === reviewer).at(-1)?.rating ?? null;
-    const isSolFatal = scopedReviews.filter((review) => review.reviewer === 'sol').at(-1)?.gate === 'fatal';
-    const opusRating = latestRating('opus');
-    const neonRating = latestRating('neon');
-    const hasAgentSplit = opusRating !== null && neonRating !== null && Math.abs(opusRating - neonRating) >= 2;
-    const aestheticRatings = [opusRating, neonRating].filter((rating): rating is RatedCut => rating !== null);
-    // 審美の採点がまだないカットは、全カットが Sol で致命的違反となり第2段を省いたときだけ不可 (星1) に確定する
-    if (aestheticRatings.length === 0) return { agentRating: options?.isAllCutsFatal === true && isSolFatal ? 1 : null, hasAgentSplit };
-    const minimumRating = Math.min(...aestheticRatings) as RatedCut;
+    const reviews = activeCutReviews(agentReviews);
+    const hasFatal = reviews.some(review => review.gate === 'fatal');
+    const ratings = reviews.map(review => review.rating).filter((rating): rating is RatedCut => rating !== null);
+    // 要件検査だけで打ち切ったテイク以外は、採点が届くまで未評価にする
+    if (ratings.length === 0) return { agentRating: options?.isAllCutsFatal === true && hasFatal ? 1 : null, hasAgentSplit: false };
+    const minimumRating = Math.min(...ratings) as RatedCut;
+    const hasAgentSplit = Math.max(...ratings) - minimumRating >= 2;
     // 致命的な要件違反があるカットは、審美の採点が高くても消極的 (星2) を上限にする
-    return { agentRating: isSolFatal ? Math.min(2, minimumRating) as RatedCut : minimumRating, hasAgentSplit };
+    return { agentRating: hasFatal ? Math.min(2, minimumRating) as RatedCut : minimumRating, hasAgentSplit };
 }
 
 /** カットの評価から派生する値 (カットの AI 合議評価・AI の全体評価・人間の全体評価) を算出し直す。
@@ -49,7 +33,10 @@ export function computeAgentCutConsensus(
  */
 export function recomputeDerivedRatings(take: Take, sessionKind: Session['kind']): void {
     if (take.cuts === undefined) return;
-    const isAllCutsFatal = take.cuts.length > 0 && take.cuts.every((cut) => activeCriteriaReviews(cut.agentReviews).filter((review) => review.reviewer === 'sol').at(-1)?.gate === 'fatal');
+    const isAllCutsFatal = take.cuts.length > 0 && take.cuts.every((cut) => {
+        const reviews = activeCutReviews(cut.agentReviews);
+        return reviews.some(review => review.gate === 'fatal') && reviews.every(review => review.rating === null);
+    });
     for (const cut of take.cuts) Object.assign(cut, computeAgentCutConsensus(cut.agentReviews, { isAllCutsFatal }));
     const agentVideoRating = computeOverallVideoRating(take.cuts.map((cut) => cut.agentRating));
     // AI の評価が1つもないテイクには agentRatings を作らない。音声の AI 評価はカットから算出しないので維持する

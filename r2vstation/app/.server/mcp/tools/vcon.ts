@@ -6,7 +6,7 @@ import { vconCutInputSchema, vconSettingsInputSchema } from '~/.server/vcon';
 import { cutTimings } from '~/.server/vcon-export';
 
 /** Vコンテのツールを登録する。
- * Vコンテは当面の制作フローで使わないため、server.ts の呼び出しをコメントアウトして封印している (docs/20261208_cut_review_and_mcp_redesign.md の第1節)。
+ * Vコンテは当面の制作フローで使用しないため、server.ts の呼び出しをコメントアウトして無効化している。
  * コードは再開に備えて残し、型検査の対象に保つ。
  * @param context MCP リクエストの文脈
  */

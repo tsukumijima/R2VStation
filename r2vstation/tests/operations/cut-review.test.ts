@@ -2,12 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { configSchema } from '~/.server/config';
 import { identify } from '~/.server/fs';
 import { Operations } from '~/.server/operations';
 import { FileSync } from '~/.server/sync';
+import { toTakeItem } from '~/components/screens/viewModels';
+import { TakeCutsSection } from '~/components/TakeCuts';
 
 import { createTempDirectory } from '../helpers/temp';
 
@@ -230,6 +234,45 @@ describe('事前検品ルーブリック', () => {
 });
 
 describe('AI の合議レビューの記録', () => {
+    it.each([
+        { description: '違反を省略', correction: {} },
+        { description: '空配列を明示', correction: { violations: [] } },
+    ])('同じモデル・同じ基準での採点では致命的な違反と星2の上限を維持し、合格への訂正で両方を解除する ($description)', async ({ correction }) => {
+        const f = await createFixture();
+        const session = await f.operations.createSession(f.project.id, 'Sample Session', undefined, 'video');
+        const { takeID, fingerprint } = await addFileTake(f, session.id, [null, null, null]);
+        await f.operations.saveSessionQcCriteria(f.project.id, session.id, { mustHavePositive: ['Natural hands'], mustAvoidNegative: [] });
+        const { take } = await readTake(f, session.id, takeID);
+        const base = { contentFingerprint: fingerprint, cutSignature: signatureOf(take), qcCriteriaVersion: 1, brand: 'GPT', model: 'gpt-6.2-sol' };
+        const violations = [{ criterion: 'Extra fingers', frames: [12], note: '' }];
+        await f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, cuts: [{ cutId: 'cut-1', gate: 'fatal', violations, expectedCutNumber: 1 }] });
+        await f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, cuts: [{ cutId: 'cut-1', rating: 4 }] });
+        const { take: rated } = await readTake(f, session.id, takeID);
+        expect(rated.cuts![0]).toMatchObject({ agentRating: 2, agentReviews: [{ gate: 'fatal', violations, expectedCutNumber: 1, rating: 4 }] });
+
+        await f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, cuts: [{ cutId: 'cut-1', gate: 'pass', ...correction, expectedCutNumber: null }] });
+        const { take: corrected } = await readTake(f, session.id, takeID);
+        expect(corrected.cuts![0]).toMatchObject({ agentRating: 4, agentReviews: [{ gate: 'pass', expectedCutNumber: null, rating: 4 }] });
+        expect(corrected.cuts![0].agentReviews[0].violations).toEqual(correction.violations);
+    });
+
+    it('総評の本文に同じ角括弧行があっても指定モデルの総評だけを更新・削除する', async () => {
+        const f = await createFixture();
+        const session = await f.operations.createSession(f.project.id, 'Sample Session', undefined, 'video');
+        const { takeID, fingerprint } = await addFileTake(f, session.id, [null, null, null]);
+        const { take } = await readTake(f, session.id, takeID);
+        const base = { contentFingerprint: fingerprint, cutSignature: signatureOf(take), cuts: [{ cutId: 'cut-1' }] };
+        const first = { ...base, brand: 'GPT', model: 'gpt-6.2-sol', takeMemo: '構図\n[採用候補] カット1\n[後付けルーブリック v2 で再採点] 良好' };
+        const second = { ...base, brand: 'Claude', model: 'claude-opus-5.5', takeMemo: '演技\n[採用候補] カット2' };
+        await f.operations.reviewTake(f.project.id, session.id, takeID, first);
+        await f.operations.reviewTake(f.project.id, session.id, takeID, second);
+        const { take: reviewed } = await readTake(f, session.id, takeID);
+        expect.soft(reviewed.agentMemo).toBe(`[${first.model}] ${first.takeMemo}\n\n[${second.model}] ${second.takeMemo}`);
+        await f.operations.reviewTake(f.project.id, session.id, takeID, { ...second, takeMemo: '' });
+        const { take: remaining } = await readTake(f, session.id, takeID);
+        expect(remaining.agentMemo).toBe(`[${first.model}] ${first.takeMemo}`);
+    });
+
     it('ファイルの指紋とカット境界が検品時と一致するときだけ記録し、人間の評価と取り消し履歴に触れずに合議評価を算出する', async () => {
         const f = await createFixture();
         const session = await f.operations.createSession(f.project.id, 'Sample Session', undefined, 'video');
@@ -237,29 +280,36 @@ describe('AI の合議レビューの記録', () => {
         await f.operations.saveSessionQcCriteria(f.project.id, session.id, { mustHavePositive: ['Character A walks'], mustAvoidNegative: [] });
         const { take: before } = await readTake(f, session.id, takeID);
         const cutSignature = signatureOf(before);
-        const base = { contentFingerprint: fingerprint, cutSignature, model: 'model', qcCriteriaVersion: 1 };
+        const base = { contentFingerprint: fingerprint, cutSignature, qcCriteriaVersion: 1 };
 
-        await expect(f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, contentFingerprint: 'replaced', reviewer: 'opus', cuts: [{ cutId: 'cut-1', rating: 4 }] })).rejects.toThrow(/差し替えられました/);
-        await expect(f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, cutSignature: ['cut-1:0-36', 'cut-2:36-48', 'cut-3:48-72'], reviewer: 'opus', cuts: [{ cutId: 'cut-1', rating: 4 }] })).rejects.toThrow(/カット境界が検品の後に変わりました/);
-        await expect(f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, reviewer: 'opus', audio: 3, cuts: [{ cutId: 'cut-1', rating: 4 }] })).rejects.toThrow(/neon だけ/);
-        await expect(f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, reviewer: 'neon', cuts: [{ cutId: 'cut-1', gate: 'fatal' }] })).rejects.toThrow(/sol だけ/);
-        await expect(f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, qcCriteriaVersion: 9, reviewer: 'opus', cuts: [{ cutId: 'cut-1', rating: 4 }] })).rejects.toThrow(/版 9 はありません/);
+        await expect(f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, contentFingerprint: 'replaced', brand: 'Claude', model: 'claude-opus-5.5', cuts: [{ cutId: 'cut-1', rating: 4 }] })).rejects.toThrow(/差し替えられました/);
+        await expect(f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, cutSignature: ['cut-1:0-36', 'cut-2:36-48', 'cut-3:48-72'], brand: 'Claude', model: 'claude-opus-5.5', cuts: [{ cutId: 'cut-1', rating: 4 }] })).rejects.toThrow(/カット境界が検品の後に変わりました/);
+        await expect(f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, qcCriteriaVersion: 9, brand: 'Claude', model: 'claude-opus-5.5', cuts: [{ cutId: 'cut-1', rating: 4 }] })).rejects.toThrow(/版 9 はありません/);
 
-        await f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, reviewer: 'sol', cuts: [{ cutId: 'cut-2', gate: 'fatal', violations: [{ criterion: 'Extra fingers', frames: [30], note: '' }] }] });
-        await f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, reviewer: 'opus', cuts: [{ cutId: 'cut-1', rating: 2 }, { cutId: 'cut-2', rating: 4 }] });
+        await f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, brand: 'GPT', model: 'gpt-6.2-sol', cuts: [{ cutId: 'cut-2', gate: 'fatal', violations: [{ criterion: 'Extra fingers', frames: [30], note: '' }] }] });
+        await f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, brand: 'Claude', model: 'claude-opus-5.5', cuts: [{ cutId: 'cut-1', rating: 2 }, { cutId: 'cut-2', rating: 4 }] });
         // 同じレビュアーが検品し直した記録は、古い記録を置き換える
-        await f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, reviewer: 'opus', cuts: [{ cutId: 'cut-1', rating: 4, memo: 'Strong layout' }, { cutId: 'cut-2', rating: 4 }] });
-        await f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, reviewer: 'neon', audio: 2, takeMemo: 'Natural motion', cuts: [{ cutId: 'cut-1', rating: 2 }, { cutId: 'cut-2', rating: 3 }] });
+        await f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, brand: 'Claude', model: 'claude-opus-5.5', cuts: [{ cutId: 'cut-1', rating: 4, memo: 'Strong layout' }, { cutId: 'cut-2', rating: 4 }] });
+        await f.operations.reviewTake(f.project.id, session.id, takeID, { ...base, brand: 'DeepSeek', model: 'deepseek-test', audio: 2, takeMemo: 'Natural motion', cuts: [{ cutId: 'cut-1', rating: 2, memo: 'Camera shake' }, { cutId: 'cut-2', rating: 3 }] });
 
         const { session: after, take } = await readTake(f, session.id, takeID);
-        expect(take.cuts![0].agentReviews.map((item) => [item.reviewer, item.rating])).toEqual([['opus', 4], ['neon', 2]]);
+        const card = toTakeItem({ ...take, isRejected: false }, [], []);
+        expect(card.cuts?.[0].agentReviews).toMatchObject([
+            { brand: 'Claude', model: 'claude-opus-5.5', rating: 4 },
+            { brand: 'DeepSeek', model: 'deepseek-test', rating: 2 },
+        ]);
+        const markup = renderToStaticMarkup(createElement(TakeCutsSection, {
+            take: card, cuts: card.cuts!, activeCutId: 'cut-1', isExpanded: true,
+            onSelectCut: () => {}, onRateCut: () => {}, onCutMemoChange: async () => true, onExportCuts: async () => {},
+        }));
+        expect(markup.replace(/<[^>]+>/g, '')).toContain('DeepSeekdeepseek-testCamera shake');
         expect(take.cuts![0]).toMatchObject({ agentRating: 2, hasAgentSplit: true });
-        // Sol の致命的な要件違反があるカットは、審美の採点が高くても星2を上限にする
+        // 致命的な要件違反があるカットは、審美の採点が高くても星2を上限にする
         expect(take.cuts![1]).toMatchObject({ agentRating: 2, hasAgentSplit: false });
         expect(take.cuts![2].agentRating).toBeNull();
         expect(take.agentRatings).toEqual({ video: 2, audio: 2 });
         // 総評は並列のレビュアーで消し合わないよう、レビュアーの見出しを付けて残す
-        expect(take.agentMemo).toBe('[Neon] Natural motion');
+        expect(take.agentMemo).toBe('[deepseek-test] Natural motion');
         // 人間の評価とメモ、取り消し履歴には触れない
         expect(take.cuts!.map((cut) => [cut.rating, cut.memo])).toEqual([[3, ''], [null, ''], [null, '']]);
         expect(take.ratings).toEqual({ video: 3, audio: null });
@@ -272,11 +322,11 @@ describe('AI の合議レビューの記録', () => {
 describe('人間較正事例の抽出', () => {
     it('改修前の評価と除外したテイクを使わず、ダメ出し・乖離・本命の順に1テイク2件まで返す', async () => {
         const f = await createFixture();
-        const opus = (rating: CutRating) => ({ reviewer: 'opus' as const, model: 'model', rating, memo: 'Agent note', reviewedAt: '2026-12-08T00:00:00Z' });
+        const review = (rating: CutRating) => ({ brand: 'Claude', model: 'claude-opus-5.5', rating, memo: 'Agent note', reviewedAt: '2026-12-08T00:00:00Z' });
         const rejection = cutTake(1, [1, 2, 1]);
         for (const cut of rejection.cuts!) cut.memo = 'Face collapses';
         const divergence = cutTake(2, [4, null]);
-        divergence.cuts![0] = { ...divergence.cuts![0], agentRating: 1, agentReviews: [opus(1)] };
+        divergence.cuts![0] = { ...divergence.cuts![0], agentRating: 1, agentReviews: [review(1)] };
         const favorite = cutTake(3, [4]);
         favorite.cuts![0].memo = 'Great acting';
         const legacy = cutTake(4, [1], { isLegacyRating: true });
@@ -294,7 +344,7 @@ describe('人間較正事例の抽出', () => {
             [2, 1, 'divergence'],
             [3, 1, 'human_favorite'],
         ]);
-        expect(examples[3]).toMatchObject({ sessionID, takeID: divergence.id, cutId: 'cut-1', startFrame: 0, endFrame: 24, humanRating: 4, agentRating: 1, agentReviewsSummary: [{ reviewer: 'opus', rating: 1, memo: 'Agent note' }] });
+        expect(examples[3]).toMatchObject({ sessionID, takeID: divergence.id, cutId: 'cut-1', startFrame: 0, endFrame: 24, humanRating: 4, agentRating: 1, agentReviewsSummary: [{ brand: 'Claude', model: 'claude-opus-5.5', rating: 1, memo: 'Agent note' }] });
         expect(await f.operations.getHumanCalibrationExamples(f.project.id, { limit: 2 })).toHaveLength(2);
     });
 });

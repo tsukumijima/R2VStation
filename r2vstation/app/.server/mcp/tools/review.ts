@@ -124,10 +124,10 @@ export function registerReviewTools({ server, operations, clientName, canViewVid
     });
 
     server.registerTool('review_take', {
-        description: 'AI レビュアー1人分のカット採点 (1〜4) を記録します。人間の評価は変えません。gate・violations は sol、audio は neon 専用です。',
+        description: 'カットの要件検査・採点 (1〜4) を記録します。model/brand 例: gpt-6.2-sol/GPT、claude-opus-5.5/Claude、gemini-4-neon/Gemini。audio は視聴時のみ。',
         inputSchema: {
             ...sessionInput, takeID: uuidString, contentFingerprint: z.string(), cutSignature: z.array(z.string()), qcCriteriaVersion: z.number().optional(),
-            reviewer: z.enum(['sol', 'opus', 'neon']), model: z.string(), effort: z.string().optional(),
+            model: z.string().min(1), brand: z.string().min(1), effort: z.string().optional(),
             cuts: z.array(z.object({
                 cutId: z.string(), rating: z.number().nullable().optional(), gate: z.enum(['pass', 'fatal']).optional(), memo: z.string().optional(), expectedCutNumber: z.number().nullable().optional(),
                 violations: z.array(z.record(z.string(), z.unknown())).optional().describe('{criterion,frames?,note?}'),
@@ -142,8 +142,8 @@ export function registerReviewTools({ server, operations, clientName, canViewVid
         const session = await operations.reviewTake(projectID, sessionID, takeID, review);
         const take = session.takes.find((entry) => entry.id === takeID)!;
         return textResult({
-            message: `テイク ${take.number} の ${review.reviewer} の検品結果を記録しました。`, takeID, agentRatings: take.agentRatings,
-            cuts: (take.cuts ?? []).map((cut, index) => ({ number: index + 1, id: cut.id, agentRating: cut.agentRating, hasAgentSplit: cut.hasAgentSplit, reviewers: cut.agentReviews.map((entry) => entry.reviewer) })),
+            message: `テイク ${take.number} の ${review.model} の検品結果を記録しました。`, takeID, agentRatings: take.agentRatings,
+            cuts: (take.cuts ?? []).map((cut, index) => ({ number: index + 1, id: cut.id, agentRating: cut.agentRating, hasAgentSplit: cut.hasAgentSplit, models: cut.agentReviews.map((entry) => entry.model) })),
         });
     });
 

@@ -94,12 +94,12 @@ export const sessionDesignIntentSchema = z.object({
     versions: z.array(sessionDesignIntentVersionSchema),
 });
 
-/** AI レビュアー (Sol・Opus・Neon) ごとの1カットの採点と講評の記録 */
+/** 検品モデルごとの1カットの採点と講評の記録 */
 export const agentCutReviewEntrySchema = z.object({
-    reviewer: z.enum(['sol', 'opus', 'neon']),
-    model: z.string(),
+    model: z.string().min(1),
+    brand: z.string().min(1),
     effort: z.string().optional(),
-    // Sol の機械的な要件検査の結果。fatal は致命的な要件違反を表す
+    // 機械的な要件検査の結果。fatal は致命的な要件違反を表す
     gate: z.enum(['pass', 'fatal']).optional(),
     rating: cutRatingSchema.default(null),
     memo: z.string().default(''),
@@ -124,7 +124,7 @@ export const takeCutSchema = z.object({
     // 人間のカット評価とメモ
     rating: cutRatingSchema.default(null),
     memo: z.string().default(''),
-    // agentReviews から算出する AI の合議評価と、Opus と Neon の採点が割れているか
+    // agentReviews から算出する AI の合議評価と、モデル間で採点が割れているか
     agentRating: cutRatingSchema.default(null),
     hasAgentSplit: z.boolean().default(false),
     agentReviews: z.array(agentCutReviewEntrySchema).default([]),

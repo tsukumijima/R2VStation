@@ -52,7 +52,7 @@ export type HumanCalibrationExample = {
     sessionID: string; sessionName: string; takeID: string; takeNumber: number;
     cutId: string | null; cutNumber: number | null; startFrame: number | null; endFrame: number | null; startSec: number | null; endSec: number | null;
     humanRating: number; humanMemo: string; agentRating: number | null;
-    agentReviewsSummary: Pick<AgentCutReviewEntry, 'reviewer' | 'model' | 'rating' | 'gate' | 'memo'>[];
+    agentReviewsSummary: Pick<AgentCutReviewEntry, 'brand' | 'model' | 'rating' | 'gate' | 'memo'>[];
     category: HumanCalibrationCategory;
 };
 /** AI レビュアーのメモの最大文字数 */
@@ -82,8 +82,8 @@ export const takeReviewInputSchema = z.object({
     contentFingerprint: z.string().min(1),
     cutSignature: z.array(z.string().min(1)),
     qcCriteriaVersion: z.number().int().positive().optional(),
-    reviewer: agentCutReviewEntrySchema.shape.reviewer,
-    model: z.string().min(1),
+    brand: agentCutReviewEntrySchema.shape.brand,
+    model: agentCutReviewEntrySchema.shape.model,
     effort: z.string().optional(),
     cuts: z.array(z.object({
         cutId: z.string().min(1),
@@ -1557,9 +1557,6 @@ export class Operations {
      */
     async reviewTake(projectID: string, sessionID: string, takeID: string, review: z.input<typeof takeReviewInputSchema>): Promise<SessionView> {
         const valid = takeReviewInputSchema.parse(review);
-        // 音声を視聴できるのは Neon だけで、機械的な要件検査の結果は Sol だけが記録する
-        if (valid.audio !== undefined && valid.reviewer !== 'neon') throw new Error('音声の評価 (audio) は、動画の音声を視聴できる neon だけが記録できます。');
-        if (valid.reviewer !== 'sol' && valid.cuts.some((cut) => cut.gate !== undefined || cut.violations !== undefined)) throw new Error('要件検査の結果 (gate・violations) は、機械的な要件検査を担う sol だけが記録できます。');
         if (new Set(valid.cuts.map((cut) => cut.cutId)).size !== valid.cuts.length) throw new Error('同じカットの採点が重複しています。カットごとに1件ずつ指定してください。');
         return this.changeSession(projectID, sessionID, (session) => {
             const take = this.selectTakes(session, [takeID])[0];
@@ -1584,32 +1581,36 @@ export class Operations {
                 const cut = cuts.find((item) => item.id === input.cutId);
                 if (cut === undefined) throw new Error(`テイク ${take.number} にカット ${input.cutId} がありません。get_session でカットを読み直してください。`);
                 // 新しい版で検品し直した記録を、遅れて届いた古い版の採点で上書きしない
-                const newerVersion = cut.agentReviews.find((item) => item.reviewer === valid.reviewer && (item.qcCriteriaVersion ?? 0) > (valid.qcCriteriaVersion ?? 0))?.qcCriteriaVersion;
-                if (newerVersion !== undefined) throw new Error(`テイク ${take.number} のカット ${input.cutId} には、${valid.reviewer} が新しい版 ${newerVersion} で記録した採点があるため、版 ${valid.qcCriteriaVersion ?? 'なし'} の採点では上書きしません。`);
+                const newerVersion = cut.agentReviews.find((item) => item.model === valid.model && (item.qcCriteriaVersion ?? 0) > (valid.qcCriteriaVersion ?? 0))?.qcCriteriaVersion;
+                if (newerVersion !== undefined) throw new Error(`テイク ${take.number} のカット ${input.cutId} には、${valid.model} が新しい版 ${newerVersion} で記録した採点があるため、版 ${valid.qcCriteriaVersion ?? 'なし'} の採点では上書きしません。`);
+                // 要件検査と採点を分けて記録した場合だけ、同じ基準での検品結果を引き継ぐ
+                const previous = cut.agentReviews.find((item) => item.model === valid.model && item.qcCriteriaVersion === valid.qcCriteriaVersion);
                 const entry: AgentCutReviewEntry = {
-                    reviewer: valid.reviewer, model: valid.model, rating: input.rating ?? null, memo: input.memo ?? '', reviewedAt,
+                    brand: valid.brand, model: valid.model, memo: input.memo ?? '', reviewedAt,
+                    rating: input.rating === undefined ? previous?.rating ?? null : input.rating,
+                    gate: input.gate ?? previous?.gate,
+                    expectedCutNumber: input.expectedCutNumber === undefined ? previous?.expectedCutNumber : input.expectedCutNumber,
+                    violations: input.violations ?? (input.gate === undefined ? previous?.violations : undefined),
                     ...(valid.effort !== undefined ? { effort: valid.effort } : {}),
-                    ...(input.gate !== undefined ? { gate: input.gate } : {}),
-                    ...(input.expectedCutNumber !== undefined ? { expectedCutNumber: input.expectedCutNumber } : {}),
-                    ...(input.violations !== undefined ? { violations: input.violations } : {}),
                     ...(valid.qcCriteriaVersion !== undefined ? { qcCriteriaVersion: valid.qcCriteriaVersion } : {}),
                 };
                 // 同じレビュアーの記録は検品し直した最新の1件だけを残す
-                cut.agentReviews = [...cut.agentReviews.filter((item) => item.reviewer !== valid.reviewer), entry];
+                cut.agentReviews = [...cut.agentReviews.filter((item) => item.model !== valid.model), entry];
             }
-            // 並列で検品する Sol・Opus・Neon の総評が後勝ちで消えないよう、レビュアーごとの見出しの段落だけを差し替える
+            // 並列で検品した他のモデルの総評を残すため、該当するモデルの段落だけを差し替える
             if (valid.takeMemo !== undefined) {
-                const labels = { sol: 'Sol', opus: 'Opus', neon: 'Neon' } as const;
-                const headers = [...take.agentMemo.matchAll(/^\[(Sol|Opus|Neon)\] /gm)];
+                const models = new Set(cuts.flatMap((cut) => cut.agentReviews.map((item) => item.model)));
+                models.add(valid.model);
+                const headers = [...take.agentMemo.matchAll(/^\[([^\]\r\n]+)\] /gm)].filter((header) => models.has(header[1]));
                 // 見出しより前の文 (改修前の総評など) はそのまま残す
                 const preamble = take.agentMemo.slice(0, headers[0]?.index ?? take.agentMemo.length).trim();
                 const sections = new Map(headers.map((header, index) => [header[1], take.agentMemo.slice(header.index + header[0].length, headers[index + 1]?.index).trim()]));
-                if (valid.takeMemo.trim() === '') sections.delete(labels[valid.reviewer]);
-                else sections.set(labels[valid.reviewer], valid.takeMemo.trim());
-                take.agentMemo = [preamble, ...Object.values(labels).filter((label) => sections.has(label)).map((label) => `[${label}] ${sections.get(label)}`)].filter((part) => part !== '').join('\n\n');
+                if (valid.takeMemo.trim() === '') sections.delete(valid.model);
+                else sections.set(valid.model, valid.takeMemo.trim());
+                take.agentMemo = [preamble, ...Array.from(sections, ([model, memo]) => `[${model}] ${memo}`)].filter((part) => part !== '').join('\n\n');
             }
             recomputeDerivedRatings(take, session.kind);
-            // 音声の AI 評価はカットから算出しないので、Neon の採点をそのまま記録する
+            // 音声の AI 評価はカットから算出しないので、最後に受け取った音声の採点をそのまま記録する
             if (valid.audio !== undefined) take.agentRatings = { video: take.agentRatings?.video ?? null, audio: valid.audio };
         });
     }
@@ -1662,7 +1663,7 @@ export class Operations {
                     candidates.push({
                         ...base, cutId: cut.id, cutNumber: index + 1, startFrame: cut.startFrame, endFrame: cut.endFrame, startSec: cut.startSec, endSec: cut.endSec,
                         humanRating: cut.rating, humanMemo: cut.memo, agentRating: cut.agentRating,
-                        agentReviewsSummary: cut.agentReviews.map((item) => ({ reviewer: item.reviewer, model: item.model, rating: item.rating, ...(item.gate !== undefined ? { gate: item.gate } : {}), memo: item.memo })),
+                        agentReviewsSummary: cut.agentReviews.map((item) => ({ brand: item.brand, model: item.model, rating: item.rating, ...(item.gate !== undefined ? { gate: item.gate } : {}), memo: item.memo })),
                         category,
                     });
                 }

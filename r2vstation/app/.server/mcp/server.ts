@@ -54,7 +54,7 @@ export function createMcpServer(operations: Operations, options: { clientName?: 
     registerPrevisTools(context);
     // 頻度が低く画面の操作で足りるツールは、Antigravity の ACP がツール定義の合計 20,000 トークンを超えた分を無効化するため封印している (google-antigravity/antigravity-cli#1530)
     // registerSealedTools(context);
-    // Vコンテは当面の制作フローで使わないため、MCP のツール登録を封印している (docs/20261208_cut_review_and_mcp_redesign.md の第1節)
+    // Vコンテは当面の制作フローで使用しないため、MCP のツール登録を無効化している
     // 再開するときは、この行と上の import のコメントを外す
     // registerVconTools(context);
     return server;

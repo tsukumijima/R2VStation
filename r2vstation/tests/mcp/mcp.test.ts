@@ -264,8 +264,8 @@ describe('カット単位の検品と AI の評価の記録', () => {
         expect(target.cuts.map((cut: { number: number; id: string }) => [cut.number, cut.id])).toEqual([[1, 'cut-0'], [2, 'cut-24']]);
 
         // 動画を視聴できるクライアントには、同じ指定で動画そのものを返す
-        const neonClient = await f.connect('antigravity');
-        const { result: withVideo } = await call(neonClient, 'inspect_media', { projectID: f.project.id, items: [{ kind: 'take', ...f.ids, takeID: f.takeID }], includeVideoResource: true });
+        const videoClient = await f.connect('antigravity');
+        const { result: withVideo } = await call(videoClient, 'inspect_media', { projectID: f.project.id, items: [{ kind: 'take', ...f.ids, takeID: f.takeID }], includeVideoResource: true });
         expect(withVideo.content.find((block) => block.type === 'resource')).toMatchObject({ resource: { mimeType: 'video/mp4' } });
 
         // 人間の評価・メモ・未確認の印を先に付けておき、AI の記録で変わらないことを確かめる
@@ -276,13 +276,13 @@ describe('カット単位の検品と AI の評価の記録', () => {
         const before = (await f.operations.readSession(f.project.id, f.session.id)).session.takes[0];
 
         const review = { ...f.ids, takeID: f.takeID, contentFingerprint: target.contentFingerprint, cutSignature: target.cutSignature, qcCriteriaVersion: 1 };
-        await call(codex, 'review_take', { ...review, reviewer: 'sol', model: 'gpt-6.2-sol', takeMemo: 'Cut 2 has extra fingers', cuts: [{ cutId: 'cut-0', gate: 'pass' }, { cutId: 'cut-24', gate: 'fatal', violations: [{ criterion: 'Extra fingers', frames: [30], note: '' }] }] });
-        await call(codex, 'review_take', { ...review, reviewer: 'opus', model: 'claude-opus-5-5', cuts: [{ cutId: 'cut-0', rating: 4, memo: 'Strong layout' }, { cutId: 'cut-24', rating: 4 }] });
-        const { json: recorded } = await call(neonClient, 'review_take', { ...review, reviewer: 'neon', model: 'gemini-4-neon', audio: 3, cuts: [{ cutId: 'cut-0', rating: 2 }, { cutId: 'cut-24', rating: 4 }] });
-        // Opus と Neon の採点が2段階割れたカットは割れを示し、Sol の致命的な違反があるカットは星2を上限にする
+        await call(codex, 'review_take', { ...review, brand: 'GPT', model: 'gpt-6.2-sol', takeMemo: 'Cut 2 has extra fingers', cuts: [{ cutId: 'cut-0', gate: 'pass' }, { cutId: 'cut-24', gate: 'fatal', violations: [{ criterion: 'Extra fingers', frames: [30], note: '' }] }] });
+        await call(codex, 'review_take', { ...review, brand: 'Claude', model: 'claude-opus-5.5', cuts: [{ cutId: 'cut-0', rating: 4, memo: 'Strong layout' }, { cutId: 'cut-24', rating: 4 }] });
+        const { json: recorded } = await call(videoClient, 'review_take', { ...review, brand: 'Gemini', model: 'gemini-4-neon', audio: 3, cuts: [{ cutId: 'cut-0', rating: 2 }, { cutId: 'cut-24', rating: 4 }] });
+        // 2つのモデルの採点が2段階割れたカットは割れを示し、致命的な違反があるカットは星2を上限にする
         expect(recorded.cuts).toEqual([
-            { number: 1, id: 'cut-0', agentRating: 2, hasAgentSplit: true, reviewers: ['sol', 'opus', 'neon'] },
-            { number: 2, id: 'cut-24', agentRating: 2, hasAgentSplit: false, reviewers: ['sol', 'opus', 'neon'] },
+            { number: 1, id: 'cut-0', agentRating: 2, hasAgentSplit: true, models: ['gpt-6.2-sol', 'claude-opus-5.5', 'gemini-4-neon'] },
+            { number: 2, id: 'cut-24', agentRating: 2, hasAgentSplit: false, models: ['gpt-6.2-sol', 'claude-opus-5.5', 'gemini-4-neon'] },
         ]);
         expect(recorded.agentRatings).toEqual({ video: 2, audio: 3 });
 
@@ -297,19 +297,19 @@ describe('カット単位の検品と AI の評価の記録', () => {
         const listed = session.takes.items[0];
         expect(listed).toMatchObject({ cutsStatus: 'ready', contentFingerprint: target.contentFingerprint, cutSignature: target.cutSignature, agentRatings: { video: 2, audio: 3 } });
         expect(listed).not.toHaveProperty('agentMemo');
-        expect(listed.cuts[0].agentReviews.find((entry: { reviewer: string }) => entry.reviewer === 'opus')).not.toHaveProperty('memo');
-        expect(listed.cuts[1].agentReviews.find((entry: { reviewer: string }) => entry.reviewer === 'sol')).not.toHaveProperty('violations');
+        expect(listed.cuts[0].agentReviews.find((entry: { model: string }) => entry.model === 'claude-opus-5.5')).not.toHaveProperty('memo');
+        expect(listed.cuts[1].agentReviews.find((entry: { model: string }) => entry.model === 'gpt-6.2-sol')).not.toHaveProperty('violations');
         // 検品に使ったルーブリックの版は凍結し、以後の変更は新しい版にする
         expect(session.qcCriteria.isFrozen).toBe(true);
         const { json: detailed } = await call(codex, 'get_session', { ...f.ids, takeID: f.takeID });
-        expect(detailed.takes.items[0].agentMemo).toBe('[Sol] Cut 2 has extra fingers');
-        expect(detailed.takes.items[0].cuts[0].agentReviews.find((entry: { reviewer: string }) => entry.reviewer === 'opus')).toMatchObject({ memo: 'Strong layout' });
-        expect(detailed.takes.items[0].cuts[1].agentReviews.find((entry: { reviewer: string }) => entry.reviewer === 'sol')).toMatchObject({ gate: 'fatal', violations: [{ criterion: 'Extra fingers', frames: [30] }] });
+        expect(detailed.takes.items[0].agentMemo).toBe('[gpt-6.2-sol] Cut 2 has extra fingers');
+        expect(detailed.takes.items[0].cuts[0].agentReviews.find((entry: { model: string }) => entry.model === 'claude-opus-5.5')).toMatchObject({ memo: 'Strong layout' });
+        expect(detailed.takes.items[0].cuts[1].agentReviews.find((entry: { model: string }) => entry.model === 'gpt-6.2-sol')).toMatchObject({ gate: 'fatal', violations: [{ criterion: 'Extra fingers', frames: [30] }] });
         // takeID 指定でも includeReviewDetails: false なら総評・メモ・違反の根拠を伏せる
         const { json: hiddenDetails } = await call(codex, 'get_session', { ...f.ids, takeID: f.takeID, includeReviewDetails: false });
         expect(hiddenDetails.takes.items[0]).not.toHaveProperty('agentMemo');
-        expect(hiddenDetails.takes.items[0].cuts[0].agentReviews.find((entry: { reviewer: string }) => entry.reviewer === 'opus')).not.toHaveProperty('memo');
-        expect(hiddenDetails.takes.items[0].cuts[1].agentReviews.find((entry: { reviewer: string }) => entry.reviewer === 'sol')).not.toHaveProperty('violations');
+        expect(hiddenDetails.takes.items[0].cuts[0].agentReviews.find((entry: { model: string }) => entry.model === 'claude-opus-5.5')).not.toHaveProperty('memo');
+        expect(hiddenDetails.takes.items[0].cuts[1].agentReviews.find((entry: { model: string }) => entry.model === 'gpt-6.2-sol')).not.toHaveProperty('violations');
         // limit: 0 でテイク評価に触れずにルーブリックと下書きだけ読める
         const { json: criteriaOnly } = await call(codex, 'get_session', { ...f.ids, limit: 0 });
         expect(criteriaOnly.qcCriteria).toMatchObject({ version: 1, mustHavePositive: ['Character A walks'] });
@@ -330,37 +330,37 @@ describe('カット単位の検品と AI の評価の記録', () => {
         expect(calibration.examples).toContainEqual(expect.objectContaining({ takeID: f.takeID, cutId: 'cut-24', cutNumber: 2, humanRating: 1, humanMemo: 'Hand breaks at the start', category: 'human_rejection' }));
 
         // 検品の後に再解析でカット境界が変わった場合を模して、古い境界での記録を断る
-        expect(await callError(codex, 'review_take', { ...review, cutSignature: ['cut-0:0-30', 'cut-30:30-54'], reviewer: 'opus', model: 'claude-opus-5-5', cuts: [{ cutId: 'cut-0', rating: 1 }] })).toMatch(/カット境界が検品の後に変わりました/);
+        expect(await callError(codex, 'review_take', { ...review, cutSignature: ['cut-0:0-30', 'cut-30:30-54'], brand: 'Claude', model: 'claude-opus-5.5', cuts: [{ cutId: 'cut-0', rating: 1 }] })).toMatch(/カット境界が検品の後に変わりました/);
     });
 
     it('ルーブリックの版を指定しない採点・古い版の遅れた採点・音声を聞けないクライアントの音声評価を断り、並列のレビュアーの総評を残す', async () => {
         const f = await createFixture();
         const claude = await f.connect('claude-code');
-        const neonClient = await f.connect('antigravity');
+        const videoClient = await f.connect('antigravity');
         await call(claude, 'save_session_qc_criteria', { ...f.ids, mustHavePositive: ['Character A walks'] });
         const { json: manifest } = await call(claude, 'inspect_media', { projectID: f.project.id, items: [{ kind: 'take', ...f.ids, takeID: f.takeID }] });
         const target = manifest.reviewTargets[0];
         const review = { ...f.ids, takeID: f.takeID, contentFingerprint: target.contentFingerprint, cutSignature: target.cutSignature };
 
         // 版を指定しない採点は、後から書き換わる版に対する採点になるので断る
-        expect(await callError(claude, 'review_take', { ...review, reviewer: 'opus', model: 'claude-opus-5-5', cuts: [{ cutId: 'cut-0', rating: 3 }] })).toMatch(/qcCriteriaVersion/);
+        expect(await callError(claude, 'review_take', { ...review, brand: 'Claude', model: 'claude-opus-5.5', cuts: [{ cutId: 'cut-0', rating: 3 }] })).toMatch(/qcCriteriaVersion/);
         // 動画の音声を聞けない Claude Code からの音声の評価は断る
-        expect(await callError(claude, 'review_take', { ...review, qcCriteriaVersion: 1, reviewer: 'neon', model: 'gemini-4-neon', audio: 3, cuts: [{ cutId: 'cut-0', rating: 3 }] })).toMatch(/音声の評価/);
+        expect(await callError(claude, 'review_take', { ...review, qcCriteriaVersion: 1, brand: 'Gemini', model: 'gemini-4-neon', audio: 3, cuts: [{ cutId: 'cut-0', rating: 3 }] })).toMatch(/音声の評価/);
 
-        // Opus と Neon が並列で総評を送っても、互いの総評を消さない
-        await call(claude, 'review_take', { ...review, qcCriteriaVersion: 1, reviewer: 'opus', model: 'claude-opus-5-5', takeMemo: 'Layout is strong', cuts: [{ cutId: 'cut-0', rating: 3 }] });
-        await call(neonClient, 'review_take', { ...review, qcCriteriaVersion: 1, reviewer: 'neon', model: 'gemini-4-neon', audio: 2, takeMemo: 'Motion is natural', cuts: [{ cutId: 'cut-0', rating: 3 }] });
-        await call(claude, 'review_take', { ...review, qcCriteriaVersion: 1, reviewer: 'opus', model: 'claude-opus-5-5', takeMemo: 'Layout is weak', cuts: [{ cutId: 'cut-0', rating: 2 }] });
+        // 2つのモデルが並列で総評を送っても、互いの総評を消さない
+        await call(claude, 'review_take', { ...review, qcCriteriaVersion: 1, brand: 'Claude', model: 'claude-opus-5.5', takeMemo: 'Layout is strong', cuts: [{ cutId: 'cut-0', rating: 3 }] });
+        await call(videoClient, 'review_take', { ...review, qcCriteriaVersion: 1, brand: 'Gemini', model: 'gemini-4-neon', audio: 2, takeMemo: 'Motion is natural', cuts: [{ cutId: 'cut-0', rating: 3 }] });
+        await call(claude, 'review_take', { ...review, qcCriteriaVersion: 1, brand: 'Claude', model: 'claude-opus-5.5', takeMemo: 'Layout is weak', cuts: [{ cutId: 'cut-0', rating: 2 }] });
         let take = (await f.operations.readSession(f.project.id, f.session.id)).session.takes[0];
-        expect(take.agentMemo).toBe('[Opus] Layout is weak\n\n[Neon] Motion is natural');
+        expect(take.agentMemo).toBe('[claude-opus-5.5] Layout is weak\n\n[gemini-4-neon] Motion is natural');
 
         // 検品に使った版を編集すると新しい版になり、新しい版の採点の後に届いた古い版の採点では上書きしない
         const { json: edited } = await call(claude, 'save_session_qc_criteria', { ...f.ids, mustHavePositive: ['Character A runs'] });
         expect(edited).toMatchObject({ version: 2, versionCount: 2 });
-        await call(claude, 'review_take', { ...review, qcCriteriaVersion: 2, reviewer: 'opus', model: 'claude-opus-5-5', cuts: [{ cutId: 'cut-0', rating: 4 }] });
-        expect(await callError(claude, 'review_take', { ...review, qcCriteriaVersion: 1, reviewer: 'opus', model: 'claude-opus-5-5', cuts: [{ cutId: 'cut-0', rating: 1 }] })).toMatch(/新しい版 2/);
+        await call(claude, 'review_take', { ...review, qcCriteriaVersion: 2, brand: 'Claude', model: 'claude-opus-5.5', cuts: [{ cutId: 'cut-0', rating: 4 }] });
+        expect(await callError(claude, 'review_take', { ...review, qcCriteriaVersion: 1, brand: 'Claude', model: 'claude-opus-5.5', cuts: [{ cutId: 'cut-0', rating: 1 }] })).toMatch(/新しい版 2/);
         take = (await f.operations.readSession(f.project.id, f.session.id)).session.takes[0];
-        expect(take.cuts![0].agentReviews.find((entry) => entry.reviewer === 'opus')).toMatchObject({ rating: 4, qcCriteriaVersion: 2 });
+        expect(take.cuts![0].agentReviews.find((entry) => entry.model === 'claude-opus-5.5')).toMatchObject({ rating: 4, qcCriteriaVersion: 2 });
     });
 
     it('長いクライアント名でも、動画を視聴できるかの判定を名前全体から引き継ぐ', async () => {

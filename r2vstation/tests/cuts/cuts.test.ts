@@ -420,7 +420,7 @@ describe('メディア解析キューと作品の走査', () => {
         await f.operations.changeSession(f.project.id, f.session.id, (session) => {
             session.qcCriteria = { currentVersion: 1, versions: [criteria(['Character A holds a red umbrella'])] };
             session.takes[0].qcCriteriaVersion = 1;
-            session.takes[0].cuts![0].agentReviews = [{ reviewer: 'sol', model: 'gpt-6.2-sol', gate: 'pass', rating: null, memo: '', qcCriteriaVersion: 1, reviewedAt: '2026-12-08T00:00:00.000Z' }];
+            session.takes[0].cuts![0].agentReviews = [{ brand: 'GPT', model: 'gpt-6.2-sol', gate: 'pass', rating: null, memo: '', qcCriteriaVersion: 1, reviewedAt: '2026-12-08T00:00:00.000Z' }];
         });
         // 移動先には同じ版番号で別の基準がある
         const target = await f.operations.createSession(f.project.id, 'Session B');

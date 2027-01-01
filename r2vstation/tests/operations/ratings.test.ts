@@ -45,13 +45,13 @@ function parseSession(takes: Record<string, unknown>[], overrides: Record<string
 }
 
 /** AI レビュアーの記録を組み立てる。
- * @param reviewer レビュアー
+ * @param model モデルのスラグ
  * @param rating 採点
- * @param gate Sol の要件検査の結果
+ * @param gate 要件検査の結果
  * @returns レビュアーの記録
  */
-function review(reviewer: AgentCutReviewEntry['reviewer'], rating: CutRating, gate?: AgentCutReviewEntry['gate']): AgentCutReviewEntry {
-    return { reviewer, model: reviewer, rating, memo: '', reviewedAt: '2026-12-08T00:00:00Z', ...gate ? { gate } : {} };
+function review(model: string, rating: CutRating, gate?: AgentCutReviewEntry['gate']): AgentCutReviewEntry {
+    return { model, brand: model.split('-')[0], rating, memo: '', reviewedAt: '2026-12-08T00:00:00Z', ...gate ? { gate } : {} };
 }
 
 describe('全体の映像評価の算出', () => {
@@ -73,22 +73,34 @@ describe('全体の映像評価の算出', () => {
 });
 
 describe('AI の合議評価', () => {
-    it('審美の採点は Opus と Neon の最小値を取り、Sol の致命的な違反があれば星2を上限にする', () => {
-        expect(computeAgentCutConsensus([review('opus', 4), review('neon', 3)])).toEqual({ agentRating: 3, hasAgentSplit: false });
-        expect(computeAgentCutConsensus([review('sol', null, 'fatal'), review('opus', 4), review('neon', 3)])).toEqual({ agentRating: 2, hasAgentSplit: false });
-        expect(computeAgentCutConsensus([review('sol', null, 'fatal'), review('opus', 1)]).agentRating).toBe(1);
+    it('審美の採点は各モデルの最小値を取り、要件検査の致命的な違反があれば星2を上限にする', () => {
+        expect(computeAgentCutConsensus([review('claude-opus-5.5', 4), review('gemini-4-neon', 3)])).toEqual({ agentRating: 3, hasAgentSplit: false });
+        expect(computeAgentCutConsensus([review('gpt-6.2-sol', null, 'fatal'), review('claude-opus-5.5', 4), review('gemini-4-neon', 3)])).toEqual({ agentRating: 2, hasAgentSplit: false });
+        expect(computeAgentCutConsensus([review('gpt-6.2-sol', null, 'fatal'), review('claude-opus-5.5', 1)]).agentRating).toBe(1);
         // 審美の採点がまだないカットは、全カット fatal のアーリーエグジット時だけ星1にする
-        expect(computeAgentCutConsensus([review('sol', null, 'fatal')], { isAllCutsFatal: true }).agentRating).toBe(1);
-        expect(computeAgentCutConsensus([review('sol', null, 'fatal')]).agentRating).toBeNull();
-        expect(computeAgentCutConsensus([review('sol', null, 'pass')]).agentRating).toBeNull();
+        expect(computeAgentCutConsensus([review('gpt-6.2-sol', null, 'fatal')], { isAllCutsFatal: true }).agentRating).toBe(1);
+        expect(computeAgentCutConsensus([review('gpt-6.2-sol', null, 'fatal')]).agentRating).toBeNull();
+        expect(computeAgentCutConsensus([review('gpt-6.2-sol', null, 'pass')]).agentRating).toBeNull();
     });
 
-    it('Opus と Neon の採点が2段階以上離れたときだけ合議割れにし、同じレビュアーは最新の記録を使う', () => {
-        expect(computeAgentCutConsensus([review('opus', 4), review('neon', 2)])).toEqual({ agentRating: 2, hasAgentSplit: true });
-        expect(computeAgentCutConsensus([review('opus', 4), review('neon', 3)]).hasAgentSplit).toBe(false);
-        expect(computeAgentCutConsensus([review('opus', 4)]).hasAgentSplit).toBe(false);
-        expect(computeAgentCutConsensus([review('opus', 1), review('neon', 4), review('opus', 4)])).toEqual({ agentRating: 4, hasAgentSplit: false });
-        expect(computeAgentCutConsensus([review('sol', null, 'fatal'), review('sol', null, 'pass'), review('opus', 4)]).agentRating).toBe(4);
+    it('同じブランドの別モデルも独立に集計し、要件検査と採点の両方を反映する', () => {
+        const reviews = [
+            { ...review('claude-opus-5.5', 4), brand: 'Claude' },
+            { ...review('claude-opus-5.6', 3), brand: 'Claude' },
+            { ...review('deepseek-test', 2, 'fatal'), brand: 'DeepSeek' },
+            review('gpt-6.2-sol', null, 'pass'),
+        ];
+        expect(computeAgentCutConsensus(reviews)).toEqual({ agentRating: 2, hasAgentSplit: true });
+        reviews[2].rating = 4;
+        expect(computeAgentCutConsensus(reviews)).toEqual({ agentRating: 2, hasAgentSplit: false });
+    });
+
+    it('各モデルの採点が2段階以上離れたときだけ合議割れにし、同じレビュアーは最新の記録を使う', () => {
+        expect(computeAgentCutConsensus([review('claude-opus-5.5', 4), review('gemini-4-neon', 2)])).toEqual({ agentRating: 2, hasAgentSplit: true });
+        expect(computeAgentCutConsensus([review('claude-opus-5.5', 4), review('gemini-4-neon', 3)]).hasAgentSplit).toBe(false);
+        expect(computeAgentCutConsensus([review('claude-opus-5.5', 4)]).hasAgentSplit).toBe(false);
+        expect(computeAgentCutConsensus([review('claude-opus-5.5', 1), review('gemini-4-neon', 4), review('claude-opus-5.5', 4)])).toEqual({ agentRating: 4, hasAgentSplit: false });
+        expect(computeAgentCutConsensus([review('gpt-6.2-sol', null, 'fatal'), review('gpt-6.2-sol', null, 'pass'), review('claude-opus-5.5', 4)]).agentRating).toBe(4);
     });
 });
 
@@ -96,8 +108,8 @@ describe('派生する評価の算出と旧データの移行', () => {
     it('人間の全体評価は人間のカット評価だけから算出し、AI の評価は agentRatings へ分けて算出する', () => {
         const session = parseSession([rawCutTake([null, 3, null])]);
         const take = session.takes[0];
-        take.cuts![0].agentReviews = [review('opus', 4), review('neon', 4)];
-        take.cuts![2].agentReviews = [review('opus', 4), review('neon', 4)];
+        take.cuts![0].agentReviews = [review('claude-opus-5.5', 4), review('gemini-4-neon', 4)];
+        take.cuts![2].agentReviews = [review('claude-opus-5.5', 4), review('gemini-4-neon', 4)];
         recomputeDerivedRatings(take, session.kind);
         expect(take.ratings.video).toBe(3);
         expect(take.agentRatings).toEqual({ video: 5, audio: null });
@@ -261,18 +273,21 @@ describe('3D プリビズのワールド', () => {
         expect(worldSchema.safeParse({ ...world, shots: [{ ...shot, depth: { nearMeters: 10, farMeters: 10 } }] }).success).toBe(false);
     });
 
-    it('Sol の pass と fatal が混在して審美レビュー待ちの間は未評価を保ち、全カット fatal なら星1に確定する', () => {
+    it('要件検査の pass と fatal が混在して審美レビュー待ちの間は未評価を保ち、全カット fatal なら星1に確定する', () => {
         const session = parseSession([rawCutTake([null, null])]);
         const take = session.takes[0];
-        take.cuts![0].agentReviews = [review('sol', null, 'pass')];
-        take.cuts![1].agentReviews = [review('sol', null, 'fatal')];
+        take.cuts![0].agentReviews = [review('gpt-6.2-sol', null, 'pass')];
+        take.cuts![1].agentReviews = [review('gpt-6.2-sol', null, 'fatal')];
         recomputeDerivedRatings(take, session.kind);
         expect(take.cuts!.map((cut) => cut.agentRating)).toEqual([null, null]);
         expect(take.agentRatings).toBeUndefined();
-        take.cuts![0].agentReviews = [review('sol', null, 'fatal')];
+        take.cuts![0].agentReviews = [review('gpt-6.2-sol', null, 'fatal')];
         recomputeDerivedRatings(take, session.kind);
         expect(take.cuts!.map((cut) => cut.agentRating)).toEqual([1, 1]);
         expect(take.agentRatings).toEqual({ video: 1, audio: null });
+        take.cuts![0].agentReviews.push(review('deepseek-test', 4));
+        recomputeDerivedRatings(take, session.kind);
+        expect(take.cuts!.map(cut => cut.agentRating)).toEqual([2, null]);
     });
 
     it('旧形式の Undo 履歴から非 null の映像星を戻したとき、未評価カットの自動算出で消されず手動・旧形式として残る', () => {
@@ -313,9 +328,9 @@ describe('3D プリビズのワールド', () => {
         expect(session.takes[1].ratings.video).toBe(3);
     });
 
-    it('検品基準の版を上げた後に再検品したときは、旧版の Sol fatal が新版の審美評価を制限しない', () => {
-        const solV1 = { ...review('sol', null, 'fatal'), qcCriteriaVersion: 1 };
-        const opusV2 = { ...review('opus', 4), qcCriteriaVersion: 2 };
-        expect(computeAgentCutConsensus([solV1, opusV2])).toEqual({ agentRating: 4, hasAgentSplit: false });
+    it('検品基準の版を上げた後に再検品したときは、旧版の fatal が新版の審美評価を制限しない', () => {
+        const previousGate = { ...review('gpt-6.2-sol', null, 'fatal'), qcCriteriaVersion: 1 };
+        const currentRating = { ...review('claude-opus-5.5', 4), qcCriteriaVersion: 2 };
+        expect(computeAgentCutConsensus([previousGate, currentRating])).toEqual({ agentRating: 4, hasAgentSplit: false });
     });
 });
