@@ -73,6 +73,42 @@
     }
 }
 
+.review-model {
+    margin-right: 8px;
+    color: rgb(var(--text-light));
+    font-size: 12px;
+    overflow-wrap: anywhere;
+
+    @media (max-width: 640px) {
+        display: block;
+        margin-right: 0;
+    }
+
+    &__brand {
+        margin-right: 4px;
+        padding: 1px 4px;
+        border-radius: 4px;
+        background: rgb(var(--text-light) / 0.14);
+        color: rgb(var(--text-light));
+        font-weight: 700;
+
+        &[data-brand='GPT'] {
+            background: rgb(var(--color-warning) / 0.18);
+            color: rgb(var(--color-warning-light));
+        }
+
+        &[data-brand='Claude'] {
+            background: rgb(var(--color-primary) / 0.24);
+            color: rgb(var(--color-primary-light));
+        }
+
+        &[data-brand='Gemini'] {
+            background: rgb(var(--color-success) / 0.18);
+            color: rgb(var(--color-success-light));
+        }
+    }
+}
+
 .agent-memo {
     &__lines {
         display: flex;
@@ -89,31 +125,6 @@
     &__line {
         white-space: pre-wrap;
         word-break: break-word;
-    }
-
-    &__reviewer {
-        display: inline-block;
-        margin-right: 6px;
-        padding: 0 5px;
-        border-radius: 4px;
-        font-size: 10.5px;
-        font-weight: 700;
-        line-height: 1.6;
-
-        &--sol {
-            background: rgb(var(--color-warning) / 0.18);
-            color: rgb(var(--color-warning-light));
-        }
-
-        &--opus {
-            background: rgb(var(--color-primary) / 0.24);
-            color: rgb(var(--color-primary-light));
-        }
-
-        &--neon {
-            background: rgb(var(--color-success) / 0.18);
-            color: rgb(var(--color-success-light));
-        }
     }
 
     &__empty {
@@ -236,7 +247,7 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    max-width: 360px;
+    max-width: min(360px, 85vw);
     padding: 4px 2px;
     font-size: 12px;
     line-height: 1.6;
@@ -251,12 +262,8 @@
 
     &__row {
         display: flex;
-        gap: 8px;
-    }
-
-    &__reviewer {
-        flex: 0 0 40px;
-        font-weight: 700;
+        flex-direction: column;
+        overflow-wrap: anywhere;
     }
 
     &__memo {

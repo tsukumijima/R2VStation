@@ -3,17 +3,15 @@ import { Icon } from '@iconify-icon/react';
 import { useSignal } from '@preact/signals-react';
 import { useEffect, useRef } from 'react';
 
-import { AGENT_REVIEWER_LABELS, CUT_RATING_LABELS, formatTakeName } from '~/components/GenerateViewModels';
+import { CUT_RATING_LABELS, formatTakeName } from '~/components/GenerateViewModels';
 
 import styles from './TakeCuts.module.scss';
 
 import type { MouseEvent as ReactMouseEvent, TextareaHTMLAttributes } from 'react';
-import type { AgentCutReview, AgentReviewer, CutRatingValue, TakeCutItem, TakeItem } from '~/components/GenerateViewModels';
+import type { AgentCutReview, CutRatingValue, TakeCutItem, TakeItem } from '~/components/GenerateViewModels';
 import type { VideoSegment } from '~/components/VideoPlayer';
 
 
-/** AI のレビュアーを並べる順 (機械的な要件検査の Sol を先に、審美の Opus と Neon を後に) */
-const AGENT_REVIEWER_ORDER: AgentReviewer[] = ['sol', 'opus', 'neon'];
 
 /** カットの評価の段階 */
 const CUT_RATING_VALUES: CutRatingValue[] = [1, 2, 3, 4];
@@ -104,17 +102,14 @@ export function toVideoSegments(cuts: readonly TakeCutItem[]): VideoSegment[] {
     }));
 }
 
-/**
- * レビュアーごとの最新の採点を求める (同じレビュアーが検品し直したときは配列の最後の記録を使う)
- *
- * @param reviews カットの AI の採点の記録
- * @returns レビュアーの順に並べた最新の採点
- */
-function latestReviews(reviews: readonly AgentCutReview[]): AgentCutReview[] {
-    return AGENT_REVIEWER_ORDER.flatMap((reviewer) => {
-        const latest = reviews.filter(review => review.reviewer === reviewer).at(-1);
-        return latest !== undefined ? [latest] : [];
-    });
+/** 検品モデルのブランドと、同じブランド内のバージョンを区別できるスラグを表示する */
+function ReviewModel({ review }: { review: AgentCutReview }) {
+    return (
+        <span className={styles['review-model']}>
+            <span className={styles['review-model__brand']} data-brand={review.brand}>{review.brand}</span>
+            {review.model}
+        </span>
+    );
 }
 
 /**
@@ -225,7 +220,7 @@ export function CutStars({ cut, isDisabled = false, onRate }: { cut: TakeCutItem
  * AI の合議評価のバッジ (ホバーでレビュアーごとの採点と講評の内訳を出す)
  */
 export function AgentConsensusBadge({ cut }: { cut: TakeCutItem }) {
-    const reviews = latestReviews(cut.agentReviews);
+    const reviews = cut.agentReviews;
     // AI がまだ一度も検品していないカットには何も出さない
     if (reviews.length === 0 && cut.agentRating === null) {
         return null;
@@ -235,14 +230,14 @@ export function AgentConsensusBadge({ cut }: { cut: TakeCutItem }) {
             <p className={styles['agent-tooltip__title']}>
                 AI の合議: {cut.agentRating !== null ? `★${cut.agentRating} ${CUT_RATING_LABELS[cut.agentRating]}` : '確定していません'}
             </p>
-            {cut.hasAgentSplit === true && <p className={styles['agent-tooltip__warning']}>Opus と Neon の採点が2段階以上割れています</p>}
+            {cut.hasAgentSplit === true && <p className={styles['agent-tooltip__warning']}>モデル間で採点が2段階以上割れています</p>}
             {reviews.map(review => (
-                <div key={review.reviewer} className={styles['agent-tooltip__row']}>
-                    <span className={styles['agent-tooltip__reviewer']}>{AGENT_REVIEWER_LABELS[review.reviewer]}</span>
+                <div key={review.model} className={styles['agent-tooltip__row']}>
+                    <ReviewModel review={review} />
                     <span>
-                        {review.reviewer === 'sol'
-                            ? review.gate === 'fatal' ? `致命的な違反 ${review.violations.length} 件` : review.gate === 'pass' ? '要件を通過' : '要件の検査のみ'
-                            : review.rating !== null ? `★${review.rating}` : '未採点'}
+                        {review.gate === 'fatal' && `致命的な違反 ${review.violations.length} 件`}
+                        {review.gate === 'pass' && '要件を通過'}
+                        {review.rating !== null ? ` ★${review.rating}` : review.gate === null && '未採点'}
                         {review.memo !== '' && <span className={styles['agent-tooltip__memo']}>{review.memo}</span>}
                     </span>
                 </div>
@@ -283,18 +278,18 @@ export function CutExportButton({ label, isExporting, onPress }: { label: string
 }
 
 /**
- * AI のレビュアーごとの講評 (講評のあるレビュアーだけを、Sol・Opus・Neon の順に並べる)
+ * 講評があるモデルだけを表示する
  */
 function AgentMemoLines({ cut }: { cut: TakeCutItem }) {
-    const reviews = latestReviews(cut.agentReviews).filter(review => review.memo !== '');
+    const reviews = cut.agentReviews.filter(review => review.memo !== '');
     if (reviews.length === 0) {
         return <p className={styles['agent-memo__empty']}>AI の講評はまだありません</p>;
     }
     return (
         <div className={styles['agent-memo__lines']}>
             {reviews.map(review => (
-                <p key={review.reviewer} className={styles['agent-memo__line']}>
-                    <span className={[styles['agent-memo__reviewer'], styles[`agent-memo__reviewer--${review.reviewer}`]].join(' ')}>{AGENT_REVIEWER_LABELS[review.reviewer]}</span>
+                <p key={review.model} className={styles['agent-memo__line']}>
+                    <ReviewModel review={review} />
                     {review.memo}
                 </p>
             ))}

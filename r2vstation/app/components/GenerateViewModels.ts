@@ -221,23 +221,13 @@ export const CUT_RATING_LABELS: Record<CutRatingValue, string> = {
     4: '本命',
 };
 
-/** カットを検品した AI のレビュアー (Sol は機械的な要件検査、Opus と Neon は審美の採点) */
-export type AgentReviewer = 'sol' | 'opus' | 'neon';
-
-/** AI のレビュアーの表示名 */
-export const AGENT_REVIEWER_LABELS: Record<AgentReviewer, string> = {
-    sol: 'Sol',
-    opus: 'Opus',
-    neon: 'Neon',
-};
-
-/** 1つのカットに対する AI のレビュアー1人の採点と講評 */
+/** 1つのカットに対する検品モデルごとの採点と講評 */
 export interface AgentCutReview {
-    reviewer: AgentReviewer;
+    brand: string;
     /** 採点したモデルの識別子と推論の強さ */
     model: string;
     effort: string | null;
-    /** Sol の機械的な要件検査の結果 (fatal は致命的な要件違反。Sol 以外は null) */
+    /** 機械的な要件検査の結果 (fatal は致命的な要件違反。未検査の場合は null) */
     gate: 'pass' | 'fatal' | null;
     rating: CutRatingValue | null;
     memo: string;
@@ -259,7 +249,7 @@ export interface TakeCutItem {
     /** 人間のカット評価とメモ */
     rating: CutRatingValue | null;
     memo: string;
-    /** AI の合議評価と、Opus と Neon の採点が割れているか */
+    /** AI の合議評価と、モデル間で採点が割れているか */
     agentRating: CutRatingValue | null;
     hasAgentSplit: boolean;
     agentReviews: AgentCutReview[];

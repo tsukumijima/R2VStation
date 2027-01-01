@@ -1,3 +1,4 @@
+import { activeCutReviews } from '~/utils/activeCutReviews';
 import { mergeBlockParagraphs } from '~/utils/blockOverrides';
 import { computeGenerationDurationSeconds } from '~/utils/dateTime';
 import { basename, isSameIdentity } from '~/utils/PromptDoc';
@@ -310,8 +311,8 @@ function toTakeCutItem(cut: NonNullable<TakeView['cuts']>[number], index: number
         memo: cut.memo,
         agentRating: cut.agentRating,
         hasAgentSplit: cut.hasAgentSplit,
-        agentReviews: cut.agentReviews.map(review => ({
-            reviewer: review.reviewer,
+        agentReviews: activeCutReviews(cut.agentReviews).map(review => ({
+            brand: review.brand,
             model: review.model,
             effort: review.effort ?? null,
             gate: review.gate ?? null,
