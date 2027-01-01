@@ -43,21 +43,34 @@ export async function readExchangeRate(dataDirectory: string, defaultRate: numbe
 }
 
 /** モデル固有の割引がある場合は、提供元の割引と重ねずにその期間だけ適用する。
- * @param engine 出力設定
+ * @param input 出力設定と参照動画の合計秒数
  * @param regularUSD 割引前の金額
  * @param at 見積もり時刻または投入時刻
  * @param definition 提供元とモデルの定義
  * @returns 適用後の金額と割引の注記
  */
-export function applyPromotion(engine: EngineSettings, regularUSD: number, at: Date, definition = resolveModel(engine)): { usd: number; note?: string } {
-    const promotion = definition.model.promotion ?? definition.provider.promotion;
+export function applySpecialPrice(input: Pick<PricingInput, 'engine' | 'referenceVideoSeconds'>, regularUSD: number, at: Date, definition = resolveModel(input.engine)): { usd: number; note?: string } {
+    const { engine: { resolution, duration }, referenceVideoSeconds } = input;
     const time = dayjs(at);
-    // 開始時刻から終了時刻の直前までを割引対象とする
-    if (!promotion || (promotion.startsAt && time.isBefore(promotion.startsAt)) || (promotion.endsAt && !time.isBefore(promotion.endsAt))) {
-        return { usd: regularUSD };
+    // 同じ期間の特別価格は、対象の解像度に適用できる最初の1件だけを使う
+    for (const prices of [definition.model.specialPrices, definition.provider.specialPrices]) {
+        for (const price of prices ?? []) {
+            if (price.startsAt !== undefined && time.isBefore(price.startsAt)) continue;
+            if (price.endsAt !== undefined && !time.isBefore(price.endsAt)) continue;
+
+            const { note } = price;
+            if (price.kind === 'multiplier') return { usd: regularUSD * price.multiplier, note };
+
+            // 秒単価表は動画専用。参照動画の単価表を省略した場合は出力と同じ単価で計算する
+            if (duration <= 0) continue;
+            const rate = price.kind === 'perSecond' ? price.rates[resolution] : price.outputRates[resolution];
+            if (rate === undefined) continue;
+            if (price.kind === 'perSecond' || referenceVideoSeconds === 0) return { usd: duration * rate, note };
+            const inputRate = (price.inputVideoRates ?? price.outputRates)[resolution];
+            if (inputRate !== undefined) return { usd: duration * rate + referenceVideoSeconds * inputRate, note };
+        }
     }
-    const { discount, note } = promotion;
-    return { usd: typeof discount === 'number' ? regularUSD * discount : discount(regularUSD, engine), note };
+    return { usd: regularUSD };
 }
 
 /** 提供元が返したトークン数を投入時の料金で換算する。
@@ -71,7 +84,7 @@ export function priceFromUsage(engine: EngineSettings, tokens: number, reference
     const definition = resolveModel(engine);
     const regularUSD = definition.model.priceFromUsage?.(engine, tokens, referenceVideoSeconds);
     // トークン単価がないモデルでは見積もりを維持する
-    if (regularUSD !== undefined) return applyPromotion(engine, regularUSD, at, definition);
+    if (regularUSD !== undefined) return applySpecialPrice({ engine, referenceVideoSeconds }, regularUSD, at, definition);
 }
 
 /** モデルの価格計算で USD を求め、相場で円に換算した見積もりにする。
@@ -83,7 +96,7 @@ export function priceFromUsage(engine: EngineSettings, tokens: number, reference
 export function estimateCost(input: PricingInput, fx: ExchangeRate, at = new Date()): NonNullable<Take['cost']> {
     const definition = resolveModel(input.engine);
     const breakdown = definition.model.price(input);
-    const price = applyPromotion(input.engine, breakdown.usd, at, definition);
+    const price = applySpecialPrice(input, breakdown.usd, at, definition);
     const notes = [...breakdown.notes];
     // 割引の対象期間だけ見積もりに適用条件を添える
     if (price.note) notes.push(price.note);

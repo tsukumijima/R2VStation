@@ -17,6 +17,8 @@ export const engineSchema = z.object({
     ),
     resolution: z.string(), ratio: z.string(), duration: z.number().default(0),
     generateAudio: z.boolean().default(false), draft: z.boolean().default(false),
+    // 省略時は送信用の画像だけ余白を自動で切り抜く
+    shouldTrimReferenceMargins: z.boolean().optional(),
     imageCount: z.union([z.literal(1), z.literal(2), z.literal(4)]).optional(),
     quality: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional(),
 });

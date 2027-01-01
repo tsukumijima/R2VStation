@@ -285,6 +285,7 @@ export function referenceCacheDirectory(dataDirectory: string): string {
 export type ReferenceImageRules = {
     /** キャッシュのファイル名に入れる送信先の名前 (変換条件が違う送信先でキャッシュを共有しない) */
     cacheTag: string;
+    shouldTrimReferenceMargins?: boolean;
     /** 長辺の上限 (上限がない送信先は Infinity) */
     maxEdge: number;
     /** エンコード後の容量の上限 */
@@ -299,7 +300,70 @@ export type ReferenceImageRules = {
     sizeError?: string;
 };
 
-/** 送信先の制約を満たす画像はそのまま使い、変換した PNG や JPEG はキャッシュする。
+/**
+ * 対向する2辺の全幅にわたって同じ色が続く場合に、参照画像の切り抜き範囲を求める。
+ * @param filePath 元の画像
+ * @param metadata 元の画像のメタデータ
+ * @param rules 送信先の寸法制限と余白の設定
+ * @returns 安全マージンを含む範囲。元の構図を保つ場合は undefined
+ */
+export async function referenceImageCrop(filePath: string, metadata: sharp.Metadata, rules: Pick<ReferenceImageRules, 'shouldTrimReferenceMargins' | 'minShortEdge' | 'aspectRange'>): Promise<sharp.Region | undefined> {
+    const PADDING = 6;
+    const TOLERANCE = 2;
+
+    /**
+     * 端から最初の色の変化までを測る。緩やかな明暗の変化は余白に含めない。
+     * @param start 走査を始める角のバイト位置
+     * @param step 内側へ1行進むバイト数
+     * @param stride 同じ行で次の画素へ進むバイト数
+     * @param length 1行の画素数
+     * @param depth 走査方向の長さ
+     * @returns 取り除ける余白の幅
+     */
+    function margin(start: number, step: number, stride: number, length: number, depth: number): number {
+        let boundary: number | undefined;
+        for (let line = 0; line < depth; line++) {
+            for (let pixel = start + line * step, index = 0; index < length; index++, pixel += stride) {
+                // 完全透過の画素では RGB が任意なので、透明度だけを比較する
+                const difference = data[3] === 0 ? data[pixel + 3] : Math.max(
+                    Math.abs(data[pixel] - data[0]), Math.abs(data[pixel + 1] - data[1]),
+                    Math.abs(data[pixel + 2] - data[2]), Math.abs(data[pixel + 3] - data[3]),
+                );
+                if (difference <= TOLERANCE) continue;
+                if (line < depth * 0.04 || line <= PADDING) return 0;
+                // アンチエイリアスで輪郭が薄くても、最初の変化から3px以内に明確な色差があれば輪郭ごと残す
+                boundary ??= line;
+                if (difference >= 12) return boundary - PADDING;
+            }
+            if (boundary !== undefined && line - boundary >= 3) return 0;
+        }
+        return 0;
+    }
+
+    if (rules.shouldTrimReferenceMargins === false || (metadata.pages ?? 1) !== 1) return;
+    // sharp.trim() は片側だけでも切り落とすため、対向する帯の均一性を元の解像度で調べる
+    const { data, info: { width, height } } = await sharp(filePath).rotate().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    if (data[3] !== 0 && data[3] !== 255) return;
+    const row = width * 4;
+    const left = margin(0, 4, row, height, width);
+    const right = left && margin(row - 4, -4, row, height, width);
+    const top = margin(0, row, 4, width, height);
+    const bottom = top && margin((height - 1) * row, -row, 4, width, height);
+
+    // 片側しか余白がない軸は全体を残し、小さな変化しかない場合は元の画質を優先する
+    const crop = {
+        left: right ? left : 0, top: bottom ? top : 0,
+        width: right ? width - left - right : width,
+        height: bottom ? height - top - bottom : height,
+    };
+    if (crop.width * crop.height > width * height * 0.85) return;
+    if (Math.min(crop.width, crop.height) < (rules.minShortEdge ?? 1)) return;
+    const aspect = crop.width / crop.height;
+    if (rules.aspectRange && (aspect < rules.aspectRange[0] || aspect > rules.aspectRange[1])) return;
+    return crop;
+}
+
+/** 余白の切り抜きや形式・寸法の変換が必要な画像だけをキャッシュする。
  * @param filePath 元の画像
  * @param identity 元の画像の身元 (キャッシュのキー)
  * @param dataDirectory 設定とキャッシュの保存先
@@ -315,22 +379,26 @@ export async function prepareReferenceImage(filePath: string, identity: FileIden
     if ((rules.minShortEdge !== undefined && Math.min(metadata.width, metadata.height) < rules.minShortEdge) || (rules.aspectRange && (aspect < rules.aspectRange[0] || aspect > rules.aspectRange[1]))) {
         throw new Error(rules.sizeError ?? '参照画像の大きさか縦横比が送信先の条件に合いません。別の画像を選んでください。');
     }
+    const crop = await referenceImageCrop(filePath, metadata, rules);
     const contentType = mime.lookup(filePath);
     // 形式・容量・寸法が範囲内なら、再エンコードによる画質の変化を避ける
     const isSupportedFormat = (contentType === 'image/png' && metadata.format === 'png') ||
         (contentType === 'image/jpeg' && metadata.format === 'jpeg') ||
         (rules.supportsWebP === true && contentType === 'image/webp' && metadata.format === 'webp');
-    if (isSupportedFormat && (metadata.pages ?? 1) === 1 && Math.max(metadata.width, metadata.height) <= rules.maxEdge && (await stat(filePath)).size <= rules.maxBytes) {
+    const canSendOriginal = isSupportedFormat && (metadata.pages ?? 1) === 1 && Math.max(metadata.width, metadata.height) <= rules.maxEdge && (await stat(filePath)).size <= rules.maxBytes;
+    if (!crop && canSendOriginal) {
         return { filePath, contentType };
     }
     const directory = referenceCacheDirectory(dataDirectory);
     await mkdir(directory, { recursive: true });
-    const hasTransparency = metadata.hasAlpha && !(await sharp(filePath).stats()).isOpaque;
-    const extension = hasTransparency ? '.png' : '.jpg';
+    // 余白を取り除くだけの PNG は主線の周囲に JPEG の圧縮ノイズが入るのを避ける
+    const shouldUsePNG = (crop && metadata.format === 'png' && canSendOriginal) || (metadata.hasAlpha && !(await sharp(filePath).stats()).isOpaque);
+    const extension = shouldUsePNG ? '.png' : '.jpg';
     const edgeTag = Number.isFinite(rules.maxEdge) ? `${rules.maxEdge}px` : 'orig';
-    const destination = path.join(directory, `${identity.fingerprint}-max-${rules.cacheTag}-${edgeTag}-transparent-png-jpeg85-v2${extension}`);
+    const cropTag = crop ? `-crop-${crop.left}-${crop.top}-${crop.width}-${crop.height}` : '';
+    const destination = path.join(directory, `${identity.fingerprint}-max-${rules.cacheTag}-${edgeTag}${cropTag}-transparent-png-jpeg85-v2${extension}`);
     // 同じ素材を同時に投入した場合も、変換条件を含むキャッシュの作成を1回にまとめる
-    await serialize(destination, async () => {
+    const result = await serialize(destination, async () => {
         try { await stat(destination); }
         catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -338,16 +406,24 @@ export async function prepareReferenceImage(filePath: string, identity: FileIden
             // エンコード後の容量を測り、容量上限を超えた場合だけ縦横比を保ってさらに縮小する
             while (true) {
                 signal.throwIfAborted();
-                const image = sharp(filePath).rotate().resize(edge, edge, { fit: 'inside', withoutEnlargement: true });
-                const { data, info } = await (hasTransparency ? image.png() : image.jpeg({ quality: 85 })).toBuffer({ resolveWithObject: true });
-                if (rules.minShortEdge !== undefined && Math.min(info.width, info.height) < rules.minShortEdge) throw new Error(`縮小した参照画像の短辺が${rules.minShortEdge}ピクセル未満になります。大きさの設定か参照画像を選び直してください。`);
+                const image = sharp(filePath).rotate();
+                if (crop) image.extract(crop);
+                image.resize(edge, edge, { fit: 'inside', withoutEnlargement: true });
+                const { data, info } = await (shouldUsePNG ? image.png() : image.jpeg({ quality: 85 })).toBuffer({ resolveWithObject: true });
+                const isTooSmall = rules.minShortEdge !== undefined && Math.min(info.width, info.height) < rules.minShortEdge;
+                const ratio = info.width / info.height;
+                // 容量調整で制約を外れたら、元の構図で変換し直す
+                if (crop && (isTooSmall || (rules.aspectRange && (ratio < rules.aspectRange[0] || ratio > rules.aspectRange[1])))) {
+                    return prepareReferenceImage(filePath, identity, dataDirectory, { ...rules, shouldTrimReferenceMargins: false }, signal);
+                }
+                if (isTooSmall) throw new Error(`縮小した参照画像の短辺が${rules.minShortEdge}ピクセル未満になります。大きさの設定か参照画像を選び直してください。`);
                 if (data.length <= rules.maxBytes) { await replaceFile(destination, data); break; }
                 if (edge <= 1) throw new Error('参照画像を送信できる容量に縮小できませんでした。別の画像を選んでください。');
                 edge = Math.max(1, Math.floor(edge * Math.min(0.9, Math.sqrt(rules.maxBytes / data.length) * 0.95)));
             }
         }
     });
-    return { filePath: destination, contentType: hasTransparency ? 'image/png' : 'image/jpeg' };
+    return result ?? { filePath: destination, contentType: shouldUsePNG ? 'image/png' : 'image/jpeg' };
 }
 
 /** ffmpeg で参照を変換し、結果をキャッシュする。中断時に不完全な変換結果を残さないよう、一時ファイルへ書き出してから移す。

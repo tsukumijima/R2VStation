@@ -154,6 +154,35 @@ describe('MCP のツール一覧', () => {
         expect(sessions[0].takes.filter((take) => take.status === 'reserved')).toEqual([]);
     });
 
+    it('参照画像の余白を残す下書きを保存し、見積もりだけ自動カットに戻せる', async () => {
+        const f = await createFixture();
+        const client = await f.connect('sample-client');
+        const engine = { ...f.session.draft.engine, shouldTrimReferenceMargins: false };
+        await mkdir(path.join(f.data, 'cache'), { recursive: true });
+        const today = new Date().toLocaleDateString('sv-SE');
+        await writeFile(path.join(f.data, 'cache/usd-jpy.json'), JSON.stringify({ rate: 150, date: today, checkedOn: today }));
+        await call(client, 'save_prompt_draft', { ...f.ids, engine, prompt: 'Landscape' });
+        const quote = await call(client, 'estimate_generation', { ...f.ids, shouldTrimReferenceMargins: true });
+        expect(quote.json).toMatchObject({ composition: { engine: { shouldTrimReferenceMargins: true } } });
+        expect((await call(client, 'estimate_generation', f.ids)).json).toMatchObject({ composition: { engine: { shouldTrimReferenceMargins: false } } });
+    });
+
+    it('余白カットを直接指定して同じ画像を2回予約すると、両テイクが同じバージョンを参照する', async () => {
+        const f = await createFixture();
+        f.operations.config.openai.apiKey = 'mock';
+        const client = await f.connect('sample-client');
+        await mkdir(path.join(f.data, 'cache'), { recursive: true });
+        const today = new Date().toLocaleDateString('sv-SE');
+        await writeFile(path.join(f.data, 'cache/usd-jpy.json'), JSON.stringify({ rate: 150, date: today, checkedOn: today }));
+        const { json: created } = await call(client, 'create_session', { projectID: f.project.id, kind: 'image', name: 'Landscape', prompt: 'Landscape' });
+        const input = { projectID: f.project.id, sessionID: created.sessionID, shouldTrimReferenceMargins: false };
+        await call(client, 'reserve_generation', input);
+        await call(client, 'reserve_generation', input);
+        const { session } = await f.operations.readSession(input.projectID, input.sessionID);
+        expect(session.takes.map(take => take.version)).toEqual([1, 1]);
+        expect(session.versions.map(version => version.composition.engine.shouldTrimReferenceMargins)).toEqual([false]);
+    });
+
     it('create_session は初期のプロンプトを作成前に検証し、誤りがあれば空のセッションを残さない', async () => {
         const f = await createFixture();
         const client = await f.connect('sample-client');

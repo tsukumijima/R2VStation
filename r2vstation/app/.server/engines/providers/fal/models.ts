@@ -1,7 +1,9 @@
 import dayjs from 'dayjs';
 import sharp from 'sharp';
 
+import { happyWanModels } from '~/.server/engines/providers/happywan';
 import { klingPreview, seedanceReferenceLimits, videoCapabilities, videoRatios } from '~/.server/engines/providers/shared';
+import { referenceImageCrop, type ReferenceImageRules } from '~/.server/engines/references';
 
 import type { PreparedReference } from '~/.server/engines/adapter';
 import type { EngineSettings, ModelDefinition, PriceBreakdown, PricingInput, ReferenceProbe } from '~/.server/engines/providers/types';
@@ -10,6 +12,7 @@ import type { EngineSettings, ModelDefinition, PriceBreakdown, PricingInput, Ref
 export interface FalModel extends ModelDefinition {
     /** 下書き ID から本生成するモデルの送信先 */
     readonly draftEndpoint?: string;
+    readonly referenceImageRules?: Pick<ReferenceImageRules, 'minShortEdge' | 'aspectRange'>;
     /**
      * キューに投入する本文を組み立てる
      * @param engine 出力設定
@@ -23,6 +26,7 @@ export interface FalModel extends ModelDefinition {
 // fal の公開 OpenAPI に合わせ、アプリ共通の上限より厳しい制限を使う
 // https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max/reference-to-video
 const falReferenceLimits = { ...seedanceReferenceLimits, total: 12 };
+const h3MaxAspectRange: [number, number] = [0.4, 2.5];
 const falBillingNote = '実際の請求額を自動取得できないため、完了後も見積もり額を今月の予算に計上します。';
 const falNotes = ['H3 系は常に音声付きで生成します。', falBillingNote];
 
@@ -77,8 +81,15 @@ async function h3MaxReferenceTokens(references: readonly ReferenceProbe[], engin
         if (reference.kind === 'image') {
             const metadata = await sharp(reference.filePath).metadata();
             if (!metadata.width || !metadata.height) throw new Error('参照画像の大きさを読み取れません。別の画像を選んでください。');
-            const aspect = Math.max(metadata.width, metadata.height) / Math.min(metadata.width, metadata.height);
-            if (aspect > 2.5) throw new Error('H3 Max の参照画像は縦横比 2:5〜5:2 にしてください。');
+            // 送信時と同じ順序で原本の制約を確認し、切り抜き後の縦横比で参照トークン数を求める
+            const originalAspect = metadata.width / metadata.height;
+            if (originalAspect < h3MaxAspectRange[0] || originalAspect > h3MaxAspectRange[1]) {
+                throw new Error('H3 Max の参照画像は縦横比 2:5〜5:2 にしてください。');
+            }
+            const { width, height } = await referenceImageCrop(reference.filePath, metadata, {
+                aspectRange: h3MaxAspectRange, shouldTrimReferenceMargins: engine.shouldTrimReferenceMargins,
+            }) ?? metadata;
+            const aspect = Math.max(width, height) / Math.min(width, height);
             referenceTokens += aspect <= 1 ? 1024 : aspect <= 4 / 3 ? 1376 : aspect <= 16 / 9 ? 1824 : 2560;
             continue;
         }
@@ -106,6 +117,7 @@ function h3Max(options: { id: string; label: string; fileLabel: string; referenc
             resolutions: ['480p', '768p', '1080p'], ratios: ['Auto', ...videoRatios], durations: { min: 1, max: 15 },
             isAudioAlwaysOn: true, promptMaxChars: 50000, referenceLimits: falReferenceLimits, allowsAudioOnlyReferences: true, requiresPrompt: true,
         }),
+        referenceImageRules: { aspectRange: h3MaxAspectRange },
         inspectReferences: h3MaxReferenceTokens,
         /**
          * 出力の秒単価に、無料枠を超えた参照トークンの料金を加える
@@ -156,6 +168,7 @@ export const falModels: FalModel[] = [
         ...klingPreview,
         id: 'kling/v4.5-preview/reference-to-video',
         draftEndpoint: 'kling/v4.5-preview/draft-to-video',
+        referenceImageRules: { minShortEdge: 300, aspectRange: [0.4, 2.5] },
         draftExpiresAt: completedAt => dayjs(completedAt).add(14, 'day').valueOf(),
         capabilities: { ...klingPreview.capabilities, supportsDraft: true, promptMaxChars: 52000 },
         // https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=kling/v4.5-preview/reference-to-video
@@ -201,4 +214,5 @@ export const falModels: FalModel[] = [
             duration: engine.duration, resolution: engine.resolution, aspect_ratio: engine.ratio.toLowerCase(),
         }),
     },
+    ...happyWanModels('fal'),
 ];

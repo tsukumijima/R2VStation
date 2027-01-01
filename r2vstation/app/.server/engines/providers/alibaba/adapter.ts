@@ -8,9 +8,8 @@ import { happyWanCost } from '~/.server/engines/providers/alibaba/models';
 import { downloadVideo } from '~/.server/engines/providers/modelark/adapter';
 import { mapReferences, prepareReferenceImage, probeVideoStreams, readDataUri, referenceCacheDirectory, transcodeReference } from '~/.server/engines/references';
 
-import type { EngineAdapter, PreparedReference, PollResult, StartSubmission } from '~/.server/engines/adapter';
+import type { EngineAdapter, PreparedReference, PollResult, ReferencePreparation, StartSubmission } from '~/.server/engines/adapter';
 import type { ProviderContext } from '~/.server/engines/providers/types';
-import type { ReferenceDelivery } from '~/.server/engines/references';
 import type { Composition, Take } from '~/.server/schema';
 
 const taskSchema = z.object({
@@ -44,7 +43,7 @@ export class AlibabaAdapter implements EngineAdapter {
      * @param context 動画の配信口と終了通知
      * @returns 入力順の参照
      */
-    async prepareReferences(references: Composition['references'], { delivery, signal }: { delivery: ReferenceDelivery; signal: AbortSignal }): Promise<PreparedReference[]> {
+    async prepareReferences(references: Composition['references'], { delivery, signal, engine }: ReferencePreparation): Promise<PreparedReference[]> {
         this.settings();
         const videos: string[] = [];
         const { config, dataDirectory } = this.context;
@@ -52,6 +51,7 @@ export class AlibabaAdapter implements EngineAdapter {
             if (reference.kind === 'image') {
                 const image = await prepareReferenceImage(filePath, identity, dataDirectory, {
                     cacheTag: 'alibaba', minShortEdge: 240, maxEdge: 8000, aspectRange: [1 / 8, 8], maxBytes: 30000000 - 1,
+                    shouldTrimReferenceMargins: engine?.shouldTrimReferenceMargins,
                     sizeError: 'HappyWan の参照画像は短辺240ピクセル以上、長辺が短辺の8倍以内の画像を選んでください。',
                 }, signal);
                 return { kind: 'image', url: await readDataUri(image.filePath, image.contentType) };

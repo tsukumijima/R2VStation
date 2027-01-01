@@ -1,3 +1,4 @@
+import { happyWanModels } from '~/.server/engines/providers/happywan';
 import { klingPreview, magiCapabilities, magiPrice, magiVersions } from '~/.server/engines/providers/shared';
 
 import type { PreparedReference } from '~/.server/engines/adapter';
@@ -53,4 +54,5 @@ export const waveSpeedModels: WaveSpeedModel[] = [
             duration: engine.duration, resolution: engine.resolution, aspect_ratio: engine.ratio.toLowerCase(),
         }),
     },
+    ...happyWanModels('wavespeed'),
 ];

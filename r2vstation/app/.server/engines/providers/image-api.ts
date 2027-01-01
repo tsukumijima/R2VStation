@@ -66,7 +66,9 @@ export abstract class ImageAPIAdapter implements EngineAdapter {
     protected async loadImageReferences(take: Take, rules: ReferenceImageRules, signal: AbortSignal): Promise<ImageReference[]> {
         return Promise.all((take.sentReferences ?? []).map(async (reference) => {
             const { filePath, reference: locatedReference } = await locateReference(this.context.config.projectsRoot, reference);
-            const image = await prepareReferenceImage(filePath, locatedReference.identity, this.context.dataDirectory, rules, signal);
+            const image = await prepareReferenceImage(filePath, locatedReference.identity, this.context.dataDirectory, {
+                ...rules, shouldTrimReferenceMargins: take.engine?.shouldTrimReferenceMargins,
+            }, signal);
             return { bytes: await readFile(image.filePath, { signal }), mime: image.contentType, name: path.basename(image.filePath) };
         }));
     }

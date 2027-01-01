@@ -3,7 +3,7 @@ import { waveSpeedModels } from '~/.server/engines/providers/wavespeed/models';
 
 import type { ProviderDefinition } from '~/.server/engines/providers/types';
 
-/** WaveSpeedAI (MAGI・Kling の R2V) */
+/** WaveSpeedAI (MAGI・Kling・HappyWan の R2V) */
 export const waveSpeedProvider: ProviderDefinition = {
     id: 'wavespeed',
     label: 'WaveSpeedAI',

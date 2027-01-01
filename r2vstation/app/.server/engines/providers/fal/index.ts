@@ -4,7 +4,7 @@ import { falModels } from '~/.server/engines/providers/fal/models';
 
 import type { ProviderDefinition } from '~/.server/engines/providers/types';
 
-/** fal.ai (MiniMax H3 系・Kling の R2V) */
+/** fal.ai (MiniMax H3 系・Kling・HappyWan の R2V) */
 export const falProvider: ProviderDefinition = {
     id: 'fal',
     label: 'fal.ai',

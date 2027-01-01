@@ -102,11 +102,16 @@ assert.deepEqual(providers.map((provider) => provider.id), ['modelark', 'alibaba
 assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'fal').map((item) => [item.model, item.modelLabel]), [
     ['minimax/h3/reference-to-video', 'H3'], ['minimax/h3-max/reference-to-video', 'H3 Max'], ['minimax/h3-max-turbo/reference-to-video', 'H3 Max Turbo'],
     ['kling/v4.5-preview/reference-to-video', 'Kling 4.5 Preview'],
+    ['alibaba/happy-wan/reference-to-video', 'HappyWan'], ['alibaba/happy-wan/prime/reference-to-video', 'HappyWan Prime'],
 ]);
-assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'higgsfield').map((item) => item.model), ['sand/magi-2.5/reference-to-video', 'sand/magi-2/reference-to-video']);
+assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'higgsfield').map((item) => item.model), [
+    'sand/magi-2.5/reference-to-video', 'sand/magi-2/reference-to-video', 'kling-video/v4.5-preview/image-to-video',
+    'alibaba/happy-wan/reference-to-video', 'alibaba/happy-wan-prime/reference-to-video',
+]);
 assert.deepEqual(engineCapabilities.filter((item) => item.engineId === 'wavespeed').map((item) => [item.model, item.modelLabel]), [
     ['sand-ai/magi-2.5/reference-to-video', 'MAGI-2.5'], ['sand-ai/magi-2/reference-to-video', 'MAGI-2'],
     ['kwaivgi/kling-v4.5-preview/reference-to-video', 'Kling 4.5 Preview'],
+    ['alibaba/happywan/reference-to-video', 'HappyWan'], ['alibaba/happywan-prime/reference-to-video', 'HappyWan Prime'],
 ]);
 record('retired-models', { retired: retired.length, absentFromCapabilities: true, legacyTakesParse: true, newEstimatesRejected: true });
 
@@ -126,8 +131,8 @@ assert.equal(magi.requiresPrompt, true); assert.equal(magi.isPromptOptional, fal
 assert.deepEqual(magi.referenceLimits, { image: 10, video: 5, audio: 5, total: 20, videoTotalSec: 30, audioTotalSec: 30 });
 const higgsfield = capabilities({ engineId: 'higgsfield', model: 'sand/magi-2/reference-to-video' });
 assert.equal(higgsfield.requiresPrompt, false); assert.equal(higgsfield.isPromptOptional, true); assert.equal(higgsfield.requiresReference, true);
-// 空のプロンプトをサーバーで止めるのは API が必須とする Alibaba Cloud・fal・WaveSpeedAI だけで、Seedance と画像は画面で止める
-assert.deepEqual([...new Set(engineCapabilities.filter((item) => item.requiresPrompt).map((item) => item.engineId))], ['alibaba', 'fal', 'wavespeed']);
+// Higgsfield も Kling と HappyWan ではプロンプトが必須
+assert.deepEqual([...new Set(engineCapabilities.filter((item) => item.requiresPrompt).map((item) => item.engineId))], ['alibaba', 'fal', 'wavespeed', 'higgsfield']);
 assert.deepEqual(engineCapabilities.filter((item) => item.isPromptOptional).map((item) => item.model), ['sand/magi-2.5/reference-to-video', 'sand/magi-2/reference-to-video']);
 record('declared-capabilities', { falTurbo: true, waveSpeedMagi2: true, higgsfieldMagi2: true });
 

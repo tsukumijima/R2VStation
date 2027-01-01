@@ -1,7 +1,8 @@
 import type { ReferenceDelivery } from '~/.server/engines/references';
 import type { Composition, Take } from '~/.server/schema';
 
-export type PreparedReference = { kind: Composition['references'][number]['kind']; url: string };
+export type ReferencePreparation = { delivery: ReferenceDelivery; signal: AbortSignal; engine?: Composition['engine'] };
+export type PreparedReference = { kind: Composition['references'][number]['kind']; url: string; panels?: string[] };
 export type GenerationConnection = NonNullable<NonNullable<Take['job']>['connection']>;
 export type SubmissionReceipt = { engineJobId: string; connection?: GenerationConnection };
 export type StartSubmission = () => Promise<void>;
@@ -41,7 +42,7 @@ export interface EngineAdapter {
      * @param context この投入が所有する動画の配信口と終了通知
      * @returns API に送る参照
      */
-    prepareReferences?(references: Composition['references'], context: { delivery: ReferenceDelivery; signal: AbortSignal }): Promise<PreparedReference[]>;
+    prepareReferences?(references: Composition['references'], context: ReferencePreparation): Promise<PreparedReference[]>;
     submit(take: Take, references: PreparedReference[], draftTaskID: string | undefined, signal: AbortSignal, startSubmission?: StartSubmission): Promise<SubmissionReceipt>;
     poll(engineJobId: string, signal: AbortSignal, connection?: GenerationConnection, take?: Take): Promise<PollResult>;
     /** 動画の配信形式が結果ごとに異なる場合は、取り込みに使う拡張子を返す */

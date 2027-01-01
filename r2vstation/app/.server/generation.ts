@@ -263,11 +263,11 @@ export class GenerationRunner {
                 take = session.takes.find((item) => item.id === take.id)!;
                 if (!hasClaim) return;
                 const draft = take.draftOf ? session.takes.find((item) => item.id === take.draftOf) : undefined;
-                // Kling は出力動画、ModelArk はタスクの ID を本生成に使う
+                // fal.ai は下書き動画の ID、Higgsfield と ModelArk はタスクの ID を本生成に使う
                 const draftTaskID = draft?.engine?.engineId === 'fal' ? draft.job?.draftVideoID : draft?.job?.engineJobId;
                 if (take.draftOf && !draftTaskID) throw new Error('本生成の元の下書きタスクが見つかりません。');
                 step = 'references';
-                const references = !draftTaskID && adapter.prepareReferences ? await adapter.prepareReferences(take.sentReferences ?? [], { delivery, signal }) : [];
+                const references = !draftTaskID && adapter.prepareReferences ? await adapter.prepareReferences(take.sentReferences ?? [], { delivery, signal, engine: take.engine }) : [];
                 signal.throwIfAborted();
                 const result = await adapter.submit(take, references, draftTaskID, signal, async () => {
                     if (this.isStopping) throw new DOMException('Server is stopping', 'AbortError');

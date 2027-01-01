@@ -4,18 +4,19 @@ import { rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
+import dayjs from 'dayjs';
 import { z } from 'zod';
 
 import { SubmissionUnknownError, TransientPollError } from '~/.server/engines/adapter';
+import { prepareKlingSheet } from '~/.server/engines/providers/higgsfield/kling';
 import { higgsfieldModels } from '~/.server/engines/providers/higgsfield/models';
 import { downloadVideo } from '~/.server/engines/providers/modelark/adapter';
 import { mapReferences, mp4TranscodeArgs, prepareReferenceImage, referenceCacheDirectory, transcodeReference, wavTranscodeArgs } from '~/.server/engines/references';
 import { readJSON, serialize, writeJSON } from '~/.server/fs';
 
 import type { Config } from '~/.server/config';
-import type { EngineAdapter, GenerationConnection, PollResult, PreparedReference, StartSubmission, SubmissionReceipt } from '~/.server/engines/adapter';
+import type { EngineAdapter, GenerationConnection, PollResult, PreparedReference, ReferencePreparation, StartSubmission, SubmissionReceipt } from '~/.server/engines/adapter';
 import type { ProviderContext } from '~/.server/engines/providers/types';
-import type { ReferenceDelivery } from '~/.server/engines/references';
 import type { Composition, Take } from '~/.server/schema';
 
 const uploadUrlSchema = z.object({
@@ -28,6 +29,7 @@ const submissionSchema = z.object({
 });
 const statusSchema = z.object({
     status: z.enum(['queued', 'in_progress', 'completed', 'failed', 'nsfw', 'canceled']),
+    expires_at: z.string().datetime({ offset: true }).nullish(),
     error: z.string().nullish(),
     video: z.object({ url: z.string().url() }).nullish(),
 });
@@ -44,7 +46,7 @@ const pendingSubmissionSchema = z.object({
 });
 class RejectedSubmissionError extends Error {}
 
-/** Higgsfield API を呼ぶ (MAGI R2V)。接続先は設定の baseUrl で決まる。 */
+/** Higgsfield API を呼ぶ。接続先は設定の baseUrl で決まる。 */
 export class HiggsfieldAdapter implements EngineAdapter {
     readonly id = 'higgsfield';
     private readonly jobsDirectory: string;
@@ -65,12 +67,20 @@ export class HiggsfieldAdapter implements EngineAdapter {
      * @param context 終了通知 (Higgsfield は配信口を使わない)
      * @returns API に送る公開 HTTPS URL の参照
      */
-    async prepareReferences(references: Composition['references'], { signal }: { delivery: ReferenceDelivery; signal: AbortSignal }): Promise<PreparedReference[]> {
+    async prepareReferences(references: Composition['references'], { signal, engine }: ReferencePreparation): Promise<PreparedReference[]> {
         const directory = referenceCacheDirectory(this.context.dataDirectory);
+        // Kling は先頭フレームしか受け取れないため、参照順に合成して1枚だけアップロードする
+        if (engine?.model === 'kling-video/v4.5-preview/image-to-video') {
+            const sheet = await prepareKlingSheet(this.context, references, engine, signal);
+            return [{ kind: 'image', url: await this.uploadFile(sheet.filePath, sheet.contentType, signal), panels: sheet.panels }];
+        }
         return mapReferences(this.context.config, this.context.dataDirectory, references, signal, async (reference, { filePath, identity }) => {
             // 画像は1枚30MB未満の公開 HTTPS URL を受け付ける
             if (reference.kind === 'image') {
-                const image = await prepareReferenceImage(filePath, identity, this.context.dataDirectory, { cacheTag: 'higgsfield', maxEdge: Infinity, maxBytes: 30 * 1000 * 1000 - 1 }, signal);
+                const image = await prepareReferenceImage(filePath, identity, this.context.dataDirectory, {
+                    cacheTag: 'higgsfield', maxEdge: Infinity, maxBytes: 30 * 1000 * 1000 - 1,
+                    shouldTrimReferenceMargins: engine?.shouldTrimReferenceMargins,
+                }, signal);
                 return { kind: 'image', url: await this.uploadFile(image.filePath, image.contentType, signal) };
             }
             const extension = path.extname(filePath).toLowerCase();
@@ -125,7 +135,7 @@ export class HiggsfieldAdapter implements EngineAdapter {
         return issued.public_url;
     }
 
-    /** 承認済みの入力を Higgsfield の MAGI エンドポイントへ投入する。
+    /** 承認済みの入力を Higgsfield へ投入する。
      * 送信前に Idempotency-Key と本文を保存し、受付応答を失った場合も二重課金せず request_id を回収できるようにする。
      * @param take 固定した入力
      * @param references 一時アップロード済みの公開 HTTPS URL の参照
@@ -142,16 +152,17 @@ export class HiggsfieldAdapter implements EngineAdapter {
         if (!engine || engine.engineId !== this.id) throw new Error('Higgsfield のエンジン設定がありません。');
         const model = higgsfieldModels.find((item) => item.id === engine.model);
         if (!model) throw new Error('Higgsfield ではこのモデルを使えません。');
-        if (engine.draft || draftTaskID) throw new Error(`Higgsfield (${model.label}) は下書きの生成に対応していません。`);
+        if ((engine.draft || draftTaskID) && !model.draftEndpoint) throw new Error(`Higgsfield (${model.label}) は下書きの生成に対応していません。`);
         const limits = model.capabilities.referenceLimits;
         const counts = { image: 0, video: 0, audio: 0 };
         for (const reference of references) counts[reference.kind]++;
         if (references.length > limits.total || counts.image > limits.image || counts.video > limits.video || counts.audio > limits.audio) {
             throw new Error('このモデルの参照の上限を超えています。参照を減らしてください。');
         }
-        if (model.capabilities.requiresReference && references.length === 0) throw new Error(`${model.label} は参照を1件以上選んでください。`);
-        const body = model.buildRequest(engine, take.sentPrompt ?? '', references);
-        const endpoint = '/' + engine.model;
+        if (!draftTaskID && model.capabilities.requiresReference && references.length === 0) throw new Error(`${model.label} は参照を1件以上選んでください。`);
+        // 本生成も同じ送信記録を残し、応答を失ったときは draft_id だけを再送する
+        const body = draftTaskID ? { draft_id: draftTaskID } : model.buildRequest(engine, take.sentPrompt ?? '', references);
+        const endpoint = '/' + (draftTaskID ? model.draftEndpoint : engine.model);
         const jobPath = this.jobFilePath(take.id);
         const saved = { endpoint, idempotencyKey: take.id, body, ...connection };
         await serialize(jobPath, () => writeJSON(jobPath, pendingSubmissionSchema, saved));
@@ -166,7 +177,7 @@ export class HiggsfieldAdapter implements EngineAdapter {
             await serialize(jobPath, () => writeJSON(jobPath, pendingSubmissionSchema, { ...saved, request_id: result.request_id }));
             return { engineJobId: result.request_id, connection };
         } catch (error) {
-            // 明示的な入力拒否だけが、同じリクエストを照合する必要のない失敗
+            // 初回の確定拒否は残高補充や認証設定の変更後も再送しない
             if (error instanceof RejectedSubmissionError) { await this.confirmSubmission(take.id); throw error; }
             if (signal.aborted || error instanceof SubmissionUnknownError) throw error;
             throw new SubmissionUnknownError(error instanceof Error ? error.message : String(error), { cause: error });
@@ -215,9 +226,10 @@ export class HiggsfieldAdapter implements EngineAdapter {
      * @param engineJobId 保存した request_id
      * @param signal 終了通知
      * @param recorded 受付時の接続先と API キーの指紋
+     * @param take 下書きの期限を記録するテイク
      * @returns 正規化した状態と結果
      */
-    async poll(engineJobId: string, signal: AbortSignal, recorded?: GenerationConnection): Promise<PollResult> {
+    async poll(engineJobId: string, signal: AbortSignal, recorded?: GenerationConnection, take?: Take): Promise<PollResult> {
         const config = { ...this.config };
         if (recorded) this.assertConnection(recorded, this.connection(config));
         const task = await this.request(`/requests/${encodeURIComponent(engineJobId)}/status`, { signal }, statusSchema, 30000, 'poll', config);
@@ -226,7 +238,15 @@ export class HiggsfieldAdapter implements EngineAdapter {
         if (task.status === 'failed') return { status: 'failed', error: task.error ?? 'Higgsfield で生成に失敗しました。' };
         if (task.status === 'nsfw') return { status: 'failed', error: 'Higgsfield のコンテンツ審査により生成が拒否されました (NSFW)。課金は返金されます。' };
         if (task.status === 'canceled') return { status: 'failed', error: 'Higgsfield 側で生成がキャンセルされました。' };
-        return { status: 'succeeded', videoUrl: task.video?.url };
+        // アカウントごとに保持期間が異なるため、完了レスポンスの期限を優先する
+        let draftExpiresAt: number | undefined;
+        if (take?.engine?.draft) {
+            const model = higgsfieldModels.find(item => item.id === take.engine?.model);
+            const completedAt = take.job?.providerCompletedAt ?? take.job?.resultAvailableAt;
+            draftExpiresAt = task.expires_at ? dayjs(task.expires_at).valueOf()
+                : take.job?.draftExpiresAt ?? model?.draftExpiresAt?.(dayjs(completedAt).valueOf());
+        }
+        return { status: 'succeeded', videoUrl: task.video?.url, draftExpiresAt };
     }
 
     /** 結果の動画を未作成の一時ファイルへストリーム保存する。一時的な通信障害は再試行対象として送出する。
@@ -330,14 +350,14 @@ export class HiggsfieldAdapter implements EngineAdapter {
         }
         if (!response.ok) {
             const detail = await readErrorDetail(response);
+            let message = `Higgsfield がリクエストを拒否しました (${response.status}): ${detail}`;
             if (response.status === 401) {
-                throw new Error(`Higgsfield の認証エラーです (401): ${detail}。設定画面の API キー (KEY_ID:KEY_SECRET) を確認してください。`);
+                message = `Higgsfield の認証エラーです (401): ${detail}。設定画面の API キー (KEY_ID:KEY_SECRET) を確認してください。`;
+            } else if (response.status === 403) {
+                message = `Higgsfield のクレジット残高不足または利用権限エラーです (403): ${detail}。Higgsfield コンソールで残高とモデルの利用権限を確認してください。`;
             }
-            if (response.status === 403) {
-                throw new Error(`Higgsfield のクレジット残高不足または利用権限エラーです (403): ${detail}。Higgsfield コンソールで残高とモデルの利用権限を確認してください。`);
-            }
-            const message = `Higgsfield がリクエストを拒否しました (${response.status}): ${detail}`;
-            if (kind === 'submit' && [400, 422].includes(response.status) && !/idempotency[- ]key/i.test(detail)) throw new RejectedSubmissionError(message);
+            // 429 は処理済み。タイムアウトと冪等キーの競合は受付済みの可能性がある
+            if (kind === 'submit' && response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 409) throw new RejectedSubmissionError(message);
             throw new Error(message);
         }
         try { return schema.parse(await response.json()); }

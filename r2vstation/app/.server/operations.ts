@@ -19,7 +19,7 @@ import { audioExtensions, fileConcurrency, identify, imageExtensions, mapConcurr
 import { Materials } from '~/.server/materials';
 import { captureFrame, MediaAccess, previewJpeg } from '~/.server/media';
 import { applyRatingUndo, captureRatingUndo, recomputeDerivedRatings, validateTakeCutsInvariants } from '~/.server/ratings';
-import { agentCutReviewEntrySchema, autoPolicySchema, compositionSchema, cutRatingSchema, folderSchema, generationGroup, projectSchema, ratingChangeSchema, ratingsSchema, sessionSchema, type AgentCutReviewEntry, type AutoPolicy, type Composition, type CutRating, type FileIdentity, type PromptBlock, type Ratings, type Session, type SessionQcCriteriaVersion, type Take, type UndoEntry } from '~/.server/schema';
+import { agentCutReviewEntrySchema, autoPolicySchema, compositionSchema, cutRatingSchema, engineSchema, folderSchema, generationGroup, projectSchema, ratingChangeSchema, ratingsSchema, sessionSchema, type AgentCutReviewEntry, type AutoPolicy, type Composition, type CutRating, type FileIdentity, type PromptBlock, type Ratings, type Session, type SessionQcCriteriaVersion, type Take, type UndoEntry } from '~/.server/schema';
 import { assertAbsent, type FileSync } from '~/.server/sync';
 import { readTileMetadata, tileMetadataPath, type TileMetadata } from '~/.server/tiles/metadata';
 import { readUIState, saveUIState, uploadDestinationSchema, type uiStateChangeSchema } from '~/.server/ui-state';
@@ -106,7 +106,7 @@ export interface WorkerHealthCheckResult {
     uptimeSeconds: number | null;
     error: string | null;
 }
-type GenerationOptions = { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string; finalResolution?: string; via?: 'ui' | 'mcp'; clientRequestId?: string };
+type GenerationOptions = { composition?: Composition; approvedEstimateJpy?: number; draftTakeID?: string; finalResolution?: string; shouldTrimReferenceMargins?: boolean; via?: 'ui' | 'mcp'; clientRequestId?: string };
 const defaultComposition: Composition = {
     engine: { engineId: 'modelark', model: 'seedance-2.5', resolution: '720p', ratio: '16:9', duration: 5, generateAudio: true, draft: true },
     references: [], prompt: { segments: [] },
@@ -374,7 +374,7 @@ export class Operations {
      * @param options 本生成の解像度と、画面用の見積もりで参照の索引を使い回すかどうか
      * @returns 固定する入力、送信全文、文字数、能力と円見積もり
      */
-    async estimateGeneration(projectID: string, sessionID: string, composition?: Composition, draftTakeID?: string, preloadedSession?: SessionView, options: { shouldReuseReferenceIndex?: boolean; finalResolution?: string } = {}) {
+    async estimateGeneration(projectID: string, sessionID: string, composition?: Composition, draftTakeID?: string, preloadedSession?: SessionView, options: { shouldReuseReferenceIndex?: boolean; finalResolution?: string; shouldTrimReferenceMargins?: boolean } = {}) {
         const session = preloadedSession ?? (await this.openProject(projectID, { includeTileMetadata: false })).sessions.find((item) => item.id === sessionID);
         if (!session) throw new Error('セッションが見つかりません。');
         let sourceDraft: Take | undefined;
@@ -385,19 +385,25 @@ export class Operations {
         if ((session.kind === 'image') !== isImageEngine(input.engine)) throw new Error('セッションの種類に合うモデルを選んでください。');
         // 本生成の指定を通常の生成と取り違えて課金してしまうのを防ぐ
         if (options.finalResolution && !draftTakeID) throw new Error('本生成する下書きのテイクを選んでください。');
+        // 本生成は提供元に保存された下書きを使うため、参照画像を送り直せない
+        if (options.shouldTrimReferenceMargins !== undefined) {
+            if (draftTakeID) throw new Error('下書きの本生成では参照画像の余白を変更できません。');
+            input.engine.shouldTrimReferenceMargins = options.shouldTrimReferenceMargins;
+        }
         if (draftTakeID) {
             sourceDraft = this.selectTakes(session, [draftTakeID])[0];
             if (!sourceDraft.engine?.draft || sourceDraft.status !== 'completed' || !sourceDraft.job?.engineJobId) throw new Error('完了した下書きのテイクを選んでください。');
-            const { draftExpiresAt } = resolveModel(sourceDraft.engine).model;
+            const { draftExpiresAt, capabilities: draftCapabilities } = resolveModel(sourceDraft.engine).model;
+            if (!draftCapabilities.supportsDraft) throw new Error('このモデルでは下書きから本生成できません。');
             const isFalDraft = sourceDraft.engine.engineId === 'fal';
             if (isFalDraft && !sourceDraft.job.draftVideoID) throw new Error('下書きの動画 ID がありません。');
-            // 期限を保存していないテイクでは、fal は完了時刻、ModelArk は投入時刻を起点にする
-            if (draftExpiresAt !== undefined) {
-                const startedAt = isFalDraft
+            // 期限を保存していないテイクでは、fal.ai と Higgsfield は完了時刻、ModelArk は投入時刻を起点にする
+            if (sourceDraft.job.draftExpiresAt !== undefined || draftExpiresAt !== undefined) {
+                const startedAt = isFalDraft || sourceDraft.engine.engineId === 'higgsfield'
                     ? sourceDraft.job.providerCompletedAt ?? sourceDraft.job.resultAvailableAt ?? sourceDraft.job.completedAt
                     : sourceDraft.job.submittedAt;
-                const expiresAt = sourceDraft.job.draftExpiresAt ?? draftExpiresAt(dayjs(startedAt).valueOf());
-                if (Date.now() >= expiresAt) throw new Error('下書きの有効期限を過ぎています。下書きを作り直してください。');
+                const expiresAt = sourceDraft.job.draftExpiresAt ?? draftExpiresAt?.(dayjs(startedAt).valueOf());
+                if (expiresAt !== undefined && Date.now() >= expiresAt) throw new Error('下書きの有効期限を過ぎています。下書きを作り直してください。');
             }
             const version = session.versions.find((item) => item.version === sourceDraft!.version);
             if (!version) throw new Error('下書きの版が見つかりません。');
@@ -419,6 +425,8 @@ export class Operations {
         }
         // 下書きは API の固定解像度を記録し、指定値と実際の結果を揃える
         if (input.engine.draft) input.engine.resolution = '480p';
+        // 補完した項目の追加順だけで新しい版ができないよう、保存済みの版と同じキー順に揃える
+        input.engine = engineSchema.parse(input.engine);
         const counts = { image: 0, video: 0, audio: 0 };
         let videoSeconds = sourceDraft?.cost?.referenceVideoSeconds ?? 0;
         let audioSeconds = 0;
@@ -462,7 +470,7 @@ export class Operations {
         const characterCount = countPromptCharacters(sentPrompt);
         // 本生成は下書きで送った全文をそのまま使うため、提供元の API が求めるプロンプトの必須条件は新しい入力にだけ掛ける
         if (!sourceDraft && ability.requiresPrompt && !sentPrompt.trim()) throw new Error('プロンプトを入力してください。');
-        if (!sourceDraft) model.validatePrompt?.(sentPrompt);
+        if (!sourceDraft) await model.validatePrompt?.(sentPrompt, input.engine, input.references, { config: this.config, dataDirectory: this.dataDirectory });
         if (ability.promptMaxChars !== null && characterCount > ability.promptMaxChars) throw new Error(`プロンプトは展開後${ability.promptMaxChars}文字以内にしてください。現在は${characterCount}文字です。`);
         const fx = await readExchangeRate(this.dataDirectory, this.config.budget.defaultUsdJpy);
         return { composition: input, blocks, sentPrompt, characterCount, capabilities: ability, cost: estimateCost({ engine: input.engine, referenceVideoSeconds: videoSeconds, imageCount: counts.image, referenceTokens, promptCharacters: characterCount }, fx) };
@@ -578,7 +586,9 @@ export class Operations {
                 const previous = (await this.listGenerationTakes()).find(({ take }) => take.clientRequestId === options.clientRequestId);
                 if (previous) return previous.take;
             }
-            const quote = await this.estimateGeneration(projectID, sessionID, options.composition, options.draftTakeID, undefined, { finalResolution: options.finalResolution });
+            const quote = await this.estimateGeneration(projectID, sessionID, options.composition, options.draftTakeID, undefined, {
+                finalResolution: options.finalResolution, shouldTrimReferenceMargins: options.shouldTrimReferenceMargins,
+            });
             if (!quote.capabilities.isConnected) throw new Error(quote.capabilities.unavailableReason);
             // 自律生成では見積もりそのものを承認額として扱い、月の上限だけを確かめる
             if (mode === 'approved') await this.checkGenerationBudget(quote.cost.estimatedJpy, options.approvedEstimateJpy, quote.capabilities.isBillable);

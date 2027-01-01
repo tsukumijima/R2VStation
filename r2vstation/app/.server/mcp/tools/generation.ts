@@ -8,26 +8,27 @@ import { readOnly, sessionInput, strictInput, textResult, uuidString, type McpTo
 // 古い手順の composition を黙って捨てると、意図と違う保存済みの下書きで課金のある投入へ進むため、知らない引数は断る
 const draftHint = 'composition は廃止しました。save_prompt_draft と edit_session_references で下書きを保存してから呼び出してください。';
 const generationShape = {
-    ...sessionInput, draftTakeID: uuidString.optional().describe('本生成元 (既定 1080p)'),
+    ...sessionInput, draftTakeID: uuidString.optional(),
     finalResolution: z.enum(['1080p', '4K']).optional(),
+    shouldTrimReferenceMargins: z.boolean().optional(),
 };
-const submissionInput = strictInput({ ...generationShape, clientRequestId: uuidString.optional().describe('再送用の同一 ID') }, draftHint);
+const submissionInput = strictInput({ ...generationShape, clientRequestId: uuidString.optional() }, draftHint);
 
 /** 生成の見積もり・予約・投入・取り消しと、自律生成ポリシーのツールを登録する。
  * @param context MCP リクエストの文脈
  */
 export function registerGenerationTools({ server, operations }: McpToolContext): void {
     server.registerTool('estimate_generation', {
-        description: '下書きの見積額・送信全文・自律生成枠・能力表を返します。',
+        description: '下書きの見積額・送信全文・自律生成枠・能力表。',
         inputSchema: strictInput(generationShape, draftHint), annotations: readOnly,
-    }, async ({ projectID, sessionID, draftTakeID, finalResolution }) => {
+    }, async ({ projectID, sessionID, draftTakeID, ...options }) => {
         const session = (await operations.openProject(projectID, { includeTileMetadata: false })).sessions.find((item) => item.id === sessionID);
         if (!session) throw new Error('セッションが見つかりません。');
-        const quote = await operations.estimateGeneration(projectID, sessionID, undefined, draftTakeID, session, { finalResolution });
+        const quote = await operations.estimateGeneration(projectID, sessionID, undefined, draftTakeID, session, options);
         const size = session.kind === 'image' ? quote.composition.engine.imageCount ?? 1 : 1;
         const decision = evaluateAutoPolicy(session, quote.composition.engine.engineId, { takes: size, credits: quote.cost.credits ?? 0, jpy: quote.cost.estimatedJpy }, quote.capabilities.engineLabel);
         return textResult({
-            estimatedJpy: quote.cost.estimatedJpy, credits: quote.cost.credits, usd: quote.cost.usd, isBillable: quote.capabilities.isBillable,
+            estimatedJpy: quote.cost.estimatedJpy, credits: quote.cost.credits, usd: quote.cost.usd, note: quote.cost.note, isBillable: quote.capabilities.isBillable,
             isConnected: quote.capabilities.isConnected, unavailableReason: quote.capabilities.unavailableReason,
             sentPrompt: quote.sentPrompt, characterCount: quote.characterCount, promptMaxChars: quote.capabilities.promptMaxChars, composition: quote.composition,
             autoPolicy: { isAllowed: decision.isAllowed, reason: decision.isAllowed ? undefined : decision.reason, remaining: decision.remaining },
@@ -36,20 +37,20 @@ export function registerGenerationTools({ server, operations }: McpToolContext):
     });
 
     server.registerTool('reserve_generation', {
-        description: '下書きを予約します。投入には人の承認が必要です。',
+        description: '下書きを人の承認待ちにします。',
         inputSchema: submissionInput,
-    }, async ({ projectID, sessionID, draftTakeID, finalResolution, clientRequestId }) => {
-        const take = await operations.reserveGeneration(projectID, sessionID, { draftTakeID, finalResolution, clientRequestId });
-        return textResult({ message: '承認待ちに予約しました。人が画面で確認して投入してください。', takeID: take.id, groupID: take.groupID, groupSize: take.groupSize, status: take.status, cost: take.cost });
+    }, async ({ projectID, sessionID, ...options }) => {
+        const take = await operations.reserveGeneration(projectID, sessionID, options);
+        return textResult({ message: '承認待ちに予約しました。人が画面で確認して投入してください。', takeID: take.id, groupID: take.groupID, groupSize: take.groupSize, status: take.status, cost: take.cost, shouldTrimReferenceMargins: take.engine?.shouldTrimReferenceMargins ?? true });
     });
 
     server.registerTool('submit_generation', {
         description: '自律生成枠内で下書きを投入し、枠外なら理由と残量を返します。',
         inputSchema: submissionInput,
-    }, async ({ projectID, sessionID, draftTakeID, finalResolution, clientRequestId }) => {
+    }, async ({ projectID, sessionID, ...options }) => {
         try {
-            const take = await operations.submitAutonomousGeneration(projectID, sessionID, { draftTakeID, finalResolution, clientRequestId, via: 'mcp' });
-            return textResult({ message: '自律生成ポリシーの枠内で、生成を待ち行列に追加しました。', takeID: take.id, groupID: take.groupID, groupSize: take.groupSize, status: take.status, cost: take.cost });
+            const take = await operations.submitAutonomousGeneration(projectID, sessionID, { ...options, via: 'mcp' });
+            return textResult({ message: '自律生成ポリシーの枠内で、生成を待ち行列に追加しました。', takeID: take.id, groupID: take.groupID, groupSize: take.groupSize, status: take.status, cost: take.cost, shouldTrimReferenceMargins: take.engine?.shouldTrimReferenceMargins ?? true });
         } catch (error) {
             // ポリシーの枠を超えたときは、残りの枠を読める形で返す
             const remaining = (error as { remaining?: unknown }).remaining;

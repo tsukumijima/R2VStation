@@ -17,6 +17,7 @@ import { falModels } from '~/.server/engines/providers/fal/models';
 import { higgsfieldModels } from '~/.server/engines/providers/higgsfield/models';
 import { providers, resolveModel } from '~/.server/engines/providers/index';
 import { WaveSpeedAdapter } from '~/.server/engines/providers/wavespeed/adapter';
+import { waveSpeedModels } from '~/.server/engines/providers/wavespeed/models';
 import { ReferenceDelivery } from '~/.server/engines/references';
 import { identify } from '~/.server/fs';
 import { GenerationRunner } from '~/.server/generation';
@@ -88,15 +89,34 @@ describe('宣言的な定義', () => {
         expect(() => resolveModel(legacy)).toThrow(/提供を終えました/);
     });
 
+    it.each([
+        [falModels, 'alibaba/happy-wan/prime/reference-to-video', 'reference_image_urls', 'reference_video_urls', 'audio', 'adaptive', 4.1],
+        [waveSpeedModels, 'alibaba/happywan-prime/reference-to-video', 'reference_images', 'reference_videos', 'generate_audio', '16:9', 4.1],
+        [higgsfieldModels, 'alibaba/happy-wan-prime/reference-to-video', 'image_urls', 'video_urls', 'generate_audio', 'auto', 3.69],
+    ] as const)('HappyWan Prime は各社の参照配列と音声指定を使い、4K の入出力を別単価で計算する (%s)', (models, id, images, videos, audio, aspect, regular) => {
+        const model = models.find(item => item.id === id)!;
+        const engine = { engineId: 'fal', model: id, resolution: '4K', ratio: aspect === '16:9' ? aspect : 'Auto', duration: 5, generateAudio: false, draft: false };
+        const body = model.buildRequest(engine, 'Image 1', [{ kind: 'image', url: 'a' }, { kind: 'video', url: 'b' }, { kind: 'image', url: 'c' }]);
+        expect(body).toEqual({ prompt: 'Image 1', duration: 5, resolution: '4k', aspect_ratio: aspect, [audio]: false, [images]: ['a', 'c'], [videos]: ['b'] });
+        expect(model.price({ engine, referenceVideoSeconds: 5, imageCount: 2, referenceTokens: 0, promptCharacters: 7 }).usd).toBeCloseTo(regular);
+    });
+
     it('提供元と fal・Higgsfield・WaveSpeedAI のモデルの並び', () => {
         // 画面の選択肢・設定画面・自律生成ポリシーと同じ提供元の順に並ぶ
         expect(providers.map((provider) => provider.id)).toEqual(['modelark', 'alibaba', 'fal', 'wavespeed', 'higgsfield', 'openai', 'google']);
         expect(engineCapabilities.filter((item) => item.engineId === 'fal').map((item) => [item.model, item.modelLabel])).toEqual([
             ['minimax/h3/reference-to-video', 'H3'], ['minimax/h3-max/reference-to-video', 'H3 Max'], ['minimax/h3-max-turbo/reference-to-video', 'H3 Max Turbo'],
             ['kling/v4.5-preview/reference-to-video', 'Kling 4.5 Preview'],
+            ['alibaba/happy-wan/reference-to-video', 'HappyWan'], ['alibaba/happy-wan/prime/reference-to-video', 'HappyWan Prime'],
         ]);
-        expect(engineCapabilities.filter((item) => item.engineId === 'higgsfield').map((item) => item.model)).toEqual(['sand/magi-2.5/reference-to-video', 'sand/magi-2/reference-to-video']);
-        expect(engineCapabilities.filter((item) => item.engineId === 'wavespeed').map((item) => item.model)).toEqual(['sand-ai/magi-2.5/reference-to-video', 'sand-ai/magi-2/reference-to-video', 'kwaivgi/kling-v4.5-preview/reference-to-video']);
+        expect(engineCapabilities.filter((item) => item.engineId === 'higgsfield').map((item) => item.model)).toEqual([
+            'sand/magi-2.5/reference-to-video', 'sand/magi-2/reference-to-video', 'kling-video/v4.5-preview/image-to-video',
+            'alibaba/happy-wan/reference-to-video', 'alibaba/happy-wan-prime/reference-to-video',
+        ]);
+        expect(engineCapabilities.filter((item) => item.engineId === 'wavespeed').map((item) => item.model)).toEqual([
+            'sand-ai/magi-2.5/reference-to-video', 'sand-ai/magi-2/reference-to-video', 'kwaivgi/kling-v4.5-preview/reference-to-video',
+            'alibaba/happywan/reference-to-video', 'alibaba/happywan-prime/reference-to-video',
+        ]);
     });
 
     // 公式仕様の能力 (fal Turbo の OpenAPI と WaveSpeedAI の MAGI-2)
@@ -117,7 +137,7 @@ describe('宣言的な定義', () => {
         const higgsfield = capabilities({ engineId: 'higgsfield', model: 'sand/magi-2/reference-to-video' });
         expect([higgsfield.requiresPrompt, higgsfield.isPromptOptional, higgsfield.requiresReference]).toEqual([false, true, true]);
         // Seedance と画像は空のプロンプトを画面で止める
-        expect([...new Set(engineCapabilities.filter((item) => item.requiresPrompt).map((item) => item.engineId))]).toEqual(['alibaba', 'fal', 'wavespeed']);
+        expect([...new Set(engineCapabilities.filter((item) => item.requiresPrompt).map((item) => item.engineId))]).toEqual(['alibaba', 'fal', 'wavespeed', 'higgsfield']);
         expect(engineCapabilities.filter((item) => item.isPromptOptional).map((item) => item.model)).toEqual(['sand/magi-2.5/reference-to-video', 'sand/magi-2/reference-to-video']);
     });
 });

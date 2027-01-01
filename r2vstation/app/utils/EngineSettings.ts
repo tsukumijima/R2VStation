@@ -1,6 +1,9 @@
 import type { EngineSettings, ModelCapability } from '~/components/GenerateViewModels';
 
 
+/** 480p の選択が下書きの指定を兼ねるモデル */
+export const klingDraftModels = ['kling/v4.5-preview/reference-to-video', 'kling-video/v4.5-preview/image-to-video'];
+
 /**
  * 下書きの設定をそろえ、モデルを選び直すときだけ選択肢の範囲に収める。
  * @param settings 下書きや過去の版に記録された設定
@@ -12,7 +15,7 @@ export function normalizeDraftSettings(settings: EngineSettings, target?: {
     model: Omit<ModelCapability, 'label' | 'isPromptOptional' | 'requiresReference'>;
 }): EngineSettings {
     // Kling では 480p と下書き指定のどちらからでも同じ設定を復元できる
-    const isKling = (target?.model.model ?? settings.model) === 'kling/v4.5-preview/reference-to-video';
+    const isKling = klingDraftModels.includes(target?.model.model ?? settings.model);
     const isDraft = settings.draft || (isKling && settings.resolution === '480p');
     if (!target) return isKling && isDraft ? { ...settings, draft: true, resolution: '480p' } : settings;
 
@@ -27,6 +30,7 @@ export function normalizeDraftSettings(settings: EngineSettings, target?: {
         // 音声を切る設定がないモデルは、音声つきに固定する
         generateAudio: model.isAudioAlwaysOn || (model.supportsAudio && settings.generateAudio),
         draft: model.supportsDraft && isDraft,
+        shouldTrimReferenceMargins: settings.shouldTrimReferenceMargins,
         // 画像の枚数と品質は、選べるモデルだけが持つ
         imageCount: model.imageCounts.length === 0
             ? undefined

@@ -11,8 +11,8 @@ import { configSchema } from '~/.server/config';
 import { TransientPollError } from '~/.server/engines/adapter';
 import { capabilities, type EngineSettings } from '~/.server/engines/capabilities';
 import { estimateCost, type ExchangeRate } from '~/.server/engines/pricing';
-import { falVideoReferenceTokens } from '~/.server/engines/providers/fal/models';
-import { ReferenceDelivery, referenceMediaInfo } from '~/.server/engines/references';
+import { falModels, falVideoReferenceTokens } from '~/.server/engines/providers/fal/models';
+import { prepareReferenceImage, ReferenceDelivery, referenceMediaInfo } from '~/.server/engines/references';
 import { identify } from '~/.server/fs';
 import { GenerationRunner } from '~/.server/generation';
 import { Operations } from '~/.server/operations';
@@ -45,6 +45,74 @@ const signal = new AbortController().signal;
 function quote(settings: EngineSettings, referenceVideoSeconds: number, imageCount: number) {
     return estimateCost({ engine: settings, referenceVideoSeconds, imageCount, referenceTokens: 0, promptCharacters: 0 }, fx);
 }
+
+describe('送信用の参照画像の余白', () => {
+    const rules = { cacheTag: 'sample', maxEdge: Infinity, maxBytes: 4_000_000 };
+
+    it.each([
+        ['white', 100, 80], ['black', 0, 80], ['transparent', 100, 80], ['#267688', 100, 0],
+    ] as const)('%s の対向する余白を取り除き、原本と被写体の周囲6pxを残す', async (background, horizontal, vertical) => {
+        const filePath = path.join(directory, background + '.png');
+        const original = await sharp({ create: { width: 400, height: 320, channels: 3, background: '#bf5123' } })
+            .extend({ left: horizontal, right: horizontal, top: vertical, bottom: vertical, background }).png().toBuffer();
+        await writeFile(filePath, original);
+        const identity = await identify(filePath);
+        const result = await prepareReferenceImage(filePath, identity, dataDirectory, rules, signal);
+        expect(await sharp(result.filePath).metadata()).toMatchObject({
+            width: horizontal ? 412 : 400, height: vertical ? 332 : 320, hasAlpha: background === 'transparent',
+        });
+        expect(await readFile(filePath)).toEqual(original);
+        for (const constraint of [{ shouldTrimReferenceMargins: false }, { minShortEdge: 350 }, { aspectRange: [1.25, 2.5] as [number, number] }]) {
+            if (constraint.minShortEdge && !vertical) continue;
+            if (constraint.aspectRange && (!vertical || !horizontal)) continue;
+            const unchanged = await prepareReferenceImage(filePath, identity, dataDirectory, { ...rules, ...constraint }, signal);
+            expect(unchanged.filePath).toBe(filePath);
+        }
+    });
+
+    it('H3 Max は送信する縦横比で料金を見積もり、原本が制約を外れる場合は見積もり時に止める', async () => {
+        const inspect = falModels.find((model) => model.id === falEngine.model)!.inspectReferences!;
+        const filePath = path.join(directory, 'framed.png');
+        const references = [{ kind: 'image' as const, filePath }];
+        const square = await sharp({ create: { width: 400, height: 400, channels: 3, background: '#345678' } }).png().toBuffer();
+        await sharp(square).extend({ left: 200, right: 200, background: 'white' }).toFile(filePath);
+        expect(await inspect(references, falEngine)).toEqual({ referenceTokens: 1376 });
+        expect(await inspect(references, { ...falEngine, shouldTrimReferenceMargins: false })).toEqual({ referenceTokens: 2560 });
+        await sharp(square).extend({ left: 400, right: 400, background: 'white' }).toFile(filePath);
+        await expect(inspect(references, falEngine)).rejects.toThrow(/縦横比/);
+    });
+
+    it('輪郭が滑らかな人物の全身と細い線を残し、余白の有無で縮小キャッシュを分ける', async () => {
+        const filePath = path.join(directory, 'figure.png');
+        const sheet = Buffer.from(`<svg width="800" height="600" xmlns="http://www.w3.org/2000/svg">
+            <rect width="800" height="600" fill="white"/>
+            <circle cx="400" cy="150" r="70.1" fill="#333"/>
+            <path d="M400 200V370L310 520M400 370L490 520M210 330L400 240L590 330" stroke="#333" fill="none" stroke-width="3"/>
+        </svg>`);
+        await sharp(sheet).png().toFile(filePath);
+        const identity = await identify(filePath);
+        const limits = { ...rules, maxEdge: 300 };
+        const cropped = await prepareReferenceImage(filePath, identity, dataDirectory, limits, signal);
+        const full = await prepareReferenceImage(filePath, identity, dataDirectory, { ...limits, shouldTrimReferenceMargins: false }, signal);
+        expect(await sharp(cropped.filePath).metadata()).toMatchObject({ height: 300 });
+        expect(await sharp(full.filePath).metadata()).toMatchObject({ width: 300, height: 225 });
+    });
+
+    it('明暗が緩やかに変わる背景や画面の片側だけが均一な写真は再圧縮しない', async () => {
+        for (const brightness of [0, 240, 100]) {
+            const filePath = path.join(directory, 'landscape-' + brightness + '.png');
+            const pixels = Buffer.alloc(600 * 400 * 3);
+            for (let row = 0; row < 400; row++) {
+                const distance = Math.min(row, 399 - row);
+                const color = brightness === 100 ? Math.max(0, row - 100) % 255 : brightness + Math.floor(distance / 12);
+                pixels.fill(color, row * 1800, (row + 1) * 1800);
+            }
+            await sharp(pixels, { raw: { width: 600, height: 400, channels: 3 } }).png().toFile(filePath);
+            const result = await prepareReferenceImage(filePath, await identify(filePath), dataDirectory, rules, signal);
+            expect(result.filePath).toBe(filePath);
+        }
+    });
+});
 
 describe('ModelArk の最低トークン数', () => {
     // 出典: ModelArk の最低トークン数の表。期待値は公式表から転記し、実装の式とは独立させる

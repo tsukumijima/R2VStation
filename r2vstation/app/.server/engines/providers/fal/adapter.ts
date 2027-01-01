@@ -8,9 +8,8 @@ import { falModels } from '~/.server/engines/providers/fal/models';
 import { downloadVideo } from '~/.server/engines/providers/modelark/adapter';
 import { mapReferences, prepareReferenceImage, readDataUri, referenceContentType } from '~/.server/engines/references';
 
-import type { EngineAdapter, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
+import type { EngineAdapter, PollResult, PreparedReference, ReferencePreparation, StartSubmission } from '~/.server/engines/adapter';
 import type { ProviderContext } from '~/.server/engines/providers/types';
-import type { ReferenceDelivery } from '~/.server/engines/references';
 import type { Composition, Take } from '~/.server/schema';
 
 const submissionSchema = z.object({ request_id: z.string().min(1) });
@@ -38,13 +37,18 @@ export class FalAdapter implements EngineAdapter {
      * @param context 終了通知 (fal は配信口を使わない)
      * @returns API に送る参照
      */
-    async prepareReferences(references: Composition['references'], { signal }: { delivery: ReferenceDelivery; signal: AbortSignal }): Promise<PreparedReference[]> {
+    async prepareReferences(references: Composition['references'], { signal, engine }: ReferencePreparation): Promise<PreparedReference[]> {
+        const imageRules = falModels.find((model) => model.id === engine?.model)?.referenceImageRules;
         let dataUriBytes = 0;
         return mapReferences(this.context.config, this.context.dataDirectory, references, signal, async (reference, file) => {
             // fal は 5760x5760px 超の画像を image_too_large で拒否し、JSON 全体にも 64MB の送信上限がある
             // 参照画像最大9枚を Base64 化しても 64MB に余裕で収まるよう、長辺 5760px・1枚 4MB 以下へ自動で縮小する
             const filePath = reference.kind === 'image' ?
-                (await prepareReferenceImage(file.filePath, file.identity, this.context.dataDirectory, { cacheTag: 'fal', maxEdge: 5760, maxBytes: 4 * 1024 * 1024 }, signal)).filePath :
+                (await prepareReferenceImage(file.filePath, file.identity, this.context.dataDirectory, {
+                    cacheTag: 'fal', maxEdge: 5760, maxBytes: 4 * 1024 * 1024,
+                    shouldTrimReferenceMargins: engine?.shouldTrimReferenceMargins,
+                    ...imageRules,
+                }, signal)).filePath :
                 file.filePath;
             const contentType = referenceContentType(filePath);
             // 音声は ModelArk と同じ15MBを上限とし、画像と動画は下の送信全体の上限で抑える

@@ -32,6 +32,7 @@ export function registerReferenceTools({ server, operations }: McpToolContext): 
             engine: z.object({
                 engineId: z.string(), model: z.string(), resolution: z.string(), ratio: z.string(), duration: z.number().optional(),
                 generateAudio: z.boolean().optional(), draft: z.boolean().optional(), imageCount: z.number().optional(), quality: z.string().optional(),
+                shouldTrimReferenceMargins: z.boolean().optional(),
             }).optional().describe('capabilities で選べる組み合わせ'),
             designIntent: z.string().optional(),
         }, '参照は edit_session_references で編集してください。'),

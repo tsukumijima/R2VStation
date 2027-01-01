@@ -9,9 +9,8 @@ import { downloadVideo } from '~/.server/engines/providers/modelark/adapter';
 import { waveSpeedModels } from '~/.server/engines/providers/wavespeed/models';
 import { mapReferences, mp4TranscodeArgs, prepareReferenceImage, referenceCacheDirectory, referenceContentType, transcodeReference, wavTranscodeArgs } from '~/.server/engines/references';
 
-import type { EngineAdapter, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
+import type { EngineAdapter, PollResult, PreparedReference, ReferencePreparation, StartSubmission } from '~/.server/engines/adapter';
 import type { ProviderContext } from '~/.server/engines/providers/types';
-import type { ReferenceDelivery } from '~/.server/engines/references';
 import type { Composition, Take } from '~/.server/schema';
 
 const predictionSchema = z.object({
@@ -48,12 +47,15 @@ export class WaveSpeedAdapter implements EngineAdapter {
      * @param context 終了通知 (WaveSpeedAI は配信口を使わない)
      * @returns API に送る公開 URL の参照
      */
-    async prepareReferences(references: Composition['references'], { signal }: { delivery: ReferenceDelivery; signal: AbortSignal }): Promise<PreparedReference[]> {
+    async prepareReferences(references: Composition['references'], { signal, engine }: ReferencePreparation): Promise<PreparedReference[]> {
         const directory = referenceCacheDirectory(this.context.dataDirectory);
         return mapReferences(this.context.config, this.context.dataDirectory, references, signal, async (reference, { filePath, identity }) => {
             // 画像は Higgsfield と同じ1枚30MB未満に収め、透過がある画像だけ PNG で送る
             if (reference.kind === 'image') {
-                const image = await prepareReferenceImage(filePath, identity, this.context.dataDirectory, { cacheTag: 'wavespeed', maxEdge: Infinity, maxBytes: 30 * 1000 * 1000 - 1 }, signal);
+                const image = await prepareReferenceImage(filePath, identity, this.context.dataDirectory, {
+                    cacheTag: 'wavespeed', maxEdge: Infinity, maxBytes: 30 * 1000 * 1000 - 1,
+                    shouldTrimReferenceMargins: engine?.shouldTrimReferenceMargins,
+                }, signal);
                 return { kind: 'image', url: await this.uploadFile(image.filePath, signal) };
             }
             const extension = path.extname(filePath).toLowerCase();

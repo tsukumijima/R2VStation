@@ -11,9 +11,8 @@ import { modelArkModels, seedanceDraftExpiresAt } from '~/.server/engines/provid
 import { mapReferences, prepareReferenceImage, probeVideoStreams, readDataUri, referenceCacheDirectory, transcodeReference } from '~/.server/engines/references';
 import { transfer } from '~/.server/transfer';
 
-import type { EngineAdapter, GenerationConnection, PollResult, PreparedReference, StartSubmission } from '~/.server/engines/adapter';
+import type { EngineAdapter, GenerationConnection, PollResult, PreparedReference, ReferencePreparation, StartSubmission } from '~/.server/engines/adapter';
 import type { ProviderContext } from '~/.server/engines/providers/types';
-import type { ReferenceDelivery } from '~/.server/engines/references';
 import type { Composition, Take } from '~/.server/schema';
 
 const taskSchema = z.object({
@@ -38,7 +37,7 @@ export class ModelArkAdapter implements EngineAdapter {
      * @param context この投入が所有する動画の配信口と終了通知
      * @returns API に送る参照
      */
-    async prepareReferences(references: Composition['references'], { delivery, signal }: { delivery: ReferenceDelivery; signal: AbortSignal }): Promise<PreparedReference[]> {
+    async prepareReferences(references: Composition['references'], { delivery, signal, engine }: ReferencePreparation): Promise<PreparedReference[]> {
         const videos: string[] = [];
         const prepared = await mapReferences(this.context.config, this.context.dataDirectory, references, signal, async (reference, { filePath, identity }) => {
             if (reference.kind === 'image') {
@@ -46,6 +45,7 @@ export class ModelArkAdapter implements EngineAdapter {
                 // https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api?redirect=1
                 const image = await prepareReferenceImage(filePath, identity, this.context.dataDirectory, {
                     cacheTag: 'modelark', maxEdge: 6000, maxBytes: 30 * 1000 * 1000 - 1, minShortEdge: 300, aspectRange: [0.4, 2.5],
+                    shouldTrimReferenceMargins: engine?.shouldTrimReferenceMargins,
                     sizeError: '参照画像は短辺300ピクセル以上、縦横比 0.4〜2.5 の画像を選んでください。',
                 }, signal);
                 return { kind: 'image', url: await readDataUri(image.filePath, image.contentType) };

@@ -19,6 +19,7 @@ import type { Operations } from '~/.server/operations';
 const instructions = [
     '作品制作を始める前に、get_current_context や list_projects が返す作品置き場ルートと作品フォルダの AGENTS.md (rootAgentsMdPath・projectAgentsMdPath) があれば必ず読んで従ってください。',
     pathNote,
+    '参照画像の広い単色・透明の余白は既定で自動的に切り取られます。残す場合は save_prompt_draft の engine.shouldTrimReferenceMargins に false を指定してください。見積もり・予約・投入の shouldTrimReferenceMargins はその呼び出しだけに適用されます。下書きの本生成では draftTakeID に元のテイク ID を指定し、解像度は既定で 1080p です。予約・投入を再送する場合は同じ clientRequestId を指定してください。',
     '作品とセッションを選び (get_current_context で人が直前に開いていた場所を確認できます)、edit_session_references で参照を並べ、save_prompt_draft でプロンプトと、プロンプトに書かない設計意図 (感情の背景・所作や参照を選んだ理由・あえて省いた要素) を designIntent に保存し、検品の期待要件を save_session_qc_criteria で保存してください。',
     '生成の見積もり・予約・投入は保存済みの下書きに対して行います。生成の前に estimate_generation で見積もりと自律生成ポリシーの判定を確認できます。生成は、人がセッション画面で設定した自律生成ポリシーの枠内なら submit_generation で即座に投入できます。自律生成ポリシー自体は安全のため画面から人だけが変更でき、MCP からは変更できません。枠がない・超えるときは人にセッション画面で枠を開けてもらうか、reserve_generation で予約して対象セッション画面から確認・投入してもらってください。',
     '検品はテイク内のカット単位で行います。get_session でプロンプト・設計意図・検品の期待要件を読み、get_human_calibration_examples で人間が付けた評価とメモを読んで目線を合わせてから、inspect_media でカットの原寸フレーム・モーションストリップ・等倍の切り出しを確認し、review_take に AI レビュアーの採点を記録してください。人間の評価とメモは MCP から変更できません。',

@@ -52,15 +52,17 @@ export type PricingInput = {
 };
 
 /** 提供元またはモデルの期間限定割引。日時はタイムゾーン付き ISO 8601 で指定する */
-export type PricingPromotion = {
+export type SpecialPriceDefinition = {
     /** 開始日時を含む。省略時は開始済み */
     startsAt?: string;
     /** 終了日時を含まない。終了日が未公表なら省略する */
     endsAt?: string;
     note: string;
-    /** 定価に掛ける倍率、または出力設定に応じて割引後の USD を返す関数 */
-    discount: number | ((regularUSD: number, engine: EngineSettings) => number);
-};
+} & (
+    | { kind: 'multiplier'; multiplier: number }
+    | { kind: 'perSecond'; rates: Readonly<Record<string, number>> }
+    | { kind: 'perSecondWithInputVideo'; outputRates: Readonly<Record<string, number>>; inputVideoRates?: Readonly<Record<string, number>> }
+);
 
 /** モデルが返す定価の内訳。割引・円換算とその注記は共通処理が付ける */
 export type PriceBreakdown = { usd: number; tokens?: number; notes: string[] };
@@ -80,9 +82,9 @@ export interface ModelDefinition {
      * 文字数だけでは判定できない入力制限を検証する。
      * @param prompt 参照チップと定型文を展開した送信全文
      */
-    validatePrompt?(prompt: string): void;
+    validatePrompt?(prompt: string, engine: EngineSettings, references: Composition['references'], context: ProviderContext): void | Promise<void>;
     /** 指定した場合は提供元の割引に優先する */
-    readonly promotion?: PricingPromotion;
+    readonly specialPrices?: readonly SpecialPriceDefinition[];
     /** 期限が記録されていない下書きの本生成期限を求める。
      * @param startedAt 提供元ごとの起算時刻 (Unix ミリ秒)
      * @returns 本生成の期限 (Unix ミリ秒)
@@ -121,7 +123,7 @@ export interface ProviderDefinition<Model extends ModelDefinition = ModelDefinit
     readonly label: string;
     /** 従量課金か (課金ありは2段階の承認を経て投入する) */
     readonly isBillable: boolean;
-    readonly promotion?: PricingPromotion;
+    readonly specialPrices?: readonly SpecialPriceDefinition[];
     readonly models: readonly Model[];
     /** 提供を終えたモデル。過去のテイクを読めるようにだけ残し、画面の選択肢には出さない */
     readonly retiredModels?: readonly string[];
